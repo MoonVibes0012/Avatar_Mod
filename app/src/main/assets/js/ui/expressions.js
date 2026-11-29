@@ -1,16 +1,16 @@
 /* ===== VTuber Forge — js/ui/expressions.js ===== */
-// Blendshape / Facial Expressions Preset & Custom Expressions (Mendukung Multi-Mesh MorphInstance & Metadata VRM 0.x / 1.0)
+// Blendshape / Facial Expressions Preset & Custom Expressions (Menggunakan Kanonis VtfModelExpressionApi lintas Multi-Mesh)
 
 (function () {
     'use strict';
 
     const EXPRESSION_PRESETS = {
-        neutral:   { label: '😐 Neutral',   vrmKeys: ['neutral'], keywords: [] },
-        happy:     { label: '😊 Happy',     vrmKeys: ['happy', 'joy', 'fun', 'smile'], keywords: ['joy', 'happy', 'smile', 'fun'] },
-        angry:     { label: '😠 Angry',     vrmKeys: ['angry', 'anger'], keywords: ['angry', 'anger', 'frown'] },
-        sad:       { label: '😢 Sad',       vrmKeys: ['sad', 'sorrow'], keywords: ['sad', 'sorrow'] },
-        surprised: { label: '😮 Surprised', vrmKeys: ['surprised', 'surprise', 'oh'], keywords: ['surprised', 'surprise', 'oh'] },
-        blink:     { label: '😉 Blink',     vrmKeys: ['blink', 'blinkLeft', 'blinkRight'], keywords: ['blink', 'eye_close', 'eyeclose'] }
+        neutral:   { label: '😐 Neutral',   vrmKeys: ['neutral'], fallbackTokens: [] },
+        happy:     { label: '😊 Happy',     vrmKeys: ['happy', 'joy', 'fun', 'smile'], fallbackTokens: ['happy', 'joy', 'smile', 'fun'] },
+        angry:     { label: '😠 Angry',     vrmKeys: ['angry', 'anger'], fallbackTokens: ['angry', 'anger', 'frown'] },
+        sad:       { label: '😢 Sad',       vrmKeys: ['sad', 'sorrow'], fallbackTokens: ['sad', 'sorrow'] },
+        surprised: { label: '😮 Surprised', vrmKeys: ['surprised', 'surprise', 'oh'], fallbackTokens: ['surprised', 'surprise', 'oh'] },
+        blink:     { label: '😉 Blink',     vrmKeys: ['blink', 'blinkLeft', 'blinkRight'], fallbackTokens: ['blink', 'eye_close', 'eyeclose'] }
     };
 
     let customExpressions = {};
@@ -45,20 +45,8 @@
         return null;
     }
 
-    function getModelMorphSlots(entity) {
-        if (!entity) return [];
-        if (Array.isArray(entity._morphSlots) && entity._morphSlots.length > 0) {
-            return entity._morphSlots;
-        }
-        if (entity._morphInstance && Array.isArray(entity._morphNames)) {
-            return entity._morphNames.map((n, idx) => ({
-                morphInstance: entity._morphInstance,
-                targetIndex: idx,
-                targetName: n,
-                displayName: n
-            }));
-        }
-        return [];
+    function getExprApi() {
+        return window.VtfModelExpressionApi || null;
     }
 
     function updateExprButtonState(presetKey) {
@@ -79,26 +67,11 @@
     }
 
     function syncAllSlidersFromInstances(entity) {
-        const slots = getModelMorphSlots(entity);
+        const api = getExprApi();
+        if (!api || !entity) return;
+        const slots = api.getMorphSlots(entity);
         slots.forEach((slot, sIdx) => {
-            try {
-                const w = (slot.morphInstance && typeof slot.morphInstance.getWeight === 'function')
-                    ? Number(slot.morphInstance.getWeight(slot.targetIndex))
-                    : 0;
-                syncMorphSliderUI(sIdx, isFinite(w) ? w : 0);
-            } catch (e) {}
-        });
-    }
-
-    function resetAllMorphWeights(entity) {
-        const slots = getModelMorphSlots(entity);
-        slots.forEach((slot, sIdx) => {
-            try {
-                if (slot.morphInstance && typeof slot.morphInstance.setWeight === 'function') {
-                    slot.morphInstance.setWeight(slot.targetIndex, 0);
-                }
-                syncMorphSliderUI(sIdx, 0);
-            } catch (e) {}
+            syncMorphSliderUI(sIdx, api.getMorphWeight(entity, sIdx));
         });
     }
 
@@ -109,12 +82,16 @@
             return;
         }
 
-        const slots = getModelMorphSlots(selected);
-        const vrmExprMap = (selected._vrmExpressions && typeof selected._vrmExpressions === 'object')
-            ? selected._vrmExpressions
-            : {};
+        const api = getExprApi();
+        if (!api) {
+            setExprStatus("⚠ API Ekspresi model belum tersedia.");
+            return;
+        }
 
-        if (slots.length === 0 && Object.keys(vrmExprMap).length === 0) {
+        const slots = api.getMorphSlots(selected);
+        const availableExprs = api.getAvailableExpressions(selected);
+
+        if (slots.length === 0 && availableExprs.length === 0) {
             setExprStatus("⚠ Model ini tidak memiliki blendshape / ekspresi VRM.");
             return;
         }
@@ -122,57 +99,19 @@
         const preset = EXPRESSION_PRESETS[presetKey];
         if (!preset) return;
 
-        resetAllMorphWeights(selected);
-
         if (presetKey === 'neutral') {
-            if (vrmExprMap.neutral && Array.isArray(vrmExprMap.neutral.binds)) {
-                vrmExprMap.neutral.binds.forEach((b) => {
-                    try {
-                        if (b.morphInstance && typeof b.morphInstance.setWeight === 'function') {
-                            b.morphInstance.setWeight(b.targetIndex, b.weight !== undefined ? b.weight : 1.0);
-                        }
-                    } catch (e) {}
-                });
-                syncAllSlidersFromInstances(selected);
-            }
+            api.resetToNeutral(selected);
+            syncAllSlidersFromInstances(selected);
             updateExprButtonState('neutral');
             setExprStatus("Ekspresi: Neutral");
             return;
         }
 
-        let matchedCount = 0;
-
-        // Prioritas 1: Binding metadata ekspresi VRM 0.x (blendShapeMaster) / VRM 1.0 (expressions)
-        const vrmKeys = Array.isArray(preset.vrmKeys) ? preset.vrmKeys : [presetKey];
-        for (let k = 0; k < vrmKeys.length; k++) {
-            const vk = vrmKeys[k];
-            const exprDef = vrmExprMap[vk];
-            if (exprDef && Array.isArray(exprDef.binds) && exprDef.binds.length > 0) {
-                exprDef.binds.forEach((b) => {
-                    try {
-                        if (b.morphInstance && typeof b.morphInstance.setWeight === 'function') {
-                            b.morphInstance.setWeight(b.targetIndex, b.weight !== undefined ? b.weight : 1.0);
-                            matchedCount++;
-                        }
-                    } catch (e) {}
-                });
-            }
-        }
-
-        // Prioritas 2: Fallback pencocokan nama target di seluruh mesh jika metadata VRM tidak tersedia
-        if (matchedCount === 0 && Array.isArray(preset.keywords) && preset.keywords.length > 0) {
-            slots.forEach((slot) => {
-                const lower = String(slot.targetName || '').toLowerCase();
-                if (lower.startsWith('shape_')) return;
-                const isMatch = preset.keywords.some(kw => lower.includes(kw));
-                if (isMatch && slot.morphInstance && typeof slot.morphInstance.setWeight === 'function') {
-                    try {
-                        slot.morphInstance.setWeight(slot.targetIndex, 1.0);
-                        matchedCount++;
-                    } catch (e) {}
-                }
-            });
-        }
+        const matchedCount = api.setExpressionWeight(selected, presetKey, 1.0, {
+            resetOthers: true,
+            aliasKeys: preset.vrmKeys,
+            fallbackTokens: preset.fallbackTokens
+        });
 
         syncAllSlidersFromInstances(selected);
         updateExprButtonState(presetKey);
@@ -209,20 +148,19 @@
                 const name = btn.getAttribute('data-custom-expr');
                 const weights = customExpressions[name];
                 const selected = getSelectedModel();
-                const slots = getModelMorphSlots(selected);
-                if (!selected || slots.length === 0 || !Array.isArray(weights)) return;
+                const api = getExprApi();
+                if (!selected || !api || !Array.isArray(weights)) return;
 
-                resetAllMorphWeights(selected);
+                const slots = api.getMorphSlots(selected);
+                if (slots.length === 0) return;
+
+                api.resetAllMorphs(selected);
                 weights.forEach((w, idx) => {
-                    const slot = slots[idx];
-                    if (!slot || !slot.morphInstance) return;
-                    const num = Math.max(0, Math.min(1, Number(w) || 0));
-                    try {
-                        if (typeof slot.morphInstance.setWeight === 'function') {
-                            slot.morphInstance.setWeight(slot.targetIndex, num);
-                        }
+                    if (idx < slots.length) {
+                        const num = Math.max(0, Math.min(1, Number(w) || 0));
+                        api.setMorphWeight(selected, idx, num);
                         syncMorphSliderUI(idx, num);
-                    } catch (e) {}
+                    }
                 });
                 updateExprButtonState(null);
                 setExprStatus("Ekspresi custom diterapkan: " + name);
@@ -232,7 +170,8 @@
 
     function saveCustomExpression() {
         const selected = getSelectedModel();
-        const slots = getModelMorphSlots(selected);
+        const api = getExprApi();
+        const slots = api ? api.getMorphSlots(selected) : [];
         if (!selected || slots.length === 0) {
             setExprStatus("⚠ Pilih model yang memiliki morph targets dulu!");
             return;
@@ -245,15 +184,7 @@
             return;
         }
 
-        const weights = slots.map((slot) => {
-            try {
-                if (slot.morphInstance && typeof slot.morphInstance.getWeight === 'function') {
-                    const val = Number(slot.morphInstance.getWeight(slot.targetIndex));
-                    return isFinite(val) ? Math.max(0, Math.min(1, val)) : 0;
-                }
-            } catch (e) {}
-            return 0;
-        });
+        const weights = slots.map((_, idx) => api.getMorphWeight(selected, idx));
 
         customExpressions[rawName] = weights;
         if (nameInput) nameInput.value = '';
@@ -275,13 +206,15 @@
             if (resetExprBtn) {
                 resetExprBtn.onclick = () => {
                     const selected = getSelectedModel();
-                    if (!selected) {
+                    const api = getExprApi();
+                    if (!selected || !api) {
                         setExprStatus("⚠ Pilih model dulu!");
                         return;
                     }
-                    resetAllMorphWeights(selected);
+                    api.resetToNeutral(selected);
+                    syncAllSlidersFromInstances(selected);
                     updateExprButtonState('neutral');
-                    setExprStatus("Semua ekspresi / morph di-reset.");
+                    setExprStatus("Semua ekspresi / morph di-reset ke neutral.");
                 };
             }
 
