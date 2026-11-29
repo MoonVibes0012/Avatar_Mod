@@ -28,10 +28,15 @@
             return null;
         }
 
+        const preOpts = (window.GpuStability && typeof window.GpuStability.getPreInitContextOptions === 'function')
+            ? window.GpuStability.getPreInitContextOptions()
+            : { antialias: true, maxPixelRatio: 1.25 };
+
+        // Catatan: preserveDrawingBuffer dipertahankan true agar canvas.toDataURL() untuk screenshot Android WebView tetap berfungsi.
         const gfxOptions = {
             deviceTypes: ['webgl2', 'webgl1'],
             powerPreference: 'default',
-            antialias: true,
+            antialias: preOpts.antialias !== false,
             preserveDrawingBuffer: true
         };
 
@@ -44,7 +49,8 @@
 
         if (pcApp.graphicsDevice) {
             const nativeDpr = window.devicePixelRatio || 1;
-            pcApp.graphicsDevice.maxPixelRatio = Math.min(nativeDpr, 1.5);
+            const cap = Number(preOpts.maxPixelRatio) || 1.25;
+            pcApp.graphicsDevice.maxPixelRatio = Math.max(0.5, Math.min(nativeDpr, cap));
         }
 
         window.addEventListener('resize', function () {
@@ -109,7 +115,11 @@
             window.VtfProceduralMotion.bindLoop(pcApp);
         }
 
-        logInit('✅ VTuber Forge PlayCanvas initialized');
+        if (window.GpuStability && typeof window.GpuStability.applyToScene === 'function') {
+            window.GpuStability.applyToScene();
+        }
+
+        logInit('✅ VTuber Forge PlayCanvas initialized (AA=' + (gfxOptions.antialias ? 'ON' : 'OFF') + ')');
         return pcApp;
     }
 
