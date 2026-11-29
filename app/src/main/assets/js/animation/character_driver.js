@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/animation/character_driver.js ===== */
-// Character Driver: Animasi procedural (Auto-Blink multi-mesh/VRM, Breathing, Idle Sway, Head Bob, Walk Cycle)
+// Character Driver: Animasi procedural (Auto-Blink via Kanonis VtfModelExpressionApi, Breathing, Idle Sway, Head Bob, Walk Cycle)
 // Mendukung rig multi-render VRM/GLB & bind pose awal anti-drift
 
 (function () {
@@ -207,61 +207,29 @@
     }
 
     /**
-     * Menerapkan bobot kedip (0..1) menggunakan binding ekspresi VRM (blink/blinkLeft/blinkRight)
-     * atau fallback seluruh slot morph target lintas mesh yang mengandung kata kunci blink.
+     * Menerapkan bobot kedip (0..1) melalui kanonis VtfModelExpressionApi lintas seluruh mesh model.
      */
     function applyBlinkWeightToModel(entity, weight) {
         if (!entity) return;
         const w = Math.max(0, Math.min(1, Number(weight) || 0));
-        const vrmExpr = (entity._vrmExpressions && typeof entity._vrmExpressions === 'object')
-            ? entity._vrmExpressions
-            : {};
+        const api = window.VtfModelExpressionApi;
 
-        let applied = false;
-        const blinkKeys = ['blink', 'blinkLeft', 'blinkRight'];
-        for (let k = 0; k < blinkKeys.length; k++) {
-            const def = vrmExpr[blinkKeys[k]];
-            if (def && Array.isArray(def.binds) && def.binds.length > 0) {
-                def.binds.forEach((b) => {
-                    try {
-                        if (b.morphInstance && typeof b.morphInstance.setWeight === 'function') {
-                            const maxW = b.weight !== undefined ? b.weight : 1.0;
-                            b.morphInstance.setWeight(b.targetIndex, w * maxW);
-                            applied = true;
-                        }
-                    } catch (e) {}
-                });
-            }
+        if (api && typeof api.setExpressionWeight === 'function') {
+            api.setExpressionWeight(entity, 'blink', w, {
+                resetOthers: false,
+                aliasKeys: ['blink', 'blinkLeft', 'blinkRight'],
+                fallbackTokens: ['blink', 'eye_close', 'eyeclose']
+            });
+
+            const slots = api.getMorphSlots(entity);
+            slots.forEach((slot, sIdx) => {
+                const curW = api.getMorphWeight(entity, sIdx);
+                const slider = document.querySelector('#morphControls input[data-morph-idx="' + sIdx + '"]');
+                if (slider) slider.value = curW.toFixed(2);
+                const label = byId('morphVal_' + sIdx);
+                if (label) label.textContent = curW.toFixed(2);
+            });
         }
-
-        const slots = Array.isArray(entity._morphSlots)
-            ? entity._morphSlots
-            : (entity._morphInstance && Array.isArray(entity._morphNames)
-                ? entity._morphNames.map((n, idx) => ({ morphInstance: entity._morphInstance, targetIndex: idx, targetName: n }))
-                : []);
-
-        slots.forEach((slot, sIdx) => {
-            const lower = String(slot.targetName || '').toLowerCase();
-            const isBlinkName = lower.includes('blink') || lower.includes('eye_close') || lower.includes('eyeclose');
-            if (!applied && isBlinkName && slot.morphInstance && typeof slot.morphInstance.setWeight === 'function') {
-                try {
-                    slot.morphInstance.setWeight(slot.targetIndex, w);
-                } catch (e) {}
-            }
-            if (isBlinkName || applied) {
-                try {
-                    const curW = (slot.morphInstance && typeof slot.morphInstance.getWeight === 'function')
-                        ? Number(slot.morphInstance.getWeight(slot.targetIndex))
-                        : 0;
-                    if (isFinite(curW)) {
-                        const slider = document.querySelector('#morphControls input[data-morph-idx="' + sIdx + '"]');
-                        if (slider) slider.value = curW.toFixed(2);
-                        const label = byId('morphVal_' + sIdx);
-                        if (label) label.textContent = curW.toFixed(2);
-                    }
-                } catch (e) {}
-            }
-        });
     }
 
     function findBoneIndexByKeywords(bones, keywords) {
