@@ -1,4 +1,4 @@
-package com.vtuberforge
+package com.onisonge.vtuberforge
 
 import android.os.Handler
 import android.os.Looper
@@ -39,6 +39,18 @@ class WebViewBridge(
                         val content = json.optString("content", "")
                         val mimeType = json.optString("mimeType", "application/json")
                         val ok = fileIoBridge.saveTextFile(fileName, content, mimeType)
+                        dispatchEventToJs(
+                            "nativeSaveResult",
+                            JSONObject()
+                                .put("ok", ok)
+                                .put("fileName", fileName)
+                        )
+                    }
+                    "saveBase64" -> {
+                        val fileName = json.optString("fileName", "export.glb")
+                        val base64Data = json.optString("base64Data", "")
+                        val mimeType = json.optString("mimeType", "application/octet-stream")
+                        val ok = fileIoBridge.saveBase64File(fileName, base64Data, mimeType)
                         dispatchEventToJs(
                             "nativeSaveResult",
                             JSONObject()
