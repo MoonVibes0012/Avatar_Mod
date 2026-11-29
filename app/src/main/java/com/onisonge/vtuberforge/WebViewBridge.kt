@@ -6,6 +6,8 @@ import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import org.json.JSONObject
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class WebViewBridge(
     private val webView: WebView,
@@ -13,62 +15,73 @@ class WebViewBridge(
     private val onRequestFilePick: ((acceptMime: String) -> Unit)? = null
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "VTuberForge-BridgeIO").apply { isDaemon = true }
+    }
 
     @JavascriptInterface
     fun postMessage(rawPayload: String?) {
         if (rawPayload.isNullOrBlank()) return
-        mainHandler.post {
-            try {
-                val json = JSONObject(rawPayload)
-                val type = json.optString("type", "")
-                when (type) {
-                    "debug" -> {
-                        val msg = json.optString("message", "")
-                        Log.d(TAG, "JS Debug: $msg")
-                    }
-                    "status" -> {
-                        val msg = json.optString("message", "")
-                        Log.i(TAG, "JS Status: $msg")
-                    }
-                    "pickFile" -> {
-                        val accept = json.optString("accept", "*/*")
+        try {
+            val json = JSONObject(rawPayload)
+            val type = json.optString("type", "")
+            when (type) {
+                "debug" -> {
+                    val msg = json.optString("message", "")
+                    Log.d(TAG, "JS Debug: $msg")
+                }
+                "status" -> {
+                    val msg = json.optString("message", "")
+                    Log.i(TAG, "JS Status: $msg")
+                }
+                "pickFile" -> {
+                    val accept = json.optString("accept", "*/*")
+                    mainHandler.post {
                         onRequestFilePick?.invoke(accept)
                     }
-                    "saveText" -> {
-                        val fileName = json.optString("fileName", "scene.json")
-                        val content = json.optString("content", "")
-                        val mimeType = json.optString("mimeType", "application/json")
-                        val ok = fileIoBridge.saveTextFile(fileName, content, mimeType)
+                }
+                "saveText" -> {
+                    val fileName = json.optString("fileName", "scene.json")
+                    val content = json.optString("content", "")
+                    val mimeType = json.optString("mimeType", "application/json")
+                    ioExecutor.execute {
+                        val res = fileIoBridge.saveTextFile(fileName, content, mimeType)
                         dispatchEventToJs(
                             "nativeSaveResult",
                             JSONObject()
-                                .put("ok", ok)
-                                .put("fileName", fileName)
+                                .put("ok", res.ok)
+                                .put("fileName", res.fileName)
+                                .put("location", res.location)
+                                .put("error", res.error ?: JSONObject.NULL)
                         )
-                    }
-                    "saveBase64" -> {
-                        val fileName = json.optString("fileName", "export.glb")
-                        val base64Data = json.optString("base64Data", "")
-                        val mimeType = json.optString("mimeType", "application/octet-stream")
-                        val ok = fileIoBridge.saveBase64File(fileName, base64Data, mimeType)
-                        dispatchEventToJs(
-                            "nativeSaveResult",
-                            JSONObject()
-                                .put("ok", ok)
-                                .put("fileName", fileName)
-                        )
-                    }
-                    "gpuInfo" -> {
-                        val info = json.optJSONObject("info") ?: JSONObject()
-                        Log.d(TAG, "GPU Info: $info")
-                    }
-                    else -> {
-                        Log.d(TAG, "Unhandled bridge event [$type]: $rawPayload")
                     }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to parse bridge payload: $rawPayload", e)
+                "saveBase64" -> {
+                    val fileName = json.optString("fileName", "export.glb")
+                    val base64Data = json.optString("base64Data", "")
+                    val mimeType = json.optString("mimeType", "application/octet-stream")
+                    ioExecutor.execute {
+                        val res = fileIoBridge.saveBase64File(fileName, base64Data, mimeType)
+                        dispatchEventToJs(
+                            "nativeSaveResult",
+                            JSONObject()
+                                .put("ok", res.ok)
+                                .put("fileName", res.fileName)
+                                .put("location", res.location)
+                                .put("error", res.error ?: JSONObject.NULL)
+                        )
+                    }
+                }
+                "gpuInfo" -> {
+                    val info = json.optJSONObject("info") ?: JSONObject()
+                    Log.d(TAG, "GPU Info: $info")
+                }
+                else -> {
+                    Log.d(TAG, "Unhandled bridge event [$type]: $rawPayload")
+                }
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to parse bridge payload: $rawPayload", e)
         }
     }
 
@@ -100,6 +113,10 @@ class WebViewBridge(
                 Log.e(TAG, "evaluateJavascript failed for event: $eventName", e)
             }
         }
+    }
+
+    fun shutdown() {
+        ioExecutor.shutdownNow()
     }
 
     companion object {
