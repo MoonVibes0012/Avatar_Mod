@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/save_load.js ===== */
-// Serialisasi scene, Save/Load file JSON, dan Save Log
+// Serialisasi scene, Save/Load file JSON (mendukung overlay pose/ekspresi VRM), dan Save Log
 
 (function () {
     'use strict';
@@ -73,15 +73,23 @@
 
     function triggerSaveScene() {
         try {
+            const st = getSceneStateSafe();
+            const objects = (st && Array.isArray(st.objects)) ? st.objects : [];
+            const hasRigged = objects.some(o => o && (o._isGLB || o._isVtfModelRoot));
+
             const jsonStr = serializeScene(true);
             const filename = `vtuber_scene_${Date.now()}.json`;
             if (typeof window.downloadNative === 'function') {
                 window.downloadNative(filename, jsonStr);
             }
-            setSaveLoadStatus("✓ Scene disimpan: " + filename);
+            if (hasRigged) {
+                setSaveLoadStatus(`✓ State pose/ekspresi VRM & scene disimpan: ${filename} (muat ulang file .VRM/.GLB dulu sebelum Load JSON)`);
+            } else {
+                setSaveLoadStatus("✓ Scene disimpan: " + filename);
+            }
         } catch (e) {
             logSaveLoad("Save scene error: " + e.message);
-            alert("Gagal menyimpan scene: " + e.message);
+            setSaveLoadStatus("⚠ Gagal menyimpan scene: " + e.message);
         }
     }
     window.triggerSaveScene = triggerSaveScene;
@@ -115,12 +123,38 @@
             reader.onload = (ev) => {
                 const text = ev && ev.target ? ev.target.result : '';
                 if (typeof text === 'string' && text.trim()) {
+                    let parsed = null;
+                    try {
+                        parsed = (window.SceneSerializer && typeof window.SceneSerializer.parseSceneSnapshot === 'function')
+                            ? window.SceneSerializer.parseSceneSnapshot(text)
+                            : JSON.parse(text);
+                    } catch (parseErr) {
+                        setSaveLoadStatus("⚠ Gagal memuat scene: format file JSON tidak valid.");
+                        return;
+                    }
+
+                    const hasVrmSnapshot = Array.isArray(parsed) && parsed.some(it => it && (it.hasSkeleton || it.isVrmOrGlb));
+                    const st = getSceneStateSafe();
+                    const hasLiveVrm = st && Array.isArray(st.objects) && st.objects.some(o => o && (o._isGLB || o._isVtfModelRoot));
+
+                    // Jika JSON berisi state VRM dan model VRM sudah dimuat di scene, terapkan pose & ekspresinya langsung
+                    if (hasVrmSnapshot && hasLiveVrm && typeof window.applySnapshotOverlayToLoadedModels === 'function') {
+                        const applied = window.applySnapshotOverlayToLoadedModels(text);
+                        if (applied > 0) {
+                            if (typeof window.saveState === 'function') window.saveState();
+                            setSaveLoadStatus(`✓ State pose & ekspresi VRM diterapkan dari ${file.name} (${applied} model).`);
+                            return;
+                        }
+                    }
+
                     const ok = (typeof window.loadState === 'function')
                         ? window.loadState(text, false)
                         : false;
                     if (ok) {
                         if (typeof window.saveState === 'function') window.saveState();
-                        setSaveLoadStatus("✓ Scene dimuat dari: " + file.name);
+                        if (!hasVrmSnapshot) {
+                            setSaveLoadStatus("✓ Scene dimuat dari: " + file.name);
+                        }
                     } else {
                         setSaveLoadStatus("⚠ Gagal memuat scene: format file JSON tidak valid.");
                     }
