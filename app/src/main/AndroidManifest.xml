@@ -25,36 +25,57 @@
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
             android:windowSoftInputMode="adjustPan"
             android:exported="true">
+
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Intent Filters for GLB/VRM files (content URI) -->
+            <!-- Intent Filters untuk membuka model & aset via VIEW (content & file URI) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
-                <data android:mimeType="model/gltf-binary" />
-                <data android:mimeType="application/octet-stream" />
-            </intent-filter>
-
-            <!-- Intent Filters for GLB/VRM files (file URI) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="file" />
                 <data android:mimeType="model/gltf-binary" />
+                <data android:mimeType="model/gltf+json" />
                 <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="image/vnd-ms.dds" />
+                <data android:mimeType="image/x-dds" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
 
-            <!-- Intent Filter for SEND files -->
+            <!-- Intent Filter berdasarkan ekstensi file (.glb, .vrm, .dds, .obj) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.glb" />
+                <data android:pathPattern=".*\\.GLB" />
+                <data android:pathPattern=".*\\.vrm" />
+                <data android:pathPattern=".*\\.VRM" />
+                <data android:pathPattern=".*\\.dds" />
+                <data android:pathPattern=".*\\.DDS" />
+                <data android:pathPattern=".*\\.obj" />
+                <data android:pathPattern=".*\\.OBJ" />
+            </intent-filter>
+
+            <!-- Intent Filter untuk berbagi file lewat menu Share (SEND) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="model/gltf-binary" />
+                <data android:mimeType="model/gltf+json" />
                 <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="image/vnd-ms.dds" />
+                <data android:mimeType="image/x-dds" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
+
         </activity>
     </application>
 </manifest>
