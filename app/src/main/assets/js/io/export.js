@@ -1,12 +1,9 @@
 /* ===== VTuber Forge — js/io/export.js ===== */
-// Helper download (AndroidBridge / DebugBridge & browser fallback), Export OBJ, dan Screenshot
+// Helper download (AndroidBridge / DebugBridge & browser fallback), Export OBJ (seluruh hierarki & world transform), dan Screenshot
 
 (function () {
     'use strict';
 
-    /**
-     * Memperbarui teks status pada bar status aplikasi jika elemen tersedia.
-     */
     function setExportStatus(msg) {
         try {
             const el = document.getElementById('status');
@@ -14,9 +11,6 @@
         } catch (e) {}
     }
 
-    /**
-     * Mencatat log debug ke overlay debug atau konsol browser.
-     */
     function logExport(msg) {
         if (typeof window.dbg === 'function') {
             try { window.dbg(msg); } catch (e) {}
@@ -25,9 +19,6 @@
         }
     }
 
-    /**
-     * Mengambil instance pc.Application aktif secara aman.
-     */
     function getExportApp() {
         if (typeof window.getPcApp === 'function') {
             try {
@@ -42,9 +33,6 @@
         return null;
     }
 
-    /**
-     * Mengambil entitas objek terpilih pada state global S secara aman.
-     */
     function getSelectedEntitySafe() {
         if (typeof window.S !== 'undefined' && window.S) return window.S.selected || null;
         try {
@@ -53,9 +41,6 @@
         return null;
     }
 
-    /**
-     * Mengonversi Uint8Array menjadi string Base64 secara bertahap untuk menghindari stack overflow.
-     */
     function uint8ArrayToBase64(uint8Array) {
         const chunkSize = 0x8000;
         const parts = [];
@@ -66,9 +51,6 @@
         return btoa(parts.join(''));
     }
 
-    /**
-     * Mengonversi teks UTF-8 menjadi string Base64 secara aman untuk dikirim ke bridge native.
-     */
     function utf8TextToBase64(text) {
         try {
             const encoder = new TextEncoder();
@@ -78,9 +60,6 @@
         }
     }
 
-    /**
-     * Menyimpan file teks melalui AndroidBridge.downloadFile() / DebugBridge.downloadFile() atau fallback browser.
-     */
     function downloadNative(filename, content) {
         const safeName = filename || 'export.txt';
         const textStr = String(content || '');
@@ -89,8 +68,7 @@
             try {
                 const b64 = utf8TextToBase64(textStr);
                 window.AndroidBridge.downloadFile(safeName, b64, 'text/plain;charset=utf-8');
-                setExportStatus("✓ File disimpan ke Downloads: " + safeName);
-                return;
+                return true;
             } catch (e) {
                 logExport("AndroidBridge.downloadFile error: " + e.message);
             }
@@ -100,8 +78,7 @@
             try {
                 const b64 = utf8TextToBase64(textStr);
                 window.DebugBridge.downloadFile(safeName, b64, 'text/plain;charset=utf-8');
-                setExportStatus("✓ File disimpan ke Downloads: " + safeName);
-                return;
+                return true;
             } catch (e) {
                 logExport("DebugBridge.downloadFile error: " + e.message);
             }
@@ -110,8 +87,7 @@
         if (window.AndroidBridge && typeof window.AndroidBridge.saveFile === 'function') {
             try {
                 window.AndroidBridge.saveFile(safeName, textStr);
-                setExportStatus("✓ File disimpan ke Downloads: " + safeName);
-                return;
+                return true;
             } catch (e) {
                 logExport("AndroidBridge.saveFile error: " + e.message);
             }
@@ -127,16 +103,14 @@
             a.click();
             document.body.removeChild(a);
             setTimeout(() => URL.revokeObjectURL(url), 1000);
-            setExportStatus("✓ File diunduh: " + safeName);
+            return true;
         } catch (e) {
             setExportStatus("⚠ Gagal download: " + e.message);
+            return false;
         }
     }
     window.downloadNative = downloadNative;
 
-    /**
-     * Menyimpan file biner melalui AndroidBridge.downloadFile() / DebugBridge.downloadFile() atau fallback browser.
-     */
     function downloadBinary(filename, uint8Array, mimeType) {
         const safeName = filename || 'export.bin';
         const safeMime = mimeType || 'application/octet-stream';
@@ -193,7 +167,25 @@
     window.downloadBinary = downloadBinary;
 
     /**
-     * Mengekspor geometri objek terpilih ke format Wavefront OBJ.
+     * Mengumpulkan seluruh komponen render non-internal dalam hierarki entitas terpilih.
+     */
+    function collectRenderComponentsInHierarchy(rootEntity) {
+        if (!rootEntity) return [];
+        const allRenders = typeof rootEntity.findComponents === 'function'
+            ? (rootEntity.findComponents('render') || [])
+            : (rootEntity.render ? [rootEntity.render] : []);
+
+        return allRenders.filter((rc) => {
+            if (!rc || !rc.entity) return false;
+            const entName = String(rc.entity.name || '');
+            // Abaikan gizmo / anchor box anatomi internal
+            return entName.indexOf('vtf_anatomy_') !== 0;
+        });
+    }
+
+    /**
+     * Mengekspor geometri objek terpilih (termasuk seluruh descendant hierarki) ke format Wavefront OBJ
+     * dengan transformasi world-space dan offset indeks kumulatif.
      */
     function exportOBJ() {
         const pcApp = getExportApp();
@@ -206,54 +198,121 @@
             setExportStatus("⚠ Pilih objek dulu sebelum Export OBJ!");
             return;
         }
-        const renderComp = typeof selected.findComponent === 'function' ? selected.findComponent('render') : null;
-        if (!renderComp || !renderComp.meshInstances || renderComp.meshInstances.length === 0) {
-            setExportStatus("⚠ Objek tidak punya mesh untuk di-export ke OBJ.");
+
+        const renderComps = collectRenderComponentsInHierarchy(selected);
+        if (renderComps.length === 0) {
+            setExportStatus("⚠ Tidak ada komponen render/mesh ditemukan di hierarki objek.");
             return;
         }
 
-        let objStr = `# VTuber Forge OBJ Export\n# Object: ${selected.name || 'Object'}\n\n`;
+        const lines = [
+            '# VTuber Forge Static Mesh OBJ Export',
+            `# Root Object: ${selected.name || 'Object'}`,
+            '# Note: OBJ is a static mesh format (skeleton/skinning/animations are not exported)',
+            ''
+        ];
+
         let vertexOffset = 1;
-        let hasAnyGeometry = false;
+        let normalOffset = 1;
+        let uvOffset = 1;
+        let exportedMeshCount = 0;
+        let hasSkinnedWarning = false;
 
-        renderComp.meshInstances.forEach((mi, idx) => {
-            if (!mi || !mi.mesh || !mi.mesh.getPositions || !mi.mesh.getIndices) return;
-            const pos = mi.mesh.getPositions();
-            const indices = mi.mesh.getIndices();
-            if (!pos || !indices || pos.length < 3 || indices.length < 3) return;
+        const tmpPos = new pc.Vec3();
+        const tmpNorm = new pc.Vec3();
 
-            hasAnyGeometry = true;
-            objStr += `o ${(selected.name || 'Object').replace(/\s+/g, '_')}_part${idx}\n`;
+        renderComps.forEach((rc, rcIdx) => {
+            const meshInstances = Array.isArray(rc.meshInstances) ? rc.meshInstances : [];
+            const nodeEntity = rc.entity || selected;
+            const worldMat = (typeof nodeEntity.getWorldTransform === 'function')
+                ? nodeEntity.getWorldTransform()
+                : null;
 
-            const vCount = Math.floor(pos.length / 3);
-            for (let i = 0; i < vCount; i++) {
-                objStr += `v ${(pos[i * 3] || 0).toFixed(6)} ${(pos[i * 3 + 1] || 0).toFixed(6)} ${(pos[i * 3 + 2] || 0).toFixed(6)}\n`;
-            }
+            meshInstances.forEach((mi, miIdx) => {
+                if (!mi || !mi.mesh || typeof mi.mesh.getPositions !== 'function') return;
+                if (mi.skinInstance) hasSkinnedWarning = true;
 
-            const triLimit = indices.length - (indices.length % 3);
-            for (let i = 0; i < triLimit; i += 3) {
-                const a = indices[i] + vertexOffset;
-                const b = indices[i + 1] + vertexOffset;
-                const c = indices[i + 2] + vertexOffset;
-                objStr += `f ${a} ${b} ${c}\n`;
-            }
+                const pos = mi.mesh.getPositions();
+                const indices = typeof mi.mesh.getIndices === 'function' ? mi.mesh.getIndices() : null;
+                const normals = typeof mi.mesh.getNormals === 'function' ? mi.mesh.getNormals() : null;
+                const uvs = typeof mi.mesh.getUvs === 'function' ? mi.mesh.getUvs(0) : null;
 
-            vertexOffset += vCount;
+                if (!pos || pos.length < 3) return;
+
+                const vCount = Math.floor(pos.length / 3);
+                if (vCount <= 0) return;
+
+                exportedMeshCount++;
+                const partLabel = `${(nodeEntity.name || 'Node').replace(/\s+/g, '_')}_${rcIdx}_${miIdx}`;
+                lines.push(`o ${partLabel}`);
+
+                for (let i = 0; i < vCount; i++) {
+                    tmpPos.set(pos[i * 3] || 0, pos[i * 3 + 1] || 0, pos[i * 3 + 2] || 0);
+                    if (worldMat && typeof worldMat.transformPoint === 'function') {
+                        worldMat.transformPoint(tmpPos, tmpPos);
+                    }
+                    lines.push(`v ${tmpPos.x.toFixed(6)} ${tmpPos.y.toFixed(6)} ${tmpPos.z.toFixed(6)}`);
+                }
+
+                const hasNormals = normals && normals.length >= vCount * 3;
+                if (hasNormals) {
+                    for (let i = 0; i < vCount; i++) {
+                        tmpNorm.set(normals[i * 3] || 0, normals[i * 3 + 1] || 0, normals[i * 3 + 2] || 0);
+                        if (worldMat && typeof worldMat.transformVector === 'function') {
+                            worldMat.transformVector(tmpNorm, tmpNorm);
+                            if (tmpNorm.lengthSq() > 1e-8) tmpNorm.normalize();
+                        }
+                        lines.push(`vn ${tmpNorm.x.toFixed(6)} ${tmpNorm.y.toFixed(6)} ${tmpNorm.z.toFixed(6)}`);
+                    }
+                }
+
+                const hasUvs = uvs && uvs.length >= vCount * 2;
+                if (hasUvs) {
+                    for (let i = 0; i < vCount; i++) {
+                        lines.push(`vt ${(uvs[i * 2] || 0).toFixed(6)} ${(uvs[i * 2 + 1] || 0).toFixed(6)}`);
+                    }
+                }
+
+                const formatFaceVert = (vIdx) => {
+                    const v = vIdx + vertexOffset;
+                    if (hasUvs && hasNormals) return `${v}/${vIdx + uvOffset}/${vIdx + normalOffset}`;
+                    if (hasUvs) return `${v}/${vIdx + uvOffset}`;
+                    if (hasNormals) return `${v}//${vIdx + normalOffset}`;
+                    return `${v}`;
+                };
+
+                if (indices && indices.length >= 3) {
+                    const triLimit = indices.length - (indices.length % 3);
+                    for (let i = 0; i < triLimit; i += 3) {
+                        lines.push(`f ${formatFaceVert(indices[i])} ${formatFaceVert(indices[i + 1])} ${formatFaceVert(indices[i + 2])}`);
+                    }
+                } else {
+                    const triLimit = vCount - (vCount % 3);
+                    for (let i = 0; i < triLimit; i += 3) {
+                        lines.push(`f ${formatFaceVert(i)} ${formatFaceVert(i + 1)} ${formatFaceVert(i + 2)}`);
+                    }
+                }
+
+                vertexOffset += vCount;
+                if (hasNormals) normalOffset += vCount;
+                if (hasUvs) uvOffset += vCount;
+            });
         });
 
-        if (!hasAnyGeometry) {
-            setExportStatus("⚠ Data posisi/index mesh kosong atau terkompresi.");
+        if (exportedMeshCount === 0) {
+            setExportStatus("⚠ Tidak ada geometri mesh valid yang dapat diekspor ke OBJ.");
             return;
         }
 
         const cleanName = (selected.name || 'model').replace(/[^a-zA-Z0-9_-]/g, '_');
-        downloadNative(`${cleanName}.obj`, objStr);
+        const outName = `${cleanName}_static.obj`;
+        if (downloadNative(outName, lines.join('\n'))) {
+            const skinNote = hasSkinnedWarning ? ' (mesh statis saja; rig/animasi tidak disimpan di OBJ)' : '';
+            setExportStatus(`✓ OBJ diekspor (${exportedMeshCount} sub-mesh): ${outName}${skinNote}`);
+        }
     }
     window.exportOBJ = exportOBJ;
 
-    /**
-     * Mengambil tangkapan layar canvas WebGL dan menyimpannya sebagai file PNG.
-     */
     function takeScreenshot() {
         const pcApp = getExportApp();
         if (!pcApp || !pcApp.graphicsDevice) {
@@ -284,9 +343,6 @@
     }
     window.takeScreenshot = takeScreenshot;
 
-    /**
-     * Menghubungkan tombol Export OBJ setelah panel dirender.
-     */
     function bindExportControls() {
         try {
             const xObjBtn = document.getElementById('x-obj');
