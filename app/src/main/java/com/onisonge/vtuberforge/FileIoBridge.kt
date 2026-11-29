@@ -23,6 +23,13 @@ class FileIoBridge(private val context: Context) {
         val sizeBytes: Int
     )
 
+    data class SaveFileResult(
+        val ok: Boolean,
+        val fileName: String,
+        val location: String,
+        val error: String? = null
+    )
+
     fun readFileToBase64(uri: Uri, maxBytes: Int = MAX_PICK_BYTES): PickedFilePayload? {
         return try {
             val resolver = context.contentResolver
@@ -50,7 +57,7 @@ class FileIoBridge(private val context: Context) {
         fileName: String,
         content: String,
         mimeType: String = "application/json"
-    ): Boolean {
+    ): SaveFileResult {
         val cleanName = sanitizeFileName(fileName)
         val rawBytes = content.toByteArray(StandardCharsets.UTF_8)
         return writeBytesToDownloadsOrAppDir(cleanName, rawBytes, mimeType)
@@ -60,14 +67,19 @@ class FileIoBridge(private val context: Context) {
         fileName: String,
         base64Data: String,
         mimeType: String = "application/octet-stream"
-    ): Boolean {
+    ): SaveFileResult {
+        val cleanName = sanitizeFileName(fileName)
         return try {
-            val cleanName = sanitizeFileName(fileName)
             val rawBytes = Base64.decode(base64Data, Base64.DEFAULT)
             writeBytesToDownloadsOrAppDir(cleanName, rawBytes, mimeType)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed decoding base64 for file: $fileName", e)
-            false
+            Log.e(TAG, "Failed decoding base64 for file: $cleanName", e)
+            SaveFileResult(
+                ok = false,
+                fileName = cleanName,
+                location = "",
+                error = "Gagal mendekode data Base64: ${e.message}"
+            )
         }
     }
 
@@ -75,37 +87,60 @@ class FileIoBridge(private val context: Context) {
         fileName: String,
         bytes: ByteArray,
         mimeType: String
-    ): Boolean {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    ): SaveFileResult {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            var itemUri: Uri? = null
+            try {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, mimeType)
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/VTuberForge")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
-                val resolver = context.contentResolver
-                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return writeToFallbackDir(fileName, bytes)
+                itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (itemUri == null) {
+                    Log.w(TAG, "MediaStore.insert returned null for $fileName, falling back")
+                    return writeToFallbackDir(fileName, bytes)
+                }
 
-                resolver.openOutputStream(itemUri)?.use { out ->
+                val outStream = resolver.openOutputStream(itemUri)
+                    ?: throw IllegalStateException("MediaStore openOutputStream mengembalikan null untuk $itemUri")
+
+                outStream.use { out ->
                     out.write(bytes)
                     out.flush()
                 }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(itemUri, values, null, null)
-                true
-            } else {
-                writeToFallbackDir(fileName, bytes)
+
+                val publishValues = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                val updatedRows = resolver.update(itemUri, publishValues, null, null)
+                if (updatedRows <= 0) {
+                    throw IllegalStateException("Gagal memublikasikan entri MediaStore (update=$updatedRows)")
+                }
+
+                return SaveFileResult(
+                    ok = true,
+                    fileName = fileName,
+                    location = "Downloads/VTuberForge/$fileName"
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaStore save failed for $fileName, cleaning up & trying fallback dir", e)
+                if (itemUri != null) {
+                    try {
+                        resolver.delete(itemUri, null, null)
+                    } catch (delErr: Exception) {
+                        Log.w(TAG, "Gagal menghapus record IS_PENDING MediaStore: $itemUri", delErr)
+                    }
+                }
+                return writeToFallbackDir(fileName, bytes)
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "MediaStore save failed, trying fallback dir for $fileName", e)
-            writeToFallbackDir(fileName, bytes)
         }
+        return writeToFallbackDir(fileName, bytes)
     }
 
-    private fun writeToFallbackDir(fileName: String, bytes: ByteArray): Boolean {
+    private fun writeToFallbackDir(fileName: String, bytes: ByteArray): SaveFileResult {
         return try {
             val outDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             val folder = File(outDir, "VTuberForge").apply {
@@ -116,10 +151,19 @@ class FileIoBridge(private val context: Context) {
                 fos.write(bytes)
                 fos.flush()
             }
-            true
+            SaveFileResult(
+                ok = true,
+                fileName = fileName,
+                location = target.absolutePath
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Fallback file save failed for $fileName", e)
-            false
+            SaveFileResult(
+                ok = false,
+                fileName = fileName,
+                location = "",
+                error = e.message ?: "Gagal menulis file ke penyimpanan"
+            )
         }
     }
 
