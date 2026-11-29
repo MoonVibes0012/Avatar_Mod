@@ -21,11 +21,21 @@ jobs:
             echo "Memeriksa sintaks seluruh modul JavaScript di app/src/main/assets/js..."
             find app/src/main/assets/js \
               -type f -name "*.js" \
-              ! -name "*.min.js" \
-              ! -name "playcanvas.js" \
-              ! -name "face_mesh.js" \
-              ! -name "kalidokit.umd.js" \
+              -not -name "*.min.js" \
+              -not -name "playcanvas.js" \
+              -not -name "face_mesh.js" \
+              -not -name "kalidokit.umd.js" \
               -print0 | xargs -0 -n1 node --check
+          fi
+
+      - name: Run DDS Decoder Unit Tests
+        run: |
+          if [ -f "tests/test_dds_decoder.js" ]; then
+            echo "Menjalankan unit test decoder DDS..."
+            node tests/test_dds_decoder.js
+          else
+            echo "File tests/test_dds_decoder.js tidak ditemukan!"
+            exit 1
           fi
 
       - name: Set up Java 17
