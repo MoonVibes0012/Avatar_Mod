@@ -1,4 +1,4 @@
-package com.vtuberforge
+package com.onisonge.vtuberforge
 
 import android.content.ContentValues
 import android.content.Context
