@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/history.js ===== */
-// Manajemen undo/redo stack dan rekonstruksi snapshot scene
+// Manajemen undo/redo stack dan pemulihan state scene (mempertahankan rig VRM aktif & melaporkan batas rekonstruksi secara jujur)
 
 (function () {
     'use strict';
@@ -93,19 +93,105 @@
     window.hasAnySkinnedEntity = hasAnySkinnedEntity;
 
     function applyMorphWeightsToEntity(entity, morphWeights) {
-        if (!entity || !entity._morphInstance || !Array.isArray(morphWeights)) return;
-        for (let i = 0; i < morphWeights.length; i++) {
-            const rawW = Number(morphWeights[i]);
-            if (!isFinite(rawW)) continue;
-            const clampedW = Math.max(0, Math.min(1, rawW));
-            try {
-                if (typeof entity._morphInstance.setWeight === 'function') {
-                    entity._morphInstance.setWeight(i, clampedW);
+        if (!entity || !Array.isArray(morphWeights) || morphWeights.length === 0) return;
+
+        const api = window.VtfModelExpressionApi;
+        if (api && typeof api.getMorphSlots === 'function' && typeof api.setMorphWeight === 'function') {
+            const slots = api.getMorphSlots(entity);
+            if (slots.length > 0) {
+                for (let i = 0; i < Math.min(slots.length, morphWeights.length); i++) {
+                    const rawW = Number(morphWeights[i]);
+                    if (isFinite(rawW)) {
+                        api.setMorphWeight(entity, i, rawW);
+                    }
                 }
-            } catch (e) {}
+                return;
+            }
+        }
+
+        if (entity._morphInstance && typeof entity._morphInstance.setWeight === 'function') {
+            for (let i = 0; i < morphWeights.length; i++) {
+                const rawW = Number(morphWeights[i]);
+                if (!isFinite(rawW)) continue;
+                try {
+                    entity._morphInstance.setWeight(i, Math.max(0, Math.min(1, rawW)));
+                } catch (e) {}
+            }
         }
     }
 
+    function applyBoneStatesToEntity(entity, boneStates) {
+        if (!entity || !Array.isArray(boneStates) || boneStates.length === 0) return;
+        const rig = (typeof window.collectRigFromEntity === 'function')
+            ? window.collectRigFromEntity(entity, false)
+            : null;
+        if (!rig || !rig.hasSkinned || !Array.isArray(rig.bones)) return;
+
+        const byName = new Map();
+        rig.bones.forEach((b) => {
+            if (b && b.name && !byName.has(b.name)) {
+                byName.set(b.name, b);
+            }
+        });
+
+        boneStates.forEach((bs) => {
+            if (!bs) return;
+            let targetBone = (typeof bs.index === 'number' && rig.bones[bs.index]) ? rig.bones[bs.index] : null;
+            if ((!targetBone || (bs.name && targetBone.name !== bs.name)) && bs.name && byName.has(bs.name)) {
+                targetBone = byName.get(bs.name);
+            }
+            if (!targetBone) return;
+
+            if (Array.isArray(bs.pos) && bs.pos.length >= 3 && typeof targetBone.setLocalPosition === 'function') {
+                targetBone.setLocalPosition(bs.pos[0] || 0, bs.pos[1] || 0, bs.pos[2] || 0);
+            }
+            if (Array.isArray(bs.rot) && bs.rot.length >= 3 && typeof targetBone.setLocalEulerAngles === 'function') {
+                targetBone.setLocalEulerAngles(bs.rot[0] || 0, bs.rot[1] || 0, bs.rot[2] || 0);
+            }
+            if (Array.isArray(bs.scale) && bs.scale.length >= 3 && typeof targetBone.setLocalScale === 'function') {
+                targetBone.setLocalScale(
+                    isFinite(bs.scale[0]) ? bs.scale[0] : 1,
+                    isFinite(bs.scale[1]) ? bs.scale[1] : 1,
+                    isFinite(bs.scale[2]) ? bs.scale[2] : 1
+                );
+            }
+        });
+    }
+
+    function applyCommonSnapshotState(entity, item) {
+        if (!entity || !item) return;
+        const p = Array.isArray(item.pos) ? item.pos : [0, 0, 0];
+        const r = Array.isArray(item.rot) ? item.rot : [0, 0, 0];
+        const s = Array.isArray(item.scale) ? item.scale : [1, 1, 1];
+        entity.setPosition(p[0] || 0, p[1] || 0, p[2] || 0);
+        entity.setEulerAngles(r[0] || 0, r[1] || 0, r[2] || 0);
+        entity.setLocalScale(s[0] || 1, s[1] || 1, s[2] || 1);
+
+        if (Array.isArray(item.boneStates) && item.boneStates.length > 0) {
+            applyBoneStatesToEntity(entity, item.boneStates);
+        }
+        if (Array.isArray(item.morphWeights) && item.morphWeights.length > 0) {
+            applyMorphWeightsToEntity(entity, item.morphWeights);
+        }
+
+        entity._animSpin = !!item.animSpin;
+        entity._animPulse = !!item.animPulse;
+        entity._animWobble = !!item.animWobble;
+        entity._baseScale = Array.isArray(item.baseScale)
+            ? new pc.Vec3(item.baseScale[0] || 1, item.baseScale[1] || 1, item.baseScale[2] || 1)
+            : entity.getLocalScale().clone();
+        entity._baseRot = Array.isArray(item.baseRot)
+            ? new pc.Vec3(item.baseRot[0] || 0, item.baseRot[1] || 0, item.baseRot[2] || 0)
+            : entity.getEulerAngles().clone();
+    }
+
+    /**
+     * Memulihkan state scene dari JSON snapshot:
+     * - Jika entitas VRM/GLB masih aktif di scene (misal saat Undo/Redo), pertahankan instance rig aslinya
+     *   dan pulihkan transformasi root, pose bone, serta bobot morph multi-mesh.
+     * - Jika file model VRM sumber tidak tersedia (misal Load JSON dari file eksternal), jangan
+     *   membangun ulang VRM skinned sebagai mesh statis palsu — laporkan keterbatasannya secara jujur.
+     */
     function loadState(stateStr, skipClearRedo) {
         const pcApp = getHistoryApp();
         const st = getSceneStateSafe();
@@ -131,25 +217,41 @@
         callGlobalFn('selectObject', null);
         callGlobalFn('resetMode');
 
-        (st.objects || []).forEach(o => {
-            if (typeof window.destroyEntity === 'function') {
-                window.destroyEntity(o);
-            } else if (o && typeof o.destroy === 'function') {
-                o.destroy();
+        // Peta entitas VRM/GLB aktif yang masih ada di memori scene (untuk Undo/Redo tanpa menghancurkan rig)
+        const liveRiggedMap = new Map();
+        (st.objects || []).forEach((o) => {
+            if (o && (o._isGLB || o._isVtfModelRoot || o._gltfJson) && o.name && !liveRiggedMap.has(o.name)) {
+                liveRiggedMap.set(o.name, o);
             }
         });
-        st.objects = [];
+
+        const reusedEntities = new Set();
+        const nextObjects = [];
+        let skippedUnbackedVrmCount = 0;
+        const skippedVrmNames = [];
 
         arr.forEach(item => {
             if (!item || typeof item !== 'object') return;
-            const e = new pc.Entity(item.name || 'Obj');
-            const p = Array.isArray(item.pos) ? item.pos : [0, 0, 0];
-            const r = Array.isArray(item.rot) ? item.rot : [0, 0, 0];
-            const s = Array.isArray(item.scale) ? item.scale : [1, 1, 1];
-            e.setPosition(p[0] || 0, p[1] || 0, p[2] || 0);
-            e.setEulerAngles(r[0] || 0, r[1] || 0, r[2] || 0);
-            e.setLocalScale(s[0] || 1, s[1] || 1, s[2] || 1);
 
+            // 1. Jika entitas VRM/GLB dengan nama sama masih hidup di scene, pulihkan state rig & morph-nya langsung
+            if (item.name && liveRiggedMap.has(item.name) && !reusedEntities.has(liveRiggedMap.get(item.name))) {
+                const existingRigEnt = liveRiggedMap.get(item.name);
+                reusedEntities.add(existingRigEnt);
+                applyCommonSnapshotState(existingRigEnt, item);
+                nextObjects.push(existingRigEnt);
+                return;
+            }
+
+            // 2. Jika snapshot berasal dari model VRM/GLB skinned tetapi file sumber biner tidak ada di sesi ini,
+            //    tolak rekonstruksi mesh statis palsu agar rig/ekspresi tidak hilang diam-diam.
+            if (item.hasSkeleton || item.isVrmOrGlb) {
+                skippedUnbackedVrmCount++;
+                skippedVrmNames.push(item.sourceFileName || item.name || 'Model_VRM');
+                return;
+            }
+
+            // 3. Rekonstruksi objek primitif / custom mesh non-rigged
+            const e = new pc.Entity(item.name || 'Obj');
             const m = new pc.StandardMaterial();
             const c = Array.isArray(item.color) ? item.color : [0.5, 0.5, 0.5];
             m.diffuse = new pc.Color(c[0] || 0.5, c[1] || 0.5, c[2] || 0.5);
@@ -195,23 +297,24 @@
             if (Array.isArray(item.morphNames) && item.morphNames.length > 0) {
                 e._morphNames = item.morphNames.slice();
             }
-            if (Array.isArray(item.morphWeights) && item.morphWeights.length > 0) {
-                applyMorphWeightsToEntity(e, item.morphWeights);
-            }
 
-            e._animSpin = !!item.animSpin;
-            e._animPulse = !!item.animPulse;
-            e._animWobble = !!item.animWobble;
-            e._baseScale = Array.isArray(item.baseScale)
-                ? new pc.Vec3(item.baseScale[0] || 1, item.baseScale[1] || 1, item.baseScale[2] || 1)
-                : e.getLocalScale().clone();
-            e._baseRot = Array.isArray(item.baseRot)
-                ? new pc.Vec3(item.baseRot[0] || 0, item.baseRot[1] || 0, item.baseRot[2] || 0)
-                : e.getEulerAngles().clone();
+            applyCommonSnapshotState(e, item);
 
             pcApp.root.addChild(e);
-            st.objects.push(e);
+            nextObjects.push(e);
         });
+
+        // Hancurkan hanya entitas lama yang tidak dipakai ulang
+        (st.objects || []).forEach(o => {
+            if (!o || reusedEntities.has(o)) return;
+            if (typeof window.destroyEntity === 'function') {
+                window.destroyEntity(o);
+            } else if (typeof o.destroy === 'function') {
+                o.destroy();
+            }
+        });
+
+        st.objects = nextObjects;
 
         if (!skipClearRedo) {
             getRedoStack().length = 0;
@@ -220,9 +323,53 @@
         if (st.objects.length > 0) {
             callGlobalFn('selectObject', st.objects[st.objects.length - 1]);
         }
+
+        if (skippedUnbackedVrmCount > 0) {
+            const warnMsg = `⚠ ${skippedUnbackedVrmCount} model VRM/GLB (${skippedVrmNames.join(', ')}) tidak dapat direkonstruksi dari JSON saja karena rig & tekstur berada di file biner asli. Silakan import ulang file .VRM/.GLB tersebut terlebih dahulu.`;
+            logHistory(warnMsg);
+            setHistoryStatus(warnMsg);
+        }
+
         return true;
     }
     window.loadState = loadState;
+
+    /**
+     * Menerapkan state pose/ekspresi dari snapshot JSON ke model VRM/GLB yang sudah dimuat di scene.
+     */
+    function applySnapshotOverlayToLoadedModels(stateStr) {
+        const st = getSceneStateSafe();
+        if (!st || !Array.isArray(st.objects)) return 0;
+        let arr;
+        try {
+            arr = (window.SceneSerializer && typeof window.SceneSerializer.parseSceneSnapshot === 'function')
+                ? window.SceneSerializer.parseSceneSnapshot(stateStr)
+                : JSON.parse(stateStr);
+        } catch (e) {
+            return 0;
+        }
+        if (!Array.isArray(arr)) return 0;
+
+        let appliedCount = 0;
+        arr.forEach((item) => {
+            if (!item || (!item.hasSkeleton && !item.isVrmOrGlb)) return;
+            const match = st.objects.find((o) =>
+                o && (
+                    o.name === item.name ||
+                    (item.sourceFileName && o._sourceFileName === item.sourceFileName)
+                )
+            );
+            if (match) {
+                applyCommonSnapshotState(match, item);
+                appliedCount++;
+            }
+        });
+        if (appliedCount > 0 && st.selected) {
+            callGlobalFn('selectObject', st.selected);
+        }
+        return appliedCount;
+    }
+    window.applySnapshotOverlayToLoadedModels = applySnapshotOverlayToLoadedModels;
 
     function saveState() {
         const uStack = getUndoStack();
