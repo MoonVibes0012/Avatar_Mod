@@ -1,5 +1,6 @@
 /* ===== VTuber Forge — js/tracking/face.js ===== */
 // Face Tracking via kamera depan menggunakan MediaPipe FaceMesh + Kalidokit
+// Terintegrasi dengan Kanonis VtfModelExpressionApi & collectRigFromEntity
 
 (function () {
     'use strict';
@@ -64,72 +65,64 @@
         neckBone = null;
         headBindEuler = null;
         neckBindEuler = null;
-        if (!entity || typeof entity.findComponents !== 'function') return;
+        if (!entity) return;
 
-        const renders = entity.findComponents('render') || [];
-        for (let rIdx = 0; rIdx < renders.length; rIdx++) {
-            const rc = renders[rIdx];
-            if (!rc || !Array.isArray(rc.meshInstances)) continue;
-
-            for (const mi of rc.meshInstances) {
-                if (!mi || !mi.skinInstance || !Array.isArray(mi.skinInstance.bones)) continue;
-                const bones = mi.skinInstance.bones;
-                for (let i = 0; i < bones.length; i++) {
-                    const b = bones[i];
-                    if (!b || !b.name) continue;
-                    const lower = b.name.toLowerCase();
-                    if (!headBone && (lower.includes('head') || lower.includes('kepala'))) {
-                        headBone = b;
-                        if (typeof b.getLocalEulerAngles === 'function') {
-                            const r = b.getLocalEulerAngles();
-                            headBindEuler = (r && typeof r.clone === 'function')
-                                ? r.clone()
-                                : { x: r.x || 0, y: r.y || 0, z: r.z || 0 };
-                        }
-                    } else if (!neckBone && (lower.includes('neck') || lower.includes('leher'))) {
-                        neckBone = b;
-                        if (typeof b.getLocalEulerAngles === 'function') {
-                            const r = b.getLocalEulerAngles();
-                            neckBindEuler = (r && typeof r.clone === 'function')
-                                ? r.clone()
-                                : { x: r.x || 0, y: r.y || 0, z: r.z || 0 };
-                        }
+        let bones = [];
+        if (typeof window.collectRigFromEntity === 'function') {
+            const rig = window.collectRigFromEntity(entity, false);
+            bones = Array.isArray(rig.bones) ? rig.bones : [];
+        } else if (typeof entity.findComponents === 'function') {
+            const renders = entity.findComponents('render') || [];
+            const seen = new Set();
+            renders.forEach((rc) => {
+                if (!rc || !Array.isArray(rc.meshInstances)) return;
+                rc.meshInstances.forEach((mi) => {
+                    if (mi && mi.skinInstance && Array.isArray(mi.skinInstance.bones)) {
+                        mi.skinInstance.bones.forEach((b) => {
+                            if (b && !seen.has(b)) {
+                                seen.add(b);
+                                bones.push(b);
+                            }
+                        });
                     }
+                });
+            });
+        }
+
+        for (let i = 0; i < bones.length; i++) {
+            const b = bones[i];
+            if (!b || !b.name) continue;
+            const lower = b.name.toLowerCase();
+            if (!headBone && (lower.includes('head') || lower.includes('kepala'))) {
+                headBone = b;
+                if (typeof b.getLocalEulerAngles === 'function') {
+                    const r = b.getLocalEulerAngles();
+                    headBindEuler = (r && typeof r.clone === 'function')
+                        ? r.clone()
+                        : { x: r.x || 0, y: r.y || 0, z: r.z || 0 };
                 }
-                if (headBone) return;
+            } else if (!neckBone && (lower.includes('neck') || lower.includes('leher'))) {
+                neckBone = b;
+                if (typeof b.getLocalEulerAngles === 'function') {
+                    const r = b.getLocalEulerAngles();
+                    neckBindEuler = (r && typeof r.clone === 'function')
+                        ? r.clone()
+                        : { x: r.x || 0, y: r.y || 0, z: r.z || 0 };
+                }
             }
+            if (headBone && neckBone) break;
         }
     }
 
-    function applyBlinkWeightToModel(selected, blinkVal) {
+    function applyFaceExpressionWeight(selected, exprKey, weight, aliasKeys, fallbackTokens) {
         if (!selected) return;
-        const clamped = Math.max(0, Math.min(1, Number(blinkVal) || 0));
-
-        if (Array.isArray(selected._morphSlots) && selected._morphSlots.length > 0) {
-            for (let i = 0; i < selected._morphSlots.length; i++) {
-                const slot = selected._morphSlots[i];
-                const lower = String((slot && (slot.targetName || slot.displayName)) || '').toLowerCase();
-                if (lower.includes('blink') || lower.includes('eye_close') || lower.includes('eyeclose')) {
-                    try {
-                        if (slot.morphInstance && typeof slot.morphInstance.setWeight === 'function') {
-                            slot.morphInstance.setWeight(slot.targetIndex, clamped);
-                        }
-                    } catch (e) {}
-                }
-            }
-            return;
-        }
-
-        if (selected._morphInstance && Array.isArray(selected._morphNames)) {
-            selected._morphNames.forEach((name, idx) => {
-                const lower = String(name || '').toLowerCase();
-                if (lower.includes('blink') || lower.includes('eye_close') || lower.includes('eyeclose')) {
-                    try {
-                        if (typeof selected._morphInstance.setWeight === 'function') {
-                            selected._morphInstance.setWeight(idx, clamped);
-                        }
-                    } catch (e) {}
-                }
+        const clamped = Math.max(0, Math.min(1, Number(weight) || 0));
+        const api = window.VtfModelExpressionApi;
+        if (api && typeof api.setExpressionWeight === 'function') {
+            api.setExpressionWeight(selected, exprKey, clamped, {
+                resetOthers: false,
+                aliasKeys: aliasKeys || [exprKey],
+                fallbackTokens: fallbackTokens || []
             });
         }
     }
@@ -204,8 +197,27 @@
 
                 const selected = getFaceSelected();
                 if (solved && solved.eye && selected) {
-                    const blinkVal = 1 - Math.min(solved.eye.l || 1, solved.eye.r || 1);
-                    applyBlinkWeightToModel(selected, blinkVal);
+                    const blinkL = 1 - Math.max(0, Math.min(1, Number(solved.eye.l) || 0));
+                    const blinkR = 1 - Math.max(0, Math.min(1, Number(solved.eye.r) || 0));
+                    const avgBlink = (blinkL + blinkR) * 0.5;
+
+                    const api = window.VtfModelExpressionApi;
+                    const exprMap = api ? api.getExpressionsMap(selected) : {};
+                    if (exprMap.blinkLeft || exprMap.blinkRight) {
+                        applyFaceExpressionWeight(selected, 'blinkLeft', blinkL, ['blinkLeft', 'blink_l'], ['blink_l', 'blinkleft']);
+                        applyFaceExpressionWeight(selected, 'blinkRight', blinkR, ['blinkRight', 'blink_r'], ['blink_r', 'blinkright']);
+                    } else {
+                        applyFaceExpressionWeight(selected, 'blink', avgBlink, ['blink'], ['blink', 'eye_close', 'eyeclose']);
+                    }
+                }
+
+                if (solved && solved.mouth && solved.mouth.shape && selected) {
+                    const m = solved.mouth.shape;
+                    applyFaceExpressionWeight(selected, 'aa', m.A || 0, ['aa', 'a'], ['aa', 'a']);
+                    applyFaceExpressionWeight(selected, 'ih', m.I || 0, ['ih', 'i'], ['ih', 'i']);
+                    applyFaceExpressionWeight(selected, 'ou', m.U || 0, ['ou', 'u'], ['ou', 'u']);
+                    applyFaceExpressionWeight(selected, 'ee', m.E || 0, ['ee', 'e'], ['ee', 'e']);
+                    applyFaceExpressionWeight(selected, 'oh', m.O || 0, ['oh', 'o'], ['oh', 'o']);
                 }
             } catch (e) {}
         } else {
@@ -348,6 +360,11 @@
                 if (typeof videoElement.remove === 'function') videoElement.remove();
             } catch (e) {}
             videoElement = null;
+        }
+
+        const selected = getFaceSelected();
+        if (selected && window.VtfModelExpressionApi && typeof window.VtfModelExpressionApi.resetToNeutral === 'function') {
+            try { window.VtfModelExpressionApi.resetToNeutral(selected); } catch (e) {}
         }
 
         targetHeadRot = { x: 0, y: 0, z: 0 };
