@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -34,14 +35,18 @@ class MainActivity : Activity() {
         private const val TAG_URI = "VTuberForge_URI"
         private const val FILE_CHOOSER_REQUEST_CODE = 100
         private const val CAMERA_PERMISSION_REQUEST_CODE = 101
+        private const val NATIVE_PICK_REQUEST_CODE = 102
         private const val CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000L
     }
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private lateinit var webView: WebView
+    private lateinit var fileIoBridge: FileIoBridge
+    private lateinit var webViewBridge: WebViewBridge
     private var isPageLoaded = false
     private var pendingModelUrl: String? = null
+    private var pendingModelName: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,6 +54,7 @@ class MainActivity : Activity() {
         WebView.setWebContentsDebuggingEnabled(true)
 
         cleanupOldCacheIntents()
+        fileIoBridge = FileIoBridge(this)
 
         webView = WebView(this).apply {
             settings.apply {
@@ -76,7 +82,14 @@ class MainActivity : Activity() {
             isLongClickable = false
             setOnLongClickListener { true }
 
+            webViewBridge = WebViewBridge(
+                webView = this,
+                fileIoBridge = fileIoBridge,
+                onRequestFilePick = { acceptMime -> openNativeDocumentPicker(acceptMime) }
+            )
+
             addJavascriptInterface(DebugBridge(this@MainActivity), "AndroidBridge")
+            addJavascriptInterface(webViewBridge, WebViewBridge.BRIDGE_NAME)
 
             webViewClient = createWebViewClient()
             webChromeClient = createWebChromeClient()
@@ -85,6 +98,31 @@ class MainActivity : Activity() {
         setContentView(webView)
         webView.loadUrl("file:///android_asset/app.html")
         handleIntent(intent)
+    }
+
+    private fun openNativeDocumentPicker(acceptMime: String) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = if (acceptMime.isBlank()) "*/*" else acceptMime
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "application/octet-stream",
+                    "model/gltf-binary",
+                    "model/gltf+json",
+                    "image/vnd-ms.dds",
+                    "image/x-dds",
+                    "application/json",
+                    "text/plain",
+                    "*/*"
+                )
+            )
+        }
+        try {
+            startActivityForResult(intent, NATIVE_PICK_REQUEST_CODE)
+        } catch (e: Exception) {
+            Log.e(TAG_MAIN, "Gagal membuka native document picker: ${e.message}", e)
+        }
     }
 
     private fun cleanupOldCacheIntents() {
@@ -151,8 +189,9 @@ class MainActivity : Activity() {
                 )
 
                 pendingModelUrl?.let { rawUrl ->
-                    dispatchLoadModelToJs(rawUrl)
+                    dispatchLoadModelToJs(rawUrl, pendingModelName)
                     pendingModelUrl = null
+                    pendingModelName = null
                 }
             }
 
@@ -242,6 +281,9 @@ class MainActivity : Activity() {
                         arrayOf(
                             "application/octet-stream",
                             "model/gltf-binary",
+                            "model/gltf+json",
+                            "image/vnd-ms.dds",
+                            "image/x-dds",
                             "application/json",
                             "text/plain",
                             "*/*"
@@ -262,12 +304,38 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun dispatchLoadModelToJs(fileUrl: String) {
+    private fun resolveDisplayName(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) return name
+                        }
+                    }
+                }
+        } catch (e: Exception) {
+            Log.d(TAG_URI, "Query DISPLAY_NAME gagal untuk $uri: ${e.message}")
+        }
+        val seg = uri.lastPathSegment ?: "intent_model.glb"
+        return seg.substringAfterLast('/').ifBlank { "intent_model.glb" }
+    }
+
+    private fun dispatchLoadModelToJs(fileUrl: String, displayName: String? = null) {
         val quotedUrl = JSONObject.quote(fileUrl)
-        webView.evaluateJavascript(
-            "if (typeof window.loadModelFromIntent === 'function') { window.loadModelFromIntent($quotedUrl); }",
-            null
-        )
+        val quotedName = JSONObject.quote(displayName ?: "")
+        val script = """
+            (function() {
+                if (typeof window.loadModelFromIntent === 'function') {
+                    window.loadModelFromIntent($quotedUrl, $quotedName);
+                } else {
+                    window.__pendingIntentModel = { url: $quotedUrl, fileName: $quotedName };
+                }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(script, null)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -292,11 +360,10 @@ class MainActivity : Activity() {
 
         uri?.let { targetUri ->
             try {
+                val originalName = resolveDisplayName(targetUri)
+                val safeName = originalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .ifBlank { "intent_model.glb" }
                 contentResolver.openInputStream(targetUri)?.use { inputStream ->
-                    val rawSegment = targetUri.lastPathSegment ?: "intent_model.glb"
-                    val cleanName = rawSegment.substringAfterLast('/').ifBlank { "intent_model.glb" }
-                    val safeName = cleanName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                        .ifBlank { "intent_model.glb" }
                     val cacheFile = File(
                         cacheDir,
                         "intent_${System.currentTimeMillis()}_$safeName"
@@ -307,13 +374,19 @@ class MainActivity : Activity() {
 
                     val fileUrl = "file://" + cacheFile.absolutePath
                     if (isPageLoaded) {
-                        dispatchLoadModelToJs(fileUrl)
+                        dispatchLoadModelToJs(fileUrl, originalName)
                     } else {
                         pendingModelUrl = fileUrl
+                        pendingModelName = originalName
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG_INTENT, "Gagal baca intent URI: ${e.message}", e)
+                Toast.makeText(
+                    this,
+                    "Gagal membuka file eksternal: ${e.message}",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -372,6 +445,23 @@ class MainActivity : Activity() {
                 null
             }
             callback.onReceiveValue(results)
+        } else if (requestCode == NATIVE_PICK_REQUEST_CODE) {
+            if (resultCode == Activity.RESULT_OK && data?.data != null) {
+                val pickedUri = data.data!!
+                Thread {
+                    val payload = fileIoBridge.readFileToBase64(pickedUri)
+                    if (payload != null) {
+                        webViewBridge.dispatchEventToJs(
+                            "nativeFilePicked",
+                            JSONObject()
+                                .put("fileName", payload.fileName)
+                                .put("mimeType", payload.mimeType)
+                                .put("base64Data", payload.base64Data)
+                                .put("sizeBytes", payload.sizeBytes)
+                        )
+                    }
+                }.start()
+            }
         } else {
             @Suppress("DEPRECATION")
             super.onActivityResult(requestCode, resultCode, data)
@@ -434,6 +524,7 @@ class MainActivity : Activity() {
             webView.webChromeClient = null
             webView.webViewClient = WebViewClient()
             webView.removeJavascriptInterface("AndroidBridge")
+            webView.removeJavascriptInterface(WebViewBridge.BRIDGE_NAME)
             webView.destroy()
         }
         super.onDestroy()
