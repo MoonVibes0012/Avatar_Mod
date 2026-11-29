@@ -233,6 +233,29 @@
         }
     }
 
+    async function loadModelFromIntent(fileUrl, explicitFileName) {
+        if (!fileUrl) return;
+        const fallbackName = String(fileUrl).split('/').pop().replace(/^intent_\d+_/, '') || 'intent_model.glb';
+        const finalName = (explicitFileName && String(explicitFileName).trim())
+            ? String(explicitFileName).trim()
+            : fallbackName;
+
+        setImportStatus('⏳ Membuka file dari intent: ' + finalName + '...');
+        try {
+            const response = await fetch(fileUrl);
+            if (!response.ok) {
+                throw new Error('HTTP ' + response.status + ' saat membaca file intent');
+            }
+            const blob = await response.blob();
+            const fileObj = new File([blob], finalName, {
+                type: blob.type || 'application/octet-stream'
+            });
+            handleSelectedFile(fileObj);
+        } catch (err) {
+            notifyImportError('Gagal memuat file dari intent Android: ' + (err && err.message ? err.message : err));
+        }
+    }
+
     function bindFileImport() {
         const fileInput = document.getElementById('file');
         if (!fileInput) return;
@@ -253,10 +276,19 @@
     window.importDdsFile = importDdsFile;
     window.importOBJ = importOBJ;
     window.handleSelectedFile = handleSelectedFile;
+    window.loadModelFromIntent = loadModelFromIntent;
     window.__vtfBindFileImport = bindFileImport;
 
     bindFileImport();
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', bindFileImport);
+    }
+
+    if (window.__pendingIntentModel && window.__pendingIntentModel.url) {
+        const pending = window.__pendingIntentModel;
+        window.__pendingIntentModel = null;
+        setTimeout(() => {
+            loadModelFromIntent(pending.url, pending.fileName);
+        }, 150);
     }
 })();
