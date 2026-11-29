@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/dds_loader.js ===== */
-// Decoder tekstur .DDS (DXT1/BC1, DXT3/BC2, DXT5/BC3, dan DXGI BC7 Mode 6)
+// Decoder tekstur .DDS (DXT1/BC1, DXT3/BC2, DXT5/BC3, dan DXGI BC7 Mode 5 & Mode 6)
 
 (function () {
     'use strict';
@@ -37,7 +37,12 @@
         }
     }
 
-    function decodeColor565(c0, c1, outRgb) {
+    /**
+     * Dekode warna RGB565 khusus DXT1/BC1:
+     * - Jika c0 > c1: 4 warna opaque (c0, c1, 2/3 c0 + 1/3 c1, 1/3 c0 + 2/3 c1)
+     * - Jika c0 <= c1: 3 warna opaque + 1 piksel transparan hitam (0, 0, 0, 0)
+     */
+    function decodeColor565Dxt1(c0, c1, outRgb) {
         const r0 = ((c0 >> 11) & 0x1f) * 255 / 31;
         const g0 = ((c0 >> 5) & 0x3f) * 255 / 63;
         const b0 = (c0 & 0x1f) * 255 / 31;
@@ -54,6 +59,25 @@
             outRgb[2] = [Math.round((r0 + r1) / 2), Math.round((g0 + g1) / 2), Math.round((b0 + b1) / 2), 255];
             outRgb[3] = [0, 0, 0, 0];
         }
+    }
+
+    /**
+     * Dekode warna RGB565 khusus DXT3/BC2 dan DXT5/BC3:
+     * Sesuai spesifikasi DirectX/Khronos BC2 & BC3, blok warna SELALU memakai mode 4-warna linear
+     * tanpa memperhatikan urutan c0 > c1 atau c0 <= c1 (alpha ditangani terpisah oleh blok alpha).
+     */
+    function decodeColor565Dxt3Dxt5(c0, c1, outRgb) {
+        const r0 = ((c0 >> 11) & 0x1f) * 255 / 31;
+        const g0 = ((c0 >> 5) & 0x3f) * 255 / 63;
+        const b0 = (c0 & 0x1f) * 255 / 31;
+        const r1 = ((c1 >> 11) & 0x1f) * 255 / 31;
+        const g1 = ((c1 >> 5) & 0x3f) * 255 / 63;
+        const b1 = (c1 & 0x1f) * 255 / 31;
+
+        outRgb[0] = [Math.round(r0), Math.round(g0), Math.round(b0), 255];
+        outRgb[1] = [Math.round(r1), Math.round(g1), Math.round(b1), 255];
+        outRgb[2] = [Math.round((2 * r0 + r1) / 3), Math.round((2 * g0 + g1) / 3), Math.round((2 * b0 + b1) / 3), 255];
+        outRgb[3] = [Math.round((r0 + 2 * r1) / 3), Math.round((g0 + 2 * g1) / 3), Math.round((b0 + 2 * b1) / 3), 255];
     }
 
     function computeBlockMetrics(width, height, blockBytes) {
@@ -90,7 +114,7 @@
                 const c1 = src[pos + 2] | (src[pos + 3] << 8);
                 const idxBits = (src[pos + 4]) | (src[pos + 5] << 8) | (src[pos + 6] << 16) | (src[pos + 7] << 24);
                 pos += 8;
-                decodeColor565(c0, c1, palette);
+                decodeColor565Dxt1(c0, c1, palette);
 
                 for (let py = 0; py < 4; py++) {
                     const y = by * 4 + py;
@@ -124,15 +148,13 @@
 
         for (let by = 0; by < bh; by++) {
             for (let bx = 0; bx < bw; bx++) {
-                // DXT3 menyimpan 64-bit (8 byte) alpha eksplisit 4-bit per piksel:
-                // alphaLo = baris 0 & 1 (piksel 0..7), alphaHi = baris 2 & 3 (piksel 8..15)
                 const alphaLo = (src[pos]) | (src[pos + 1] << 8) | (src[pos + 2] << 16) | (src[pos + 3] << 24);
                 const alphaHi = (src[pos + 4]) | (src[pos + 5] << 8) | (src[pos + 6] << 16) | (src[pos + 7] << 24);
                 const c0 = src[pos + 8] | (src[pos + 9] << 8);
                 const c1 = src[pos + 10] | (src[pos + 11] << 8);
                 const idxBits = (src[pos + 12]) | (src[pos + 13] << 8) | (src[pos + 14] << 16) | (src[pos + 15] << 24);
                 pos += 16;
-                decodeColor565(c0, c1, palette);
+                decodeColor565Dxt3Dxt5(c0, c1, palette);
 
                 for (let py = 0; py < 4; py++) {
                     const y = by * 4 + py;
@@ -188,7 +210,7 @@
                 const c1 = src[pos + 10] | (src[pos + 11] << 8);
                 const idxBits = (src[pos + 12]) | (src[pos + 13] << 8) | (src[pos + 14] << 16) | (src[pos + 15] << 24);
                 pos += 16;
-                decodeColor565(c0, c1, palette);
+                decodeColor565Dxt3Dxt5(c0, c1, palette);
 
                 for (let py = 0; py < 4; py++) {
                     const y = by * 4 + py;
@@ -215,8 +237,8 @@
         if (isSrgb) applySrgbToLinearInPlace(rgba);
         return rgba;
     }
-
-    // Tabel bobot interpolasi 4-bit resmi spesifikasi Khronos / DirectX BC7
+    // Tabel bobot interpolasi 2-bit dan 4-bit resmi spesifikasi Khronos / DirectX BC7
+    const BC7_WEIGHTS_2 = [0, 21, 43, 64];
     const BC7_WEIGHTS_4 = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
 
     function decodeBc7BlockToRgba(src, pos, outBlockRgba) {
@@ -241,8 +263,56 @@
             throw new Error('Blok BC7 korup: mode bits tidak valid (semua 8 bit pertama bernilai 0).');
         }
 
+        // Sesuai spesifikasi BC7 Mode 5:
+        // [6-bit mode=0b100000] [rotation:2] [R0:7][R1:7] [G0:7][G1:7] [B0:7][B1:7] [A0:8][A1:8] [colorIdx: 1 + 15x2 = 31 bit] [alphaIdx: 1 + 15x2 = 31 bit] = 128 bit
+        if (mode === 5) {
+            const rotation = readBits(2);
+            const r0 = readBits(7), r1 = readBits(7);
+            const g0 = readBits(7), g1 = readBits(7);
+            const b0 = readBits(7), b1 = readBits(7);
+            const a0 = readBits(8), a1 = readBits(8);
+
+            const R0 = (r0 << 1) | (r0 >> 6), G0 = (g0 << 1) | (g0 >> 6), B0 = (b0 << 1) | (b0 >> 6);
+            const R1 = (r1 << 1) | (r1 >> 6), G1 = (g1 << 1) | (g1 >> 6), B1 = (b1 << 1) | (b1 >> 6);
+
+            const colorIndices = new Uint8Array(16);
+            const alphaIndices = new Uint8Array(16);
+            for (let i = 0; i < 16; i++) {
+                colorIndices[i] = (i === 0) ? readBits(1) : readBits(2);
+            }
+            for (let i = 0; i < 16; i++) {
+                alphaIndices[i] = (i === 0) ? readBits(1) : readBits(2);
+            }
+
+            for (let i = 0; i < 16; i++) {
+                const wc = BC7_WEIGHTS_2[colorIndices[i]];
+                const invC = 64 - wc;
+                const wa = BC7_WEIGHTS_2[alphaIndices[i]];
+                const invA = 64 - wa;
+
+                let r = (R0 * invC + R1 * wc + 32) >> 6;
+                let g = (G0 * invC + G1 * wc + 32) >> 6;
+                let b = (B0 * invC + B1 * wc + 32) >> 6;
+                let a = (a0 * invA + a1 * wa + 32) >> 6;
+
+                if (rotation === 1) {
+                    const tmp = a; a = r; r = tmp;
+                } else if (rotation === 2) {
+                    const tmp = a; a = g; g = tmp;
+                } else if (rotation === 3) {
+                    const tmp = a; a = b; b = tmp;
+                }
+
+                outBlockRgba[i * 4] = r;
+                outBlockRgba[i * 4 + 1] = g;
+                outBlockRgba[i * 4 + 2] = b;
+                outBlockRgba[i * 4 + 3] = a;
+            }
+            return;
+        }
+
         // Sesuai spesifikasi BC7 Mode 6:
-        // [7-bit mode=0b1000000] [R0:7][R1:7] [G0:7][G1:7] [B0:7][B1:7] [A0:7][A1:7] [P0:1][P1:1] [indices: 16x4=64 bit] = 128 bit
+        // [7-bit mode=0b1000000] [R0:7][R1:7] [G0:7][G1:7] [B0:7][B1:7] [A0:7][A1:7] [P0:1][P1:1] [indices: 3 + 15x4 = 63 bit] = 128 bit
         if (mode === 6) {
             const r0 = readBits(7), r1 = readBits(7);
             const g0 = readBits(7), g1 = readBits(7);
@@ -254,7 +324,6 @@
             const R1 = (r1 << 1) | p1, G1 = (g1 << 1) | p1, B1 = (b1 << 1) | p1, A1 = (a1 << 1) | p1;
 
             for (let i = 0; i < 16; i++) {
-                // Anchor index untuk subset 0 pada piksel 0 selalu 3-bit (MSB=0), piksel 1..15 memakai 4-bit
                 const wIdx = (i === 0) ? readBits(3) : readBits(4);
                 const w = BC7_WEIGHTS_4[wIdx];
                 const inv = 64 - w;
@@ -268,7 +337,7 @@
 
         throw new Error(
             'Tekstur DDS memakai kompresi BC7 Mode ' + mode +
-            ' yang belum didukung (saat ini hanya mendukung BC7 Mode 6, DXT1/BC1, DXT3/BC2, dan DXT5/BC3). ' +
+            ' yang belum didukung (saat ini hanya mendukung BC7 Mode 5 & 6, DXT1/BC1, DXT3/BC2, dan DXT5/BC3). ' +
             'Konversi ulang tekstur DDS menggunakan texconv/Compressonator ke format BC3_UNORM (DXT5) atau BC1_UNORM (DXT1).'
         );
     }
@@ -320,7 +389,7 @@
         const label = knownNames[dxgiFormat] || ('DXGI_FORMAT_' + dxgiFormat);
         return (
             'Format DXGI DDS belum didukung: ' + label + '. ' +
-            'Format yang didukung saat ini: DXT1/BC1 (DXGI 71/72), DXT3/BC2 (DXGI 74/75), DXT5/BC3 (DXGI 77/78), dan BC7 Mode 6 (DXGI 98/99). ' +
+            'Format yang didukung saat ini: DXT1/BC1 (DXGI 71/72), DXT3/BC2 (DXGI 74/75), DXT5/BC3 (DXGI 77/78), dan BC7 Mode 5 & 6 (DXGI 98/99). ' +
             'Silakan konversi tekstur ke BC3_UNORM (DXT5) untuk tekstur dengan alpha atau BC1_UNORM (DXT1) untuk tekstur tanpa alpha.'
         );
     }
@@ -434,7 +503,7 @@
                 : 'NONE (Uncompressed RGB/RGBA)';
             throw new Error(
                 'Format DDS tidak didukung (FourCC: ' + fourCcStr + '). ' +
-                'Saat ini hanya mendukung DXT1/BC1, DXT3/BC2, DXT5/BC3, dan DXGI BC7 Mode 6. ' +
+                'Saat ini hanya mendukung DXT1/BC1, DXT3/BC2, DXT5/BC3, dan DXGI BC7 Mode 5 & 6. ' +
                 'Silakan simpan ulang tekstur sebagai DXT5/BC3.'
             );
         }
