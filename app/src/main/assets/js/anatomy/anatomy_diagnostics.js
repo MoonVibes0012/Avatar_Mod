@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/anatomy/anatomy_diagnostics.js ===== */
-// Diagnostik lengkap per model: Versi VRM, Render Components, Skin Joints, Bone Unik, Morph per Mesh, & Binding Ekspresi VRM
+// Diagnostik Terukur per Model: Hierarki Node, Render Components, SkinInstance, Joint Unik, Helper Node, Morph per Mesh, & Validasi Binding Ekspresi VRM
 
 (function () {
     'use strict';
@@ -9,28 +9,56 @@
         return null;
     }
 
+    function collectMorphPerMeshStats(selEnt) {
+        const api = window.VtfModelExpressionApi;
+        const slots = (api && selEnt && typeof api.getMorphSlots === 'function')
+            ? api.getMorphSlots(selEnt)
+            : [];
+
+        const byMesh = new Map();
+        slots.forEach((slot) => {
+            const key = slot.nodeName || (slot.meshIndex !== undefined ? ('Mesh_' + slot.meshIndex) : 'DefaultMesh');
+            byMesh.set(key, (byMesh.get(key) || 0) + 1);
+        });
+
+        const perMeshList = [];
+        byMesh.forEach((count, meshName) => {
+            perMeshList.push(`${meshName}:${count}`);
+        });
+
+        return {
+            totalMorphTargets: slots.length,
+            morphMeshCount: byMesh.size,
+            morphPerMesh: perMeshList
+        };
+    }
+
     function collectDiagnostics() {
         const selEnt = getSelectedEntity();
         const rec = (window.AnatomySolver && typeof window.AnatomySolver.getRecord === 'function')
             ? window.AnatomySolver.getRecord()
             : null;
 
-        const rigDiag = (selEnt && selEnt._rigDiagnostics) ? selEnt._rigDiagnostics : null;
+        const modelDiag = (selEnt && selEnt._modelDiagnostics) ? selEnt._modelDiagnostics : null;
+        const vrmMeta = (selEnt && selEnt._vrmMeta) ? selEnt._vrmMeta : null;
         const rigLive = (selEnt && typeof window.collectRigFromEntity === 'function')
             ? window.collectRigFromEntity(selEnt, false)
             : null;
 
-        const morphGroups = (selEnt && Array.isArray(selEnt._morphTargetGroups))
-            ? selEnt._morphTargetGroups
-            : [];
-        const morphPerMesh = morphGroups.map(g => `${g.meshName || 'Mesh'}:${(g.names || []).length}`);
-        const totalMorphTargets = (selEnt && Array.isArray(selEnt._morphSlots))
-            ? selEnt._morphSlots.length
-            : (rigDiag ? rigDiag.totalMorphTargets : 0);
+        const morphStats = collectMorphPerMeshStats(selEnt);
 
-        const vrmExprKeys = (selEnt && selEnt._vrmExpressions && typeof selEnt._vrmExpressions === 'object')
-            ? Object.keys(selEnt._vrmExpressions)
+        const api = window.VtfModelExpressionApi;
+        const availableExprs = (api && selEnt && typeof api.getAvailableExpressions === 'function')
+            ? api.getAvailableExpressions(selEnt)
             : [];
+        const vrmExprNames = availableExprs.map(e => e.name);
+
+        const validBindCount = vrmMeta
+            ? (vrmMeta.validBindCount || 0)
+            : (modelDiag ? (modelDiag.vrmValidBinds || 0) : 0);
+        const invalidBindCount = vrmMeta
+            ? (vrmMeta.invalidBindCount || 0)
+            : (modelDiag ? (modelDiag.vrmInvalidBinds || 0) : 0);
 
         const mappedIds = (rec && rec.parts) ? Object.keys(rec.parts) : [];
         const activeBoxes = !!(window.AnatomyAnchorBoxes && window.AnatomyAnchorBoxes.isEnabled());
@@ -47,15 +75,20 @@
         return {
             modelName: selEnt ? (selEnt.name || 'Unnamed') : 'none',
             isRootModel: !!(selEnt && (selEnt._isVtfModelRoot || selEnt._isGLB)),
-            vrmVersion: (selEnt && selEnt._vrmVersion) || (rigDiag && rigDiag.vrmVersion) || 'N/A',
-            renderComponents: rigLive ? rigLive.renderComponents.length : (rigDiag ? rigDiag.renderComponents : 0),
-            declaredSkinJoints: rigDiag ? rigDiag.declaredSkinJoints : 0,
-            uniqueDeformBones: rigLive ? rigLive.bones.length : (rigDiag ? rigDiag.uniqueDeformBones : 0),
-            morphMeshCount: morphGroups.length,
-            morphPerMesh: morphPerMesh,
-            totalMorphTargets: totalMorphTargets,
-            vrmExpressionCount: vrmExprKeys.length,
-            vrmExpressionNames: vrmExprKeys,
+            vrmVersion: (vrmMeta && vrmMeta.vrmVersion) || (selEnt && selEnt._vrmVersion) || (modelDiag && modelDiag.vrmVersion) || 'N/A',
+            hierarchyNodes: rigLive ? rigLive.hierarchyNodes.length : (modelDiag ? (modelDiag.nodeCount || 0) : 0),
+            renderComponents: rigLive ? rigLive.renderComponents.length : (modelDiag ? (modelDiag.renderComponentCount || 0) : 0),
+            skinInstances: rigLive ? rigLive.skinInstances.length : (modelDiag ? (modelDiag.skinInstanceCount || 0) : 0),
+            declaredSkinJoints: modelDiag ? (modelDiag.skinJointSlots || 0) : 0,
+            uniqueDeformBones: rigLive ? rigLive.bones.length : (modelDiag ? (modelDiag.uniqueDeformBones || 0) : 0),
+            helperNodes: rigLive ? rigLive.helperNodes.length : (modelDiag ? (modelDiag.helperNodeCount || 0) : 0),
+            morphMeshCount: morphStats.morphMeshCount,
+            morphPerMesh: morphStats.morphPerMesh,
+            totalMorphTargets: morphStats.totalMorphTargets,
+            vrmExpressionCount: vrmExprNames.length,
+            vrmExpressionNames: vrmExprNames,
+            vrmValidBinds: validBindCount,
+            vrmInvalidBinds: invalidBindCount,
             hasRecord: !!rec,
             isRigged: !!(rec && rec.isRigged),
             anatomyMappedCount: mappedIds.length,
@@ -68,28 +101,36 @@
         };
     }
 
-    function formatSummary(info) {
+    function formatSummary(info, verbose) {
         const d = info || collectDiagnostics();
-        const morphMeshStr = d.morphPerMesh.length > 0 ? d.morphPerMesh.join(',') : 'none';
-        const exprNamesStr = d.vrmExpressionNames.length > 0 ? d.vrmExpressionNames.join(',') : 'none';
+        const isDebugVerbose = !!verbose || !!window.__VTF_DEBUG_VERBOSE;
+
+        const morphDetail = isDebugVerbose
+            ? '[' + (d.morphPerMesh.length > 0 ? d.morphPerMesh.join(',') : 'none') + ']'
+            : '(' + d.morphMeshCount + 'mesh)';
+
+        const exprDetail = isDebugVerbose
+            ? '[' + (d.vrmExpressionNames.length > 0 ? d.vrmExpressionNames.join(',') : 'none') + ']'
+            : `(valid:${d.vrmValidBinds},invalid:${d.vrmInvalidBinds})`;
 
         return [
             'MODEL_DIAG',
             'model=' + d.modelName + (d.isRootModel ? '(ROOT)' : '(CHILD)'),
             'ver=' + d.vrmVersion,
+            'nodes=' + d.hierarchyNodes,
             'renders=' + d.renderComponents,
-            'skinJoints=' + d.declaredSkinJoints,
-            'uniqueBones=' + d.uniqueDeformBones,
-            'anatomyParts=' + d.anatomyMappedCount,
-            'morphTargets=' + d.totalMorphTargets + '[' + morphMeshStr + ']',
-            'vrmExpr=' + d.vrmExpressionCount + '[' + exprNamesStr + ']',
-            'boxes=' + (d.activeBoxes ? 'ON' : 'OFF') + ':' + d.density,
-            'selPart=' + (d.selectedPart || 'none')
+            'skins=' + d.skinInstances,
+            'joints=' + d.uniqueDeformBones + '/' + d.declaredSkinJoints,
+            'helpers=' + d.helperNodes,
+            'anatomy=' + d.anatomyMappedCount,
+            'morphs=' + d.totalMorphTargets + morphDetail,
+            'vrmExpr=' + d.vrmExpressionCount + exprDetail,
+            'boxes=' + (d.activeBoxes ? 'ON' : 'OFF') + ':' + d.density
         ].join(' | ');
     }
 
-    function printReport() {
-        const summary = formatSummary();
+    function printReport(verbose) {
+        const summary = formatSummary(null, verbose);
         if (typeof window.dbg === 'function') {
             try { window.dbg(summary); } catch (e) {}
         }
