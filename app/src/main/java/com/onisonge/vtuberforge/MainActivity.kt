@@ -23,6 +23,9 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     companion object {
@@ -44,8 +47,15 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var fileIoBridge: FileIoBridge
     private lateinit var webViewBridge: WebViewBridge
+    private val intentIoExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "VTuberForge-IntentIO").apply { isDaemon = true }
+    }
+
+    @Volatile
     private var isPageLoaded = false
+    @Volatile
     private var pendingModelUrl: String? = null
+    @Volatile
     private var pendingModelName: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -188,10 +198,12 @@ class MainActivity : Activity() {
                     null
                 )
 
-                pendingModelUrl?.let { rawUrl ->
-                    dispatchLoadModelToJs(rawUrl, pendingModelName)
+                val urlToLoad = pendingModelUrl
+                val nameToLoad = pendingModelName
+                if (urlToLoad != null) {
                     pendingModelUrl = null
                     pendingModelName = null
+                    dispatchLoadModelToJs(urlToLoad, nameToLoad)
                 }
             }
 
@@ -335,7 +347,30 @@ class MainActivity : Activity() {
                 }
             })();
         """.trimIndent()
-        webView.evaluateJavascript(script, null)
+        runOnUiThread {
+            if (::webView.isInitialized && !isDestroyed) {
+                webView.evaluateJavascript(script, null)
+            }
+        }
+    }
+
+    private fun copyStreamBoundedToFile(input: InputStream, destFile: File, maxBytes: Int) {
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        destFile.outputStream().use { out ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException(
+                        "Ukuran file intent melebihi batas maksimum (${maxBytes / (1024 * 1024)} MB)."
+                    )
+                }
+                out.write(buffer, 0, read)
+            }
+            out.flush()
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -359,34 +394,45 @@ class MainActivity : Activity() {
         }
 
         uri?.let { targetUri ->
-            try {
-                val originalName = resolveDisplayName(targetUri)
-                val safeName = originalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    .ifBlank { "intent_model.glb" }
-                contentResolver.openInputStream(targetUri)?.use { inputStream ->
-                    val cacheFile = File(
+            intentIoExecutor.execute {
+                var cacheFile: File? = null
+                try {
+                    val originalName = resolveDisplayName(targetUri)
+                    val safeName = originalName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        .ifBlank { "intent_model.glb" }
+                    val inputStream = contentResolver.openInputStream(targetUri)
+                        ?: throw IllegalStateException("Tidak dapat membuka aliran data untuk URI: $targetUri")
+
+                    val dest = File(
                         cacheDir,
                         "intent_${System.currentTimeMillis()}_$safeName"
                     )
-                    cacheFile.outputStream().use { out ->
-                        inputStream.copyTo(out)
+                    cacheFile = dest
+
+                    inputStream.use { stream ->
+                        copyStreamBoundedToFile(stream, dest, FileIoBridge.MAX_PICK_BYTES)
                     }
 
-                    val fileUrl = "file://" + cacheFile.absolutePath
+                    val fileUrl = "file://" + dest.absolutePath
                     if (isPageLoaded) {
                         dispatchLoadModelToJs(fileUrl, originalName)
                     } else {
                         pendingModelUrl = fileUrl
                         pendingModelName = originalName
                     }
+                } catch (e: Exception) {
+                    cacheFile?.delete()
+                    Log.e(TAG_INTENT, "Gagal baca intent URI: ${e.message}", e)
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Gagal membuka file eksternal: ${e.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG_INTENT, "Gagal baca intent URI: ${e.message}", e)
-                Toast.makeText(
-                    this,
-                    "Gagal membuka file eksternal: ${e.message}",
-                    Toast.LENGTH_SHORT
-                ).show()
             }
         }
     }
@@ -448,7 +494,7 @@ class MainActivity : Activity() {
         } else if (requestCode == NATIVE_PICK_REQUEST_CODE) {
             if (resultCode == Activity.RESULT_OK && data?.data != null) {
                 val pickedUri = data.data!!
-                Thread {
+                intentIoExecutor.execute {
                     val payload = fileIoBridge.readFileToBase64(pickedUri)
                     if (payload != null) {
                         webViewBridge.dispatchEventToJs(
@@ -460,7 +506,7 @@ class MainActivity : Activity() {
                                 .put("sizeBytes", payload.sizeBytes)
                         )
                     }
-                }.start()
+                }
             }
         } else {
             @Suppress("DEPRECATION")
@@ -518,6 +564,11 @@ class MainActivity : Activity() {
         pendingWebPermissionRequest = null
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+
+        intentIoExecutor.shutdownNow()
+        if (::webViewBridge.isInitialized) {
+            webViewBridge.shutdown()
+        }
 
         if (::webView.isInitialized) {
             webView.stopLoading()
