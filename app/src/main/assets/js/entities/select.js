@@ -59,11 +59,18 @@
 
     function getEntityMorphSlots(entity) {
         if (!entity) return [];
+        if (window.VtfModelExpressionApi && typeof window.VtfModelExpressionApi.getMorphSlots === 'function') {
+            return window.VtfModelExpressionApi.getMorphSlots(entity);
+        }
+        if (entity._vrmMeta && Array.isArray(entity._vrmMeta.morphSlots)) {
+            return entity._vrmMeta.morphSlots;
+        }
         if (Array.isArray(entity._morphSlots) && entity._morphSlots.length > 0) {
             return entity._morphSlots;
         }
         if (entity._morphInstance && Array.isArray(entity._morphNames)) {
             return entity._morphNames.map((n, idx) => ({
+                slotIndex: idx,
                 morphInstance: entity._morphInstance,
                 targetIndex: idx,
                 targetName: n,
@@ -255,10 +262,13 @@
             const morphControls = document.getElementById('morphControls');
             const expressionSection = document.getElementById('expressionSection');
             const morphSlots = getEntityMorphSlots(S.selected);
+            const hasExpressions = window.VtfModelExpressionApi
+                ? window.VtfModelExpressionApi.getAvailableExpressions(S.selected).length > 0
+                : false;
 
             if (morphSection && morphControls) {
                 morphControls.innerHTML = '';
-                if (morphSlots.length > 0) {
+                if (morphSlots.length > 0 || hasExpressions) {
                     morphSection.style.display = 'block';
                     if (expressionSection) expressionSection.style.display = 'block';
                     const safeEscape = typeof window.escapeHtml === 'function'
@@ -268,10 +278,9 @@
                     morphSlots.forEach((slot, idx) => {
                         const div = document.createElement('div');
                         div.className = 'field';
-                        const rawWeight = (slot.morphInstance && typeof slot.morphInstance.getWeight === 'function')
-                            ? Number(slot.morphInstance.getWeight(slot.targetIndex))
+                        const curWeight = window.VtfModelExpressionApi
+                            ? window.VtfModelExpressionApi.getMorphWeight(S.selected, idx)
                             : 0;
-                        const curWeight = isFinite(rawWeight) ? Math.max(0, Math.min(1, rawWeight)) : 0;
                         const labelText = slot.displayName || slot.targetName || `Shape_${idx}`;
                         div.innerHTML = `<label>${safeEscape(labelText)} <span id="morphVal_${idx}">${curWeight.toFixed(2)}</span></label> <input type="range" min="0" max="1" step="0.01" value="${curWeight.toFixed(2)}" data-morph-idx="${idx}" class="morph-slider">`;
                         morphControls.appendChild(div);
@@ -283,11 +292,12 @@
                             if (!isFinite(val)) return;
                             const idx = parseInt(e.target.dataset.morphIdx, 10);
                             if (isNaN(idx) || !morphSlots[idx]) return;
-                            const slot = morphSlots[idx];
                             const label = document.getElementById('morphVal_' + idx);
                             if (label) label.textContent = val.toFixed(2);
-                            if (slot.morphInstance && typeof slot.morphInstance.setWeight === 'function') {
-                                slot.morphInstance.setWeight(slot.targetIndex, val);
+                            if (window.VtfModelExpressionApi) {
+                                window.VtfModelExpressionApi.setMorphWeight(S.selected, idx, val);
+                            } else if (morphSlots[idx].morphInstance && typeof morphSlots[idx].morphInstance.setWeight === 'function') {
+                                morphSlots[idx].morphInstance.setWeight(morphSlots[idx].targetIndex, val);
                             }
                         };
                     });
