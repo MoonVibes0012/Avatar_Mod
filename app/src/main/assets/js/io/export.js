@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/export.js ===== */
-// Helper download (AndroidBridge / DebugBridge & browser fallback), Export OBJ (seluruh hierarki & world transform), dan Screenshot
+// Helper download (VTuberNativeBridge MediaStore & fallback), Export OBJ (seluruh hierarki & world transform), dan Screenshot
 
 (function () {
     'use strict';
@@ -60,41 +60,69 @@
         }
     }
 
-    function downloadNative(filename, content) {
+    // Listener hasil penyimpanan native asynchronous dari WebViewBridge / FileIoBridge
+    if (!window.__vtfNativeSaveListenerBound) {
+        window.__vtfNativeSaveListenerBound = true;
+        window.addEventListener('vtuberforge:native', function (ev) {
+            const detail = ev && ev.detail ? ev.detail : null;
+            if (!detail || detail.event !== 'nativeSaveResult') return;
+            try {
+                const res = typeof detail.payload === 'string'
+                    ? JSON.parse(detail.payload)
+                    : detail.payload;
+                if (!res) return;
+                if (res.ok) {
+                    const loc = res.location ? ` (${res.location})` : '';
+                    setExportStatus(`✓ File disimpan: ${res.fileName}${loc}`);
+                } else {
+                    const errDetail = res.error ? `: ${res.error}` : '';
+                    setExportStatus(`⚠ Gagal menyimpan ${res.fileName || 'file'}${errDetail}`);
+                }
+            } catch (parseErr) {
+                logExport('nativeSaveResult parse error: ' + parseErr.message);
+            }
+        });
+    }
+
+    function postToNativeBridge(payloadObj) {
+        if (window.VTuberNativeBridge && typeof window.VTuberNativeBridge.postMessage === 'function') {
+            window.VTuberNativeBridge.postMessage(JSON.stringify(payloadObj));
+            return true;
+        }
+        return false;
+    }
+
+    function downloadNative(filename, content, mimeType) {
         const safeName = filename || 'export.txt';
         const textStr = String(content || '');
+        const safeMime = mimeType || 'text/plain;charset=utf-8';
 
+        // Jalur utama Android: VTuberNativeBridge -> FileIoBridge (MediaStore Downloads/VTuberForge)
+        if (postToNativeBridge({
+            type: 'saveText',
+            fileName: safeName,
+            content: textStr,
+            mimeType: safeMime
+        })) {
+            setExportStatus(`⏳ Menyimpan ke Downloads/VTuberForge: ${safeName}...`);
+            return true;
+        }
+
+        // Fallback lama (jika VTuberNativeBridge tidak tersedia)
         if (window.AndroidBridge && typeof window.AndroidBridge.downloadFile === 'function') {
             try {
                 const b64 = utf8TextToBase64(textStr);
-                window.AndroidBridge.downloadFile(safeName, b64, 'text/plain;charset=utf-8');
+                window.AndroidBridge.downloadFile(safeName, b64, safeMime);
+                setExportStatus(`✓ File disimpan: ${safeName}`);
                 return true;
             } catch (e) {
                 logExport("AndroidBridge.downloadFile error: " + e.message);
             }
         }
 
-        if (window.DebugBridge && typeof window.DebugBridge.downloadFile === 'function') {
-            try {
-                const b64 = utf8TextToBase64(textStr);
-                window.DebugBridge.downloadFile(safeName, b64, 'text/plain;charset=utf-8');
-                return true;
-            } catch (e) {
-                logExport("DebugBridge.downloadFile error: " + e.message);
-            }
-        }
-
-        if (window.AndroidBridge && typeof window.AndroidBridge.saveFile === 'function') {
-            try {
-                window.AndroidBridge.saveFile(safeName, textStr);
-                return true;
-            } catch (e) {
-                logExport("AndroidBridge.saveFile error: " + e.message);
-            }
-        }
-
+        // Fallback browser desktop
         try {
-            const blob = new Blob([textStr], { type: 'text/plain;charset=utf-8' });
+            const blob = new Blob([textStr], { type: safeMime });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
@@ -103,6 +131,7 @@
             a.click();
             document.body.removeChild(a);
             setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setExportStatus(`✓ File diunduh: ${safeName}`);
             return true;
         } catch (e) {
             setExportStatus("⚠ Gagal download: " + e.message);
@@ -116,36 +145,31 @@
         const safeMime = mimeType || 'application/octet-stream';
         const bytes = (uint8Array instanceof Uint8Array) ? uint8Array : new Uint8Array(uint8Array);
 
+        // Jalur utama Android: VTuberNativeBridge -> FileIoBridge (MediaStore Downloads/VTuberForge)
+        if (window.VTuberNativeBridge && typeof window.VTuberNativeBridge.postMessage === 'function') {
+            try {
+                const base64 = uint8ArrayToBase64(bytes);
+                postToNativeBridge({
+                    type: 'saveBase64',
+                    fileName: safeName,
+                    base64Data: base64,
+                    mimeType: safeMime
+                });
+                setExportStatus(`⏳ Menyimpan ke Downloads/VTuberForge: ${safeName}...`);
+                return true;
+            } catch (e) {
+                logExport("VTuberNativeBridge.saveBase64 error: " + e.message);
+            }
+        }
+
         if (window.AndroidBridge && typeof window.AndroidBridge.downloadFile === 'function') {
             try {
                 const base64 = uint8ArrayToBase64(bytes);
                 window.AndroidBridge.downloadFile(safeName, base64, safeMime);
-                setExportStatus("✓ File binary disimpan ke Downloads: " + safeName);
-                return;
+                setExportStatus("✓ File binary disimpan: " + safeName);
+                return true;
             } catch (e) {
                 logExport("AndroidBridge.downloadFile binary error: " + e.message);
-            }
-        }
-
-        if (window.DebugBridge && typeof window.DebugBridge.downloadFile === 'function') {
-            try {
-                const base64 = uint8ArrayToBase64(bytes);
-                window.DebugBridge.downloadFile(safeName, base64, safeMime);
-                setExportStatus("✓ File binary disimpan ke Downloads: " + safeName);
-                return;
-            } catch (e) {
-                logExport("DebugBridge.downloadFile binary error: " + e.message);
-            }
-        }
-
-        if (window.AndroidBridge && typeof window.AndroidBridge.saveBinaryFile === 'function') {
-            try {
-                const base64 = uint8ArrayToBase64(bytes);
-                window.AndroidBridge.saveBinaryFile(safeName, base64, safeMime);
-                setExportStatus("✓ File binary disimpan ke Downloads: " + safeName);
-                return;
-            } catch (e) {
-                logExport("AndroidBridge.saveBinaryFile error: " + e.message);
             }
         }
 
@@ -160,15 +184,14 @@
             document.body.removeChild(a);
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             setExportStatus("✓ File binary diunduh: " + safeName);
+            return true;
         } catch (e) {
             setExportStatus("⚠ Gagal download binary: " + e.message);
+            return false;
         }
     }
     window.downloadBinary = downloadBinary;
 
-    /**
-     * Mengumpulkan seluruh komponen render non-internal dalam hierarki entitas terpilih.
-     */
     function collectRenderComponentsInHierarchy(rootEntity) {
         if (!rootEntity) return [];
         const allRenders = typeof rootEntity.findComponents === 'function'
@@ -178,15 +201,10 @@
         return allRenders.filter((rc) => {
             if (!rc || !rc.entity) return false;
             const entName = String(rc.entity.name || '');
-            // Abaikan gizmo / anchor box anatomi internal
             return entName.indexOf('vtf_anatomy_') !== 0;
         });
     }
 
-    /**
-     * Mengekspor geometri objek terpilih (termasuk seluruh descendant hierarki) ke format Wavefront OBJ
-     * dengan transformasi world-space dan offset indeks kumulatif.
-     */
     function exportOBJ() {
         const pcApp = getExportApp();
         if (!pcApp || !pcApp.root) {
@@ -306,9 +324,9 @@
 
         const cleanName = (selected.name || 'model').replace(/[^a-zA-Z0-9_-]/g, '_');
         const outName = `${cleanName}_static.obj`;
-        if (downloadNative(outName, lines.join('\n'))) {
+        if (downloadNative(outName, lines.join('\n'), 'text/plain;charset=utf-8')) {
             const skinNote = hasSkinnedWarning ? ' (mesh statis saja; rig/animasi tidak disimpan di OBJ)' : '';
-            setExportStatus(`✓ OBJ diekspor (${exportedMeshCount} sub-mesh): ${outName}${skinNote}`);
+            logExport(`OBJ exported (${exportedMeshCount} sub-mesh): ${outName}${skinNote}`);
         }
     }
     window.exportOBJ = exportOBJ;
