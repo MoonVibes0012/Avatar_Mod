@@ -182,68 +182,127 @@
         return rgba;
     }
 
-    function decodeDxt5ToRgba(src, width, height, offset, isSrgb) {
-        validatePayloadSize(src.length, offset, width, height, 16, 'DXT5/BC3');
-        const rgba = new Uint8Array(width * height * 4);
-        const palette = new Array(4);
-        const alphas = new Uint8Array(8);
-        let pos = offset;
-        const bw = Math.max(1, Math.ceil(width / 4));
-        const bh = Math.max(1, Math.ceil(height / 4));
-
-        for (let by = 0; by < bh; by++) {
-            for (let bx = 0; bx < bw; bx++) {
-                const a0 = src[pos];
-                const a1 = src[pos + 1];
-                alphas[0] = a0;
-                alphas[1] = a1;
-                if (a0 > a1) {
-                    for (let k = 1; k <= 6; k++) alphas[1 + k] = Math.round(((7 - k) * a0 + k * a1) / 7);
-                } else {
-                    for (let k = 1; k <= 4; k++) alphas[1 + k] = Math.round(((5 - k) * a0 + k * a1) / 5);
-                    alphas[6] = 0;
-                    alphas[7] = 255;
-                }
-                const alphaBitsLo = src[pos + 2] | (src[pos + 3] << 8) | (src[pos + 4] << 16);
-                const alphaBitsHi = src[pos + 5] | (src[pos + 6] << 8) | (src[pos + 7] << 16);
-                const c0 = src[pos + 8] | (src[pos + 9] << 8);
-                const c1 = src[pos + 10] | (src[pos + 11] << 8);
-                const idxBits = (src[pos + 12]) | (src[pos + 13] << 8) | (src[pos + 14] << 16) | (src[pos + 15] << 24);
-                pos += 16;
-                decodeColor565Dxt3Dxt5(c0, c1, palette);
-
-                for (let py = 0; py < 4; py++) {
-                    const y = by * 4 + py;
-                    if (y >= height) continue;
-                    for (let px = 0; px < 4; px++) {
-                        const x = bx * 4 + px;
-                        if (x >= width) continue;
-                        const cell = py * 4 + px;
-                        const aIdx = cell < 8
-                            ? ((alphaBitsLo >>> (cell * 3)) & 0x7)
-                            : ((alphaBitsHi >>> ((cell - 8) * 3)) & 0x7);
-                        const colIdx = (idxBits >>> (cell * 2)) & 0x3;
-                        const c = palette[colIdx];
-
-                        const dst = (y * width + x) * 4;
-                        rgba[dst] = c[0];
-                        rgba[dst + 1] = c[1];
-                        rgba[dst + 2] = c[2];
-                        rgba[dst + 3] = alphas[aIdx];
-                    }
-                }
-            }
-        }
-        if (isSrgb) applySrgbToLinearInPlace(rgba);
-        return rgba;
-    }
-    // Tabel bobot interpolasi 2-bit dan 4-bit resmi spesifikasi Khronos / DirectX BC7
+    // Tabel bobot interpolasi 2-bit, 3-bit, dan 4-bit resmi spesifikasi Khronos / DirectX BC7
     const BC7_WEIGHTS_2 = [0, 21, 43, 64];
+    const BC7_WEIGHTS_3 = [0, 9, 18, 27, 37, 46, 55, 64];
     const BC7_WEIGHTS_4 = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+
+    // Tabel partisi 2-subset (64 pola x 16 piksel) & 3-subset (64 pola x 16 piksel) resmi BC7
+    const BC7_PARTITIONS_2 = [
+        [0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1], [0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,1],
+        [0,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1], [0,0,0,1,0,0,1,1,0,0,1,1,0,1,1,1],
+        [0,0,0,0,0,0,0,1,0,0,0,1,0,0,1,1], [0,0,1,1,0,1,1,1,0,1,1,1,1,1,1,1],
+        [0,0,0,1,0,0,1,1,0,1,1,1,1,1,1,1], [0,0,0,0,0,0,0,1,0,0,1,1,0,1,1,1],
+        [0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,1], [0,0,1,1,0,1,1,1,1,1,1,1,1,1,1,1],
+        [0,0,0,0,0,0,0,1,0,1,1,1,1,1,1,1], [0,0,0,0,0,0,0,0,0,0,0,1,0,1,1,1],
+        [0,0,0,1,0,1,1,1,1,1,1,1,1,1,1,1], [0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1],
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1], [0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1],
+        [0,0,0,0,1,0,0,0,1,1,1,0,1,1,1,1], [0,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0],
+        [0,0,0,0,0,0,0,0,1,0,0,0,1,1,1,0], [0,1,1,1,0,0,1,1,0,0,0,1,0,0,0,0],
+        [0,0,1,1,0,0,0,1,0,0,0,0,0,0,0,0], [0,0,0,0,1,0,0,0,1,1,0,0,1,1,1,0],
+        [0,0,0,0,0,0,0,0,1,0,0,0,1,1,0,0], [0,1,1,1,0,0,1,1,0,0,1,1,0,0,0,1],
+        [0,0,1,1,0,0,0,1,0,0,0,1,0,0,0,0], [0,0,0,0,1,0,0,0,1,0,0,0,1,1,0,0],
+        [0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0], [0,0,1,1,0,1,1,0,0,1,1,0,1,1,0,0],
+        [0,0,0,1,0,1,1,1,1,1,1,0,1,0,0,0], [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+        [0,1,1,1,0,0,0,1,1,0,0,0,1,1,1,0], [0,0,1,1,1,0,0,1,1,0,0,1,1,1,0,0],
+        [0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1], [0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1],
+        [0,1,0,1,1,0,1,0,0,1,0,1,1,0,1,0], [0,0,1,1,0,0,1,1,1,1,0,0,1,1,0,0],
+        [0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0], [0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0],
+        [0,1,1,0,1,0,0,1,0,1,1,0,1,0,0,1], [0,1,0,1,1,0,1,0,1,0,1,0,0,1,0,1],
+        [0,1,1,1,0,0,1,1,1,1,0,0,1,1,1,0], [0,0,0,1,0,0,1,1,1,1,0,0,1,0,0,0],
+        [0,0,1,1,0,0,1,0,0,1,0,0,1,1,0,0], [0,0,1,1,1,0,1,1,1,1,0,1,1,1,0,0],
+        [0,1,1,0,1,0,0,1,1,0,0,1,0,1,1,0], [0,0,1,1,1,1,0,0,1,1,0,0,0,0,1,1],
+        [0,1,1,0,0,1,1,0,1,0,0,1,1,0,0,1], [0,0,0,0,0,1,1,0,0,1,1,0,0,0,0,0],
+        [0,1,0,0,1,1,1,0,0,1,0,0,0,0,0,0], [0,0,1,0,0,1,1,1,0,0,1,0,0,0,0,0],
+        [0,0,0,0,0,0,1,0,0,1,1,1,0,0,1,0], [0,0,0,0,0,1,0,0,1,1,1,0,0,1,0,0],
+        [0,1,1,0,1,1,0,0,1,0,0,1,0,0,1,1], [0,0,1,1,0,1,1,0,1,1,0,0,1,0,0,1],
+        [0,1,1,0,0,0,1,1,1,0,0,1,1,1,0,0], [0,0,1,1,1,0,0,1,1,1,0,0,0,1,1,0],
+        [0,1,1,0,1,1,0,0,1,1,0,0,1,0,0,1], [0,1,1,0,0,0,1,1,0,0,1,1,1,0,0,1],
+        [0,1,1,1,1,1,1,0,1,0,0,0,0,0,0,1], [0,0,0,1,1,0,0,0,1,1,1,0,0,1,1,1],
+        [0,0,0,0,1,1,1,1,0,0,1,1,0,0,1,1], [0,0,1,1,0,0,1,1,1,1,1,1,0,0,0,0],
+        [0,0,1,0,0,0,1,0,1,1,1,0,1,1,1,0], [0,1,0,0,0,1,0,0,0,1,1,1,0,1,1,1]
+    ];
+
+    const BC7_PARTITIONS_3 = [
+        [0,0,1,1,0,0,1,1,0,2,2,1,2,2,2,2], [0,0,0,1,0,0,1,1,2,2,1,1,2,2,2,1],
+        [0,0,0,0,2,0,0,1,2,2,1,1,2,2,1,1], [0,2,2,2,0,0,2,2,0,0,1,1,0,1,1,1],
+        [0,0,0,0,0,0,0,0,1,1,2,2,1,1,2,2], [0,0,1,1,0,0,1,1,0,0,2,2,0,0,2,2],
+        [0,0,2,2,0,0,2,2,1,1,1,1,1,1,1,1], [0,0,1,1,0,0,1,1,2,2,1,1,2,2,1,1],
+        [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2], [0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2],
+        [0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2], [0,0,1,2,0,0,1,2,0,0,1,2,0,0,1,2],
+        [0,1,1,2,0,1,1,2,0,1,1,2,0,1,1,2], [0,1,2,2,0,1,2,2,0,1,2,2,0,1,2,2],
+        [0,0,1,1,0,1,1,2,1,1,2,2,1,2,2,2], [0,0,1,1,2,0,0,1,2,2,0,0,2,2,2,0],
+        [0,0,0,1,0,0,1,1,0,1,1,2,1,1,2,2], [0,1,1,1,0,0,1,1,2,0,0,1,2,2,0,0],
+        [0,0,0,0,1,1,2,2,1,1,2,2,1,1,2,2], [0,0,2,2,0,0,2,2,0,0,2,2,1,1,1,1],
+        [0,1,1,1,0,1,1,1,0,2,2,2,0,2,2,2], [0,0,0,1,0,0,0,1,2,2,2,1,2,2,2,1],
+        [0,0,0,0,0,0,1,1,0,1,2,2,0,1,2,2], [0,0,0,0,1,1,0,0,2,2,1,0,2,2,1,0],
+        [0,1,2,2,0,1,2,2,0,0,1,1,0,0,0,0], [0,0,1,2,0,0,1,2,1,1,2,2,2,2,2,2],
+        [0,1,1,0,1,2,2,1,1,2,2,1,0,1,1,0], [0,0,0,0,0,1,1,0,1,2,2,1,1,2,2,1],
+        [0,0,2,2,1,1,0,2,1,1,0,2,0,0,2,2], [0,1,1,0,0,1,1,0,2,0,0,2,2,2,2,2],
+        [0,0,1,1,0,1,2,2,0,1,2,2,0,0,1,1], [0,0,0,0,2,0,0,0,2,2,1,1,2,2,2,1],
+        [0,0,0,0,0,0,0,2,1,1,2,2,1,2,2,2], [0,2,2,2,0,0,2,2,0,0,1,2,0,0,1,1],
+        [0,0,1,1,0,0,1,2,0,0,2,2,0,2,2,2], [0,1,2,0,0,1,2,0,0,1,2,0,0,1,2,0],
+        [0,0,0,0,1,1,1,1,2,2,2,2,0,0,0,0], [0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0],
+        [0,1,2,0,2,0,1,2,1,2,0,1,0,1,2,0], [0,0,1,1,2,2,0,0,1,1,2,2,0,0,1,1],
+        [0,0,1,1,1,1,2,2,2,2,0,0,0,0,1,1], [0,1,0,1,0,1,0,1,2,2,2,2,2,2,2,2],
+        [0,0,0,0,0,0,0,0,2,1,2,1,2,1,2,1], [0,0,2,2,1,1,2,2,0,0,2,2,1,1,2,2],
+        [0,0,2,2,0,0,1,1,0,0,2,2,0,0,1,1], [0,2,2,0,1,2,2,1,0,2,2,0,1,2,2,1],
+        [0,1,0,1,2,2,2,2,2,2,2,2,0,1,0,1], [0,0,0,0,2,1,2,1,2,1,2,1,2,1,2,1],
+        [0,1,0,1,0,1,0,1,0,1,0,1,2,2,2,2], [0,2,2,2,0,1,1,1,0,2,2,2,0,1,1,1],
+        [0,0,0,2,1,1,1,2,0,0,0,2,1,1,1,2], [0,0,0,0,2,1,1,2,2,1,1,2,2,1,1,2],
+        [0,2,2,2,0,1,1,1,0,1,1,1,0,2,2,2], [0,0,0,2,1,1,1,2,1,1,1,2,0,0,0,2],
+        [0,1,1,0,0,1,1,0,0,1,1,0,2,2,2,2], [0,0,0,0,0,0,0,0,2,1,1,2,2,1,1,2],
+        [0,1,1,0,0,1,1,0,2,2,2,2,2,2,2,2], [0,0,2,2,0,0,1,1,0,0,1,1,0,0,2,2],
+        [0,0,2,2,1,1,2,2,1,1,2,2,0,0,2,2], [0,0,0,0,0,0,0,0,0,0,0,0,2,1,1,2],
+        [0,0,0,2,0,0,0,1,0,0,0,2,0,0,0,1], [0,2,2,2,1,2,2,2,0,2,2,2,1,2,2,2],
+        [0,1,0,1,2,2,2,2,2,2,2,2,2,2,2,2], [0,1,1,1,2,0,1,1,2,2,0,1,2,2,2,0]
+    ];
+
+    // Indeks anchor kedua (subset 1) untuk 64 partisi 2-subset
+    const BC7_ANCHOR_2 = [
+        15,15,15,15,15,15,15,15, 15,15,15,15,15,15,15,15,
+        15, 2, 8, 2, 2, 8, 8,15,  2, 8, 2, 2, 8, 8, 2, 2,
+        15,15, 6, 8, 2, 8,15,15,  2, 8, 2, 2, 2,15,15, 6,
+         6, 2, 6, 8,15,15, 2, 2, 15,15,15,15,15, 2, 2,15
+    ];
+
+    // Indeks anchor kedua (subset 1) dan ketiga (subset 2) untuk 64 partisi 3-subset
+    const BC7_ANCHOR_3_1 = [
+         3, 3,15,15, 8, 3,15,15,  8, 8, 6, 6, 6, 5, 3, 3,
+         3, 3, 8,15, 3, 3, 6,10,  5, 8, 8, 6, 8, 5,15,15,
+         8,13, 3, 3, 3, 3, 6, 8,  3, 6, 9, 9, 3, 1, 3, 9,
+         3,10, 3, 5, 9, 3, 3, 9,  3, 3, 3,15, 3, 3, 3,15
+    ];
+
+    const BC7_ANCHOR_3_2 = [
+        15, 8, 8, 3,15,15, 3, 8, 15,15,15,15,15,15,15, 8,
+        15, 8,15, 3,15, 8,15, 8,  3,15, 6,10,15,15,10, 8,
+        15, 3,15,10,10, 8, 9,10,  6,15, 8,15, 3, 6, 6, 8,
+        15, 3,15,15,15,15,15,15, 15,15,15,15, 3,15,15, 8
+    ];
+
+    // Deskriptor parameter resmi untuk seluruh 8 mode BC7 (Mode 0..7)
+    const BC7_MODE_INFO = [
+        { subsets: 3, partitionBits: 4, rotationBits: 0, idxSelBits: 0, colorBits: 4, alphaBits: 0, pBitType: 2, idxBits1: 3, idxBits2: 0 }, // Mode 0
+        { subsets: 2, partitionBits: 6, rotationBits: 0, idxSelBits: 0, colorBits: 6, alphaBits: 0, pBitType: 1, idxBits1: 3, idxBits2: 0 }, // Mode 1
+        { subsets: 3, partitionBits: 6, rotationBits: 0, idxSelBits: 0, colorBits: 5, alphaBits: 0, pBitType: 0, idxBits1: 2, idxBits2: 0 }, // Mode 2
+        { subsets: 2, partitionBits: 6, rotationBits: 0, idxSelBits: 0, colorBits: 7, alphaBits: 0, pBitType: 2, idxBits1: 2, idxBits2: 0 }, // Mode 3
+        { subsets: 1, partitionBits: 0, rotationBits: 2, idxSelBits: 1, colorBits: 5, alphaBits: 6, pBitType: 0, idxBits1: 2, idxBits2: 3 }, // Mode 4
+        { subsets: 1, partitionBits: 0, rotationBits: 2, idxSelBits: 0, colorBits: 7, alphaBits: 8, pBitType: 0, idxBits1: 2, idxBits2: 2 }, // Mode 5
+        { subsets: 1, partitionBits: 0, rotationBits: 0, idxSelBits: 0, colorBits: 7, alphaBits: 7, pBitType: 2, idxBits1: 4, idxBits2: 0 }, // Mode 6
+        { subsets: 2, partitionBits: 6, rotationBits: 0, idxSelBits: 0, colorBits: 5, alphaBits: 5, pBitType: 2, idxBits1: 2, idxBits2: 0 }  // Mode 7
+    ];
+
+    function expandEndpointBits(val, totalBits) {
+        if (totalBits >= 8) return val & 0xFF;
+        const shifted = val << (8 - totalBits);
+        return shifted | (shifted >> totalBits);
+    }
 
     function decodeBc7BlockToRgba(src, pos, outBlockRgba) {
         let bitPos = 0;
         function readBits(n) {
+            if (n <= 0) return 0;
             let val = 0;
             for (let i = 0; i < n; i++) {
                 const byteIdx = pos + ((bitPos + i) >> 3);
@@ -263,83 +322,131 @@
             throw new Error('Blok BC7 korup: mode bits tidak valid (semua 8 bit pertama bernilai 0).');
         }
 
-        // Sesuai spesifikasi BC7 Mode 5:
-        // [6-bit mode=0b100000] [rotation:2] [R0:7][R1:7] [G0:7][G1:7] [B0:7][B1:7] [A0:8][A1:8] [colorIdx: 1 + 15x2 = 31 bit] [alphaIdx: 1 + 15x2 = 31 bit] = 128 bit
-        if (mode === 5) {
-            const rotation = readBits(2);
-            const r0 = readBits(7), r1 = readBits(7);
-            const g0 = readBits(7), g1 = readBits(7);
-            const b0 = readBits(7), b1 = readBits(7);
-            const a0 = readBits(8), a1 = readBits(8);
+        const info = BC7_MODE_INFO[mode];
+        const partition = readBits(info.partitionBits);
+        const rotation = readBits(info.rotationBits);
+        const indexSelection = readBits(info.idxSelBits);
 
-            const R0 = (r0 << 1) | (r0 >> 6), G0 = (g0 << 1) | (g0 >> 6), B0 = (b0 << 1) | (b0 >> 6);
-            const R1 = (r1 << 1) | (r1 >> 6), G1 = (g1 << 1) | (g1 >> 6), B1 = (b1 << 1) | (b1 >> 6);
+        const numEndpoints = info.subsets * 2;
+        const rRaw = new Uint8Array(numEndpoints);
+        const gRaw = new Uint8Array(numEndpoints);
+        const bRaw = new Uint8Array(numEndpoints);
+        const aRaw = new Uint8Array(numEndpoints);
 
-            const colorIndices = new Uint8Array(16);
-            const alphaIndices = new Uint8Array(16);
-            for (let i = 0; i < 16; i++) {
-                colorIndices[i] = (i === 0) ? readBits(1) : readBits(2);
-            }
-            for (let i = 0; i < 16; i++) {
-                alphaIndices[i] = (i === 0) ? readBits(1) : readBits(2);
-            }
-
-            for (let i = 0; i < 16; i++) {
-                const wc = BC7_WEIGHTS_2[colorIndices[i]];
-                const invC = 64 - wc;
-                const wa = BC7_WEIGHTS_2[alphaIndices[i]];
-                const invA = 64 - wa;
-
-                let r = (R0 * invC + R1 * wc + 32) >> 6;
-                let g = (G0 * invC + G1 * wc + 32) >> 6;
-                let b = (B0 * invC + B1 * wc + 32) >> 6;
-                let a = (a0 * invA + a1 * wa + 32) >> 6;
-
-                if (rotation === 1) {
-                    const tmp = a; a = r; r = tmp;
-                } else if (rotation === 2) {
-                    const tmp = a; a = g; g = tmp;
-                } else if (rotation === 3) {
-                    const tmp = a; a = b; b = tmp;
-                }
-
-                outBlockRgba[i * 4] = r;
-                outBlockRgba[i * 4 + 1] = g;
-                outBlockRgba[i * 4 + 2] = b;
-                outBlockRgba[i * 4 + 3] = a;
-            }
-            return;
+        for (let i = 0; i < numEndpoints; i++) rRaw[i] = readBits(info.colorBits);
+        for (let i = 0; i < numEndpoints; i++) gRaw[i] = readBits(info.colorBits);
+        for (let i = 0; i < numEndpoints; i++) bRaw[i] = readBits(info.colorBits);
+        if (info.alphaBits > 0) {
+            for (let i = 0; i < numEndpoints; i++) aRaw[i] = readBits(info.alphaBits);
         }
 
-        // Sesuai spesifikasi BC7 Mode 6:
-        // [7-bit mode=0b1000000] [R0:7][R1:7] [G0:7][G1:7] [B0:7][B1:7] [A0:7][A1:7] [P0:1][P1:1] [indices: 3 + 15x4 = 63 bit] = 128 bit
-        if (mode === 6) {
-            const r0 = readBits(7), r1 = readBits(7);
-            const g0 = readBits(7), g1 = readBits(7);
-            const b0 = readBits(7), b1 = readBits(7);
-            const a0 = readBits(7), a1 = readBits(7);
-            const p0 = readBits(1), p1 = readBits(1);
-
-            const R0 = (r0 << 1) | p0, G0 = (g0 << 1) | p0, B0 = (b0 << 1) | p0, A0 = (a0 << 1) | p0;
-            const R1 = (r1 << 1) | p1, G1 = (g1 << 1) | p1, B1 = (b1 << 1) | p1, A1 = (a1 << 1) | p1;
-
-            for (let i = 0; i < 16; i++) {
-                const wIdx = (i === 0) ? readBits(3) : readBits(4);
-                const w = BC7_WEIGHTS_4[wIdx];
-                const inv = 64 - w;
-                outBlockRgba[i * 4] = (R0 * inv + R1 * w + 32) >> 6;
-                outBlockRgba[i * 4 + 1] = (G0 * inv + G1 * w + 32) >> 6;
-                outBlockRgba[i * 4 + 2] = (B0 * inv + B1 * w + 32) >> 6;
-                outBlockRgba[i * 4 + 3] = (A0 * inv + A1 * w + 32) >> 6;
+        const pBits = new Uint8Array(numEndpoints);
+        if (info.pBitType === 1) {
+            // Shared P-bit per subset
+            for (let s = 0; s < info.subsets; s++) {
+                const pb = readBits(1);
+                pBits[s * 2] = pb;
+                pBits[s * 2 + 1] = pb;
             }
-            return;
+        } else if (info.pBitType === 2) {
+            // Unique P-bit per endpoint
+            for (let i = 0; i < numEndpoints; i++) {
+                pBits[i] = readBits(1);
+            }
         }
 
-        throw new Error(
-            'Tekstur DDS memakai kompresi BC7 Mode ' + mode +
-            ' yang belum didukung (saat ini hanya mendukung BC7 Mode 5 & 6, DXT1/BC1, DXT3/BC2, dan DXT5/BC3). ' +
-            'Konversi ulang tekstur DDS menggunakan texconv/Compressonator ke format BC3_UNORM (DXT5) atau BC1_UNORM (DXT1).'
-        );
+        const hasPBit = info.pBitType > 0;
+        const finalColorBits = info.colorBits + (hasPBit ? 1 : 0);
+        const finalAlphaBits = info.alphaBits > 0 ? (info.alphaBits + (hasPBit ? 1 : 0)) : 0;
+
+        const R = new Uint8Array(numEndpoints);
+        const G = new Uint8Array(numEndpoints);
+        const B = new Uint8Array(numEndpoints);
+        const A = new Uint8Array(numEndpoints);
+
+        for (let i = 0; i < numEndpoints; i++) {
+            const rv = hasPBit ? ((rRaw[i] << 1) | pBits[i]) : rRaw[i];
+            const gv = hasPBit ? ((gRaw[i] << 1) | pBits[i]) : gRaw[i];
+            const bv = hasPBit ? ((bRaw[i] << 1) | pBits[i]) : bRaw[i];
+            R[i] = expandEndpointBits(rv, finalColorBits);
+            G[i] = expandEndpointBits(gv, finalColorBits);
+            B[i] = expandEndpointBits(bv, finalColorBits);
+
+            if (info.alphaBits > 0) {
+                const av = hasPBit ? ((aRaw[i] << 1) | pBits[i]) : aRaw[i];
+                A[i] = expandEndpointBits(av, finalAlphaBits);
+            } else {
+                A[i] = 255;
+            }
+        }
+
+        const subsetMap = info.subsets === 1
+            ? null
+            : (info.subsets === 2 ? BC7_PARTITIONS_2[partition] : BC7_PARTITIONS_3[partition]);
+
+        const isAnchorPixel = (i) => {
+            if (i === 0) return true;
+            if (info.subsets === 2 && i === BC7_ANCHOR_2[partition]) return true;
+            if (info.subsets === 3 && (i === BC7_ANCHOR_3_1[partition] || i === BC7_ANCHOR_3_2[partition])) return true;
+            return false;
+        };
+
+        const indices1 = new Uint8Array(16);
+        for (let i = 0; i < 16; i++) {
+            const bitsToRead = isAnchorPixel(i) ? (info.idxBits1 - 1) : info.idxBits1;
+            indices1[i] = readBits(bitsToRead);
+        }
+
+        const indices2 = new Uint8Array(16);
+        if (info.idxBits2 > 0) {
+            for (let i = 0; i < 16; i++) {
+                const bitsToRead = (i === 0) ? (info.idxBits2 - 1) : info.idxBits2;
+                indices2[i] = readBits(bitsToRead);
+            }
+        }
+
+        const weightTable1 = info.idxBits1 === 2 ? BC7_WEIGHTS_2 : (info.idxBits1 === 3 ? BC7_WEIGHTS_3 : BC7_WEIGHTS_4);
+        const weightTable2 = info.idxBits2 === 2 ? BC7_WEIGHTS_2 : BC7_WEIGHTS_3;
+
+        for (let i = 0; i < 16; i++) {
+            const subset = subsetMap ? subsetMap[i] : 0;
+            const ep0 = subset * 2;
+            const ep1 = ep0 + 1;
+
+            let wc;
+            let wa;
+            if (info.idxBits2 === 0) {
+                wc = weightTable1[indices1[i]];
+                wa = wc;
+            } else if (indexSelection === 0) {
+                wc = weightTable1[indices1[i]];
+                wa = weightTable2[indices2[i]];
+            } else {
+                wc = weightTable2[indices2[i]];
+                wa = weightTable1[indices1[i]];
+            }
+
+            const invC = 64 - wc;
+            const invA = 64 - wa;
+
+            let r = (R[ep0] * invC + R[ep1] * wc + 32) >> 6;
+            let g = (G[ep0] * invC + G[ep1] * wc + 32) >> 6;
+            let b = (B[ep0] * invC + B[ep1] * wc + 32) >> 6;
+            let a = (A[ep0] * invA + A[ep1] * wa + 32) >> 6;
+
+            if (rotation === 1) {
+                const tmp = a; a = r; r = tmp;
+            } else if (rotation === 2) {
+                const tmp = a; a = g; g = tmp;
+            } else if (rotation === 3) {
+                const tmp = a; a = b; b = tmp;
+            }
+
+            outBlockRgba[i * 4] = r;
+            outBlockRgba[i * 4 + 1] = g;
+            outBlockRgba[i * 4 + 2] = b;
+            outBlockRgba[i * 4 + 3] = a;
+        }
     }
 
     function decodeBc7ToRgba(src, width, height, offset, isSrgb) {
@@ -389,7 +496,7 @@
         const label = knownNames[dxgiFormat] || ('DXGI_FORMAT_' + dxgiFormat);
         return (
             'Format DXGI DDS belum didukung: ' + label + '. ' +
-            'Format yang didukung saat ini: DXT1/BC1 (DXGI 71/72), DXT3/BC2 (DXGI 74/75), DXT5/BC3 (DXGI 77/78), dan BC7 Mode 5 & 6 (DXGI 98/99). ' +
+            'Format yang didukung saat ini: DXT1/BC1 (DXGI 71/72), DXT3/BC2 (DXGI 74/75), DXT5/BC3 (DXGI 77/78), dan BC7 Mode 0–7 (DXGI 98/99). ' +
             'Silakan konversi tekstur ke BC3_UNORM (DXT5) untuk tekstur dengan alpha atau BC1_UNORM (DXT1) untuk tekstur tanpa alpha.'
         );
     }
@@ -503,7 +610,7 @@
                 : 'NONE (Uncompressed RGB/RGBA)';
             throw new Error(
                 'Format DDS tidak didukung (FourCC: ' + fourCcStr + '). ' +
-                'Saat ini hanya mendukung DXT1/BC1, DXT3/BC2, DXT5/BC3, dan DXGI BC7 Mode 5 & 6. ' +
+                'Saat ini hanya mendukung DXT1/BC1, DXT3/BC2, DXT5/BC3, dan DXGI BC7 Mode 0–7. ' +
                 'Silakan simpan ulang tekstur sebagai DXT5/BC3.'
             );
         }
