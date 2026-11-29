@@ -1,16 +1,18 @@
 /* ===== VTuber Forge — js/core/gpu_stability.js ===== */
-// Pengaturan preset & stabilitas GPU (Balanced, Stability, Quality) + integrasi context recovery
+// Pengaturan preset & stabilitas GPU (Balanced, Stability / Mali G72 MP3, Quality) + opsi grid & antialias
 
 (function () {
     'use strict';
 
-    const STORAGE_KEY = 'vtuber_forge_gpu_settings_v1';
+    const STORAGE_KEY = 'vtuber_forge_gpu_settings_v2';
 
     const PRESETS = {
         balanced: {
             preset: 'balanced',
-            maxPixelRatio: 1.5,
+            maxPixelRatio: 1.25,
             precision: 'mediump',
+            antialias: true,
+            gridVisible: true,
             ambientIntensity: 0.65,
             shadowsEnabled: false,
             autoRecoverContext: true
@@ -19,6 +21,8 @@
             preset: 'stability',
             maxPixelRatio: 1.0,
             precision: 'mediump',
+            antialias: false,
+            gridVisible: false,
             ambientIntensity: 0.72,
             shadowsEnabled: false,
             autoRecoverContext: true
@@ -27,6 +31,8 @@
             preset: 'quality',
             maxPixelRatio: 2.0,
             precision: 'highp',
+            antialias: true,
+            gridVisible: true,
             ambientIntensity: 0.60,
             shadowsEnabled: true,
             autoRecoverContext: true
@@ -46,7 +52,7 @@
     function loadSavedSettings() {
         try {
             if (!window.localStorage) return;
-            const raw = window.localStorage.getItem(STORAGE_KEY);
+            const raw = window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem('vtuber_forge_gpu_settings_v1');
             if (!raw) return;
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === 'object') {
@@ -76,6 +82,16 @@
         return 'mediump';
     }
 
+    function applyGridVisibility(pcApp, visible) {
+        if (!pcApp || !pcApp.root) return;
+        try {
+            const grid = pcApp.root.findByName ? pcApp.root.findByName('GridFloor') : null;
+            if (grid) {
+                grid.enabled = !!visible;
+            }
+        } catch (e) {}
+    }
+
     function applyToScene() {
         const pcApp = getAppSafe();
         const recovery = window.VtfGpuContextRecovery;
@@ -84,12 +100,15 @@
         if (pcApp && pcApp.graphicsDevice) {
             const gd = pcApp.graphicsDevice;
             const nativeDpr = window.devicePixelRatio || 1;
-            const cap = Number(currentSettings.maxPixelRatio) || 1.5;
-            gd.maxPixelRatio = Math.max(0.5, Math.min(nativeDpr, cap));
+            const cap = Number(currentSettings.maxPixelRatio) || 1.25;
+            const appliedDpr = Math.max(0.5, Math.min(nativeDpr, cap));
+            gd.maxPixelRatio = appliedDpr;
 
             const actualPrec = detectActualPrecision(gd);
             const desiredPrec = (currentSettings.precision === 'highp') ? 'highp' : 'mediump';
             if (dev) {
+                dev.maxPixelRatio = cap;
+                dev.actualDpr = appliedDpr;
                 dev.precision = actualPrec;
                 dev.precisionNeedsReload = (actualPrec !== desiredPrec);
             }
@@ -113,6 +132,7 @@
                     }
                 }
             }
+            applyGridVisibility(pcApp, currentSettings.gridVisible !== false);
         }
 
         if (recovery) {
@@ -139,7 +159,7 @@
         if (!partial || typeof partial !== 'object') return;
         currentSettings = Object.assign({}, currentSettings, partial);
         if (!partial.preset) {
-            currentSettings.preset = 'balanced';
+            currentSettings.preset = 'custom';
         }
         persistSettings(!!saveToStorage);
         applyToScene();
@@ -152,15 +172,24 @@
         return 0;
     }
 
+    function getPreInitContextOptions() {
+        loadSavedSettings();
+        return {
+            antialias: currentSettings.antialias !== false,
+            maxPixelRatio: Number(currentSettings.maxPixelRatio) || 1.25
+        };
+    }
+
     function getInfo() {
         const pcApp = getAppSafe();
         const dev = window.VtfGpuContextRecovery
             ? window.VtfGpuContextRecovery.detectDeviceInfo(currentSettings)
-            : { renderer: 'WebGL', contextLostCount: 0, lastGpuEvent: 'Normal' };
+            : { renderer: 'WebGL', contextLostCount: 0, lastGpuEvent: 'Normal', fps: 0, frameTimeMs: 0 };
         if (pcApp && pcApp.graphicsDevice) {
             const actualPrec = detectActualPrecision(pcApp.graphicsDevice);
             dev.precision = actualPrec;
             dev.precisionNeedsReload = (actualPrec !== (currentSettings.precision || 'mediump'));
+            dev.actualDpr = pcApp.graphicsDevice.maxPixelRatio || dev.actualDpr || 1.0;
         }
         return {
             settings: Object.assign({}, currentSettings),
@@ -174,6 +203,7 @@
         applySettings: applySettings,
         applyToScene: applyToScene,
         trimGpuMemoryCache: trimGpuMemoryCache,
+        getPreInitContextOptions: getPreInitContextOptions,
         getInfo: getInfo
     };
 
