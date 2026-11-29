@@ -62,10 +62,47 @@
         });
     }
 
+    function decodeDataUriToBytes(dataUri) {
+        const commaIdx = dataUri.indexOf(',');
+        if (commaIdx === -1) {
+            throw new Error('Format data URI tekstur tidak valid.');
+        }
+        const meta = dataUri.slice(5, commaIdx);
+        const payload = dataUri.slice(commaIdx + 1);
+        const isBase64 = /;base64$/i.test(meta) || meta.toLowerCase().includes(';base64');
+        const mimeMatch = meta.match(/^([^;]+)/);
+        const mime = mimeMatch ? mimeMatch[1].trim().toLowerCase() : '';
+
+        let bytes;
+        if (isBase64) {
+            const binStr = atob(payload.replace(/\s+/g, ''));
+            bytes = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i++) {
+                bytes[i] = binStr.charCodeAt(i);
+            }
+        } else {
+            const decoded = decodeURIComponent(payload);
+            bytes = new Uint8Array(decoded.length);
+            for (let i = 0; i < decoded.length; i++) {
+                bytes[i] = decoded.charCodeAt(i) & 0xff;
+            }
+        }
+        return { bytes: bytes, mime: mime };
+    }
+
+    function hasDdsMagic(bytes) {
+        return Boolean(
+            bytes &&
+            bytes.length >= 4 &&
+            bytes[0] === 0x44 && bytes[1] === 0x44 && bytes[2] === 0x53 && bytes[3] === 0x20
+        );
+    }
+
     function decodeGlbTextures(gltf, bin, graphicsDevice) {
         const textures = [];
+        const textureErrors = [];
         if (!Array.isArray(gltf.images) || gltf.images.length === 0) {
-            return Promise.resolve(textures);
+            return Promise.resolve({ textures: textures, errors: textureErrors });
         }
 
         const tasks = [];
@@ -73,47 +110,90 @@
             const imgInfo = gltf.images[i];
             if (!imgInfo) continue;
 
+            const imgLabel = imgInfo.name || ('Image_' + i);
+
+            // Jalur 1: Embedded data: URI (mendukung DDS maupun gambar browser standar)
             if (typeof imgInfo.uri === 'string' && imgInfo.uri.startsWith('data:')) {
                 const texIndex = i;
-                tasks.push(
-                    loadImageElement(imgInfo.uri).then((img) => {
-                        if (img) {
-                            try {
-                                const tex = new pc.Texture(graphicsDevice, {
-                                    mipmaps: true,
-                                    addressU: pc.ADDRESS_REPEAT,
-                                    addressV: pc.ADDRESS_REPEAT
-                                });
-                                tex.setSource(img);
-                                textures[texIndex] = tex;
-                            } catch (e) {}
+                tasks.push((async () => {
+                    let parsedUri = null;
+                    try {
+                        parsedUri = decodeDataUriToBytes(imgInfo.uri);
+                    } catch (parseErr) {
+                        textureErrors.push(`${imgLabel}: ${parseErr.message || parseErr}`);
+                        return;
+                    }
+
+                    const mime = String(imgInfo.mimeType || parsedUri.mime || '').toLowerCase();
+                    const isDds = mime.includes('dds') || hasDdsMagic(parsedUri.bytes);
+
+                    if (isDds) {
+                        if (!window.VtfDdsLoader || typeof window.VtfDdsLoader.createTexture !== 'function') {
+                            textureErrors.push(`${imgLabel} (DDS data URI): Modul DDS Loader belum siap.`);
+                            return;
                         }
-                    })
-                );
+                        try {
+                            const ddsBuf = parsedUri.bytes.buffer.slice(
+                                parsedUri.bytes.byteOffset,
+                                parsedUri.bytes.byteOffset + parsedUri.bytes.byteLength
+                            );
+                            textures[texIndex] = window.VtfDdsLoader.createTexture(graphicsDevice, ddsBuf, imgLabel);
+                        } catch (ddsErr) {
+                            const errMsg = ddsErr && ddsErr.message ? ddsErr.message : String(ddsErr);
+                            console.warn('DDS data URI decode error:', ddsErr);
+                            textureErrors.push(`${imgLabel} (DDS): ${errMsg}`);
+                        }
+                        return;
+                    }
+
+                    const img = await loadImageElement(imgInfo.uri);
+                    if (img) {
+                        try {
+                            const tex = new pc.Texture(graphicsDevice, {
+                                mipmaps: true,
+                                addressU: pc.ADDRESS_REPEAT,
+                                addressV: pc.ADDRESS_REPEAT
+                            });
+                            tex.setSource(img);
+                            textures[texIndex] = tex;
+                        } catch (e) {
+                            textureErrors.push(`${imgLabel}: Gagal membuat tekstur WebGL (${e.message || e}).`);
+                        }
+                    } else {
+                        textureErrors.push(`${imgLabel}: Gagal mendekode data URI gambar.`);
+                    }
+                })());
                 continue;
             }
 
+            // Jalur 2: Embedded binary bufferView
             if (!bin || !bin.buffer || imgInfo.bufferView === undefined || !gltf.bufferViews || !gltf.bufferViews[imgInfo.bufferView]) {
                 continue;
             }
 
             const bv = gltf.bufferViews[imgInfo.bufferView];
             const range = clampByteRange(bin.byteLength, bv.byteOffset || 0, bv.byteLength || 0);
-            if (range.length <= 0) continue;
+            if (range.length <= 0) {
+                textureErrors.push(`${imgLabel}: bufferView kosong atau di luar batas.`);
+                continue;
+            }
 
             const slice = bin.subarray(range.start, range.end);
             const mime = String(imgInfo.mimeType || 'image/png').toLowerCase();
-            const isDds = mime.includes('dds') || (
-                slice.length >= 4 &&
-                slice[0] === 0x44 && slice[1] === 0x44 && slice[2] === 0x53 && slice[3] === 0x20
-            );
+            const isDds = mime.includes('dds') || hasDdsMagic(slice);
 
-            if (isDds && window.VtfDdsLoader && typeof window.VtfDdsLoader.createTexture === 'function') {
+            if (isDds) {
+                if (!window.VtfDdsLoader || typeof window.VtfDdsLoader.createTexture !== 'function') {
+                    textureErrors.push(`${imgLabel} (DDS bufferView): Modul DDS Loader belum siap.`);
+                    continue;
+                }
                 try {
                     const ddsBuf = slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
-                    textures[i] = window.VtfDdsLoader.createTexture(graphicsDevice, ddsBuf, imgInfo.name || 'glb_dds');
+                    textures[i] = window.VtfDdsLoader.createTexture(graphicsDevice, ddsBuf, imgLabel);
                 } catch (e) {
+                    const errMsg = e && e.message ? e.message : String(e);
                     console.warn('DDS decode error:', e);
+                    textureErrors.push(`${imgLabel} (DDS): ${errMsg}`);
                 }
                 continue;
             }
@@ -151,11 +231,15 @@
                         });
                         tex.setSource(img);
                         textures[texIndex] = tex;
-                    } catch (e) {}
+                    } catch (e) {
+                        textureErrors.push(`${imgLabel}: Gagal membuat tekstur (${e.message || e}).`);
+                    }
+                } else {
+                    textureErrors.push(`${imgLabel}: Gagal mendekode gambar biner (${mime}).`);
                 }
             })());
         }
-        return Promise.all(tasks).then(() => textures);
+        return Promise.all(tasks).then(() => ({ textures: textures, errors: textureErrors }));
     }
 
     function resolveTextureByIndex(gltf, textures, texIdx) {
@@ -402,10 +486,6 @@
         return EXPRESSION_ALIAS_MAP[lower] || lower;
     }
 
-    /**
-     * Membangun katalog kanonis _vrmMeta untuk seluruh MorphInstance lintas mesh,
-     * memvalidasi binding ekspresi VRM 0.x & VRM 1.0, serta melampirkan API model-level.
-     */
     function buildVrmExpressionCatalog(gltf, morphTargetsList, meshIdxToMorphEntries, nodeIdxToMeshIdx) {
         const morphSlots = [];
         const flatTargets = [];
@@ -432,9 +512,9 @@
             });
         });
 
-        const expressions = {};         // { canonicalKey: { name, rawName, isCustom, binds: [...] } }
-        const expressionBindings = {}; // { canonicalKey: [...] } (kompatibilitas)
-        const expressionRawMap = {};   // { originalName: [...] } (kompatibilitas)
+        const expressions = {};
+        const expressionBindings = {};
+        const expressionRawMap = {};
         const validationWarnings = [];
         let validBindCount = 0;
         let invalidBindCount = 0;
@@ -462,14 +542,12 @@
                 expressionRawMap[rawTrimmed].push(b);
             });
 
-            // Simpan juga berdasarkan kunci asli (lowercase) bila berbeda dari canonicalKey (misal 'joy' -> 'happy')
             const exactLower = rawTrimmed.toLowerCase();
             if (exactLower !== normKey && !expressions[exactLower]) {
                 expressions[exactLower] = expressions[normKey];
             }
         };
 
-        // 1. VRM 0.x: gltf.extensions.VRM.blendShapeMaster.blendShapeGroups
         const vrm0 = gltf && gltf.extensions && gltf.extensions.VRM;
         if (vrm0) {
             vrmVersion = 'VRM 0.x (' + (vrm0.exporterVersion || vrm0.specVersion || '0.x') + ')';
@@ -521,7 +599,6 @@
             });
         }
 
-        // 2. VRM 1.0: gltf.extensions.VRMC_vrm.expressions
         const vrm1 = gltf && gltf.extensions && gltf.extensions.VRMC_vrm;
         if (vrm1) {
             vrmVersion = 'VRM 1.0 (' + (vrm1.specVersion || '1.0') + ')';
@@ -596,9 +673,6 @@
         };
     }
 
-    /**
-     * API Model-Level Kanonis untuk mengakses & memanipulasi Morph/Expression lintas seluruh mesh model.
-     */
     const VtfModelExpressionApi = {
         normalizeKey: normalizePresetKey,
 
@@ -741,7 +815,6 @@
                 });
             }
 
-            // Fallback eksplisit (opt-in) dengan pencocokan token nama morph target (bukan substring acak)
             if (appliedBinds === 0 && Array.isArray(opts.fallbackTokens) && opts.fallbackTokens.length > 0) {
                 const slots = this.getMorphSlots(entity);
                 slots.forEach((slot) => {
@@ -971,7 +1044,9 @@
 
                 stage = 'decode tekstur & material';
                 setGlbStatus('⏳ Memuat tekstur & material...');
-                const textures = await decodeGlbTextures(gltf, bin, pcApp.graphicsDevice);
+                const texResult = await decodeGlbTextures(gltf, bin, pcApp.graphicsDevice);
+                const textures = texResult.textures;
+                const texErrors = texResult.errors || [];
                 const loadedTexCount = textures.filter(Boolean).length;
                 setGlbStatus(`⏳ Tekstur dimuat: ${loadedTexCount}/${(gltf.images || []).length}...`);
                 const materials = buildGlbMaterials(gltf, textures);
@@ -983,6 +1058,8 @@
                 const rootEnt = new pc.Entity(file.name.replace(/\.(glb|vrm|gltf)$/i, '') + '_' + (st.cnt++));
                 rootEnt._isVtfModelRoot = true;
                 rootEnt._gltfJson = gltf;
+                rootEnt._textureLoadErrors = texErrors;
+
                 const allPositions = [];
                 const allIndices = [];
                 const allUvs = [];
@@ -1287,7 +1364,6 @@
                     throw new Error('Tidak ada data mesh ditemukan.');
                 }
 
-                // Bangun katalog kanonis _vrmMeta & sinkronkan semua alias properti ekspresi
                 const exprCatalog = buildVrmExpressionCatalog(gltf, morphTargetsList, meshIdxToMorphEntries, nodeIdxToMeshIdx);
                 rootEnt._vrmMeta = {
                     vrmVersion: exprCatalog.vrmVersion,
@@ -1331,7 +1407,6 @@
                     -((minZ + maxZ) * 0.5) * normScale
                 );
 
-                // Inisialisasi & kunci _bindPose rig pada seluruh hierarki segera setelah model dimuat
                 let detectedBonesCount = 0;
                 let helperNodesCount = 0;
                 let renderCompCount = 0;
@@ -1357,7 +1432,8 @@
                     morphTargetTotal: exprCatalog.flatTargets.length,
                     vrmExpressionCount: exprCatalog.bindingCount,
                     vrmValidBinds: exprCatalog.validBindCount,
-                    vrmInvalidBinds: exprCatalog.invalidBindCount
+                    vrmInvalidBinds: exprCatalog.invalidBindCount,
+                    textureErrors: texErrors
                 };
 
                 const cacheEntry = {
@@ -1382,8 +1458,15 @@
                 if (typeof window.updateTree === 'function') window.updateTree();
                 if (typeof window.saveState === 'function') window.saveState();
 
-                const warnTag = exprCatalog.invalidBindCount > 0 ? ` (⚠${exprCatalog.invalidBindCount} invalid)` : '';
-                const diagLine = `✓ ${file.name} [${exprCatalog.vrmVersion}] | Nodes:${nodeEntities.length} Render:${renderCompCount} Skin:${skinInstCount} | Joints:${detectedBonesCount} Helper:${helperNodesCount} | Morphs:${exprCatalog.flatTargets.length} (${morphTargetsList.length} mesh) | Expr:${exprCatalog.bindingCount} (${exprCatalog.validBindCount} valid${warnTag})`;
+                const warnParts = [];
+                if (exprCatalog.invalidBindCount > 0) {
+                    warnParts.push(`⚠ ${exprCatalog.invalidBindCount} bind ekspresi invalid`);
+                }
+                if (texErrors.length > 0) {
+                    warnParts.push(`⚠ ${texErrors.length} tekstur gagal (${texErrors[0]})`);
+                }
+                const warnTag = warnParts.length > 0 ? ` | ${warnParts.join(' ; ')}` : '';
+                const diagLine = `✓ ${file.name} [${exprCatalog.vrmVersion}] | Nodes:${nodeEntities.length} Render:${renderCompCount} Skin:${skinInstCount} | Joints:${detectedBonesCount} | Tex:${loadedTexCount}/${(gltf.images || []).length} | Expr:${exprCatalog.bindingCount}${warnTag}`;
                 setGlbStatus(diagLine);
             } catch (err) {
                 const detail = (err && err.message) ? err.message : String(err);
