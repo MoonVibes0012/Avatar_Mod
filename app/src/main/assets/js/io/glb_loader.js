@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/glb_loader.js ===== */
-// Loader & Builder model .GLB / .VRM (Multi-Mesh MorphInstance, VRM 0.x/1.0 Expression Bindings, Rig BindPose & Animations)
+// Loader & Builder model .GLB / .VRM (Multi-Mesh MorphInstance, VRM 0.x/1.0 Expression Bindings & Validation, Rig BindPose & Animations)
 
 (function () {
     'use strict';
@@ -362,45 +362,52 @@
         return { mesh: mesh, skinStreamAttached: skinStreamAttached };
     }
 
+    const EXPRESSION_ALIAS_MAP = {
+        joy: 'happy',
+        happy: 'happy',
+        fun: 'relaxed',
+        relaxed: 'relaxed',
+        angry: 'angry',
+        anger: 'angry',
+        sorrow: 'sad',
+        sad: 'sad',
+        surprised: 'surprised',
+        surprise: 'surprised',
+        blink: 'blink',
+        blink_l: 'blinkLeft',
+        blinkleft: 'blinkLeft',
+        blink_r: 'blinkRight',
+        blinkright: 'blinkRight',
+        neutral: 'neutral',
+        a: 'aa',
+        aa: 'aa',
+        i: 'ih',
+        ih: 'ih',
+        u: 'ou',
+        ou: 'ou',
+        e: 'ee',
+        ee: 'ee',
+        o: 'oh',
+        oh: 'oh',
+        lookup: 'lookUp',
+        lookdown: 'lookDown',
+        lookleft: 'lookLeft',
+        lookright: 'lookRight'
+    };
+
     function normalizePresetKey(rawName) {
-        const lower = String(rawName || '').trim().toLowerCase();
-        if (!lower) return '';
-        const aliasMap = {
-            joy: 'happy',
-            happy: 'happy',
-            fun: 'relaxed',
-            relaxed: 'relaxed',
-            angry: 'angry',
-            anger: 'angry',
-            sorrow: 'sad',
-            sad: 'sad',
-            surprised: 'surprised',
-            surprise: 'surprised',
-            blink: 'blink',
-            blink_l: 'blinkLeft',
-            blinkleft: 'blinkLeft',
-            blink_r: 'blinkRight',
-            blinkright: 'blinkRight',
-            neutral: 'neutral',
-            a: 'aa',
-            aa: 'aa',
-            i: 'ih',
-            ih: 'ih',
-            u: 'ou',
-            ou: 'ou',
-            e: 'ee',
-            ee: 'ee',
-            o: 'oh',
-            oh: 'oh'
-        };
-        return aliasMap[lower] || lower;
+        const clean = String(rawName || '').trim();
+        if (!clean) return '';
+        const lower = clean.toLowerCase();
+        return EXPRESSION_ALIAS_MAP[lower] || lower;
     }
 
     /**
-     * Membangun katalog lengkap seluruh MorphInstance across semua mesh dalam hierarki model,
-     * serta membaca binding ekspresi VRM 0.x (`blendShapeMaster`) dan VRM 1.0 (`expressions`).
+     * Membangun katalog kanonis _vrmMeta untuk seluruh MorphInstance lintas mesh,
+     * memvalidasi binding ekspresi VRM 0.x & VRM 1.0, serta melampirkan API model-level.
      */
     function buildVrmExpressionCatalog(gltf, morphTargetsList, meshIdxToMorphEntries, nodeIdxToMeshIdx) {
+        const morphSlots = [];
         const flatTargets = [];
         const flatNames = [];
 
@@ -409,31 +416,57 @@
             const prefix = (morphTargetsList.length > 1 && entry.nodeName) ? (entry.nodeName + ':') : '';
             entry.names.forEach((rawName, tIdx) => {
                 const label = prefix ? `${prefix}${rawName}` : rawName;
-                flatTargets.push({
+                const slotIdx = morphSlots.length;
+                const slotObj = {
+                    slotIndex: slotIdx,
                     morphInstance: entry.morphInstance,
                     targetIndex: tIdx,
-                    rawName: rawName,
+                    targetName: rawName,
                     displayName: label,
                     nodeName: entry.nodeName || '',
                     meshIndex: entry.meshIndex
-                });
+                };
+                morphSlots.push(slotObj);
+                flatTargets.push(slotObj);
                 flatNames.push(label);
             });
         });
 
-        const expressionBindings = {}; // { presetKey: [{ morphInstance, targetIndex, weight }] }
-        const expressionRawMap = {};   // { originalName: [{ morphInstance, targetIndex, weight }] }
+        const expressions = {};         // { canonicalKey: { name, rawName, isCustom, binds: [...] } }
+        const expressionBindings = {}; // { canonicalKey: [...] } (kompatibilitas)
+        const expressionRawMap = {};   // { originalName: [...] } (kompatibilitas)
+        const validationWarnings = [];
+        let validBindCount = 0;
+        let invalidBindCount = 0;
         let vrmVersion = 'GLB (Non-VRM)';
 
-        const addBinding = (rawExprName, targetList) => {
+        const registerExpression = (rawExprName, isCustom, targetList) => {
             if (!rawExprName || !Array.isArray(targetList) || targetList.length === 0) return;
             const normKey = normalizePresetKey(rawExprName);
+            const rawTrimmed = String(rawExprName).trim();
+
+            if (!expressions[normKey]) {
+                expressions[normKey] = {
+                    name: normKey,
+                    rawName: rawTrimmed,
+                    isCustom: !!isCustom,
+                    binds: []
+                };
+            }
             if (!expressionBindings[normKey]) expressionBindings[normKey] = [];
-            if (!expressionRawMap[rawExprName]) expressionRawMap[rawExprName] = [];
+            if (!expressionRawMap[rawTrimmed]) expressionRawMap[rawTrimmed] = [];
+
             targetList.forEach((b) => {
+                expressions[normKey].binds.push(b);
                 expressionBindings[normKey].push(b);
-                expressionRawMap[rawExprName].push(b);
+                expressionRawMap[rawTrimmed].push(b);
             });
+
+            // Simpan juga berdasarkan kunci asli (lowercase) bila berbeda dari canonicalKey (misal 'joy' -> 'happy')
+            const exactLower = rawTrimmed.toLowerCase();
+            if (exactLower !== normKey && !expressions[exactLower]) {
+                expressions[exactLower] = expressions[normKey];
+            }
         };
 
         // 1. VRM 0.x: gltf.extensions.VRM.blendShapeMaster.blendShapeGroups
@@ -443,27 +476,48 @@
             const groups = vrm0.blendShapeMaster && Array.isArray(vrm0.blendShapeMaster.blendShapeGroups)
                 ? vrm0.blendShapeMaster.blendShapeGroups
                 : [];
-            groups.forEach((grp) => {
+            groups.forEach((grp, gIdx) => {
                 if (!grp) return;
-                const exprName = grp.presetName && grp.presetName !== 'unknown' ? grp.presetName : grp.name;
+                const hasPreset = grp.presetName && String(grp.presetName).toLowerCase() !== 'unknown';
+                const exprName = hasPreset ? grp.presetName : (grp.name || `BlendShapeGroup_${gIdx}`);
+                const isCustom = !hasPreset;
                 const binds = Array.isArray(grp.binds) ? grp.binds : [];
                 const resolved = [];
-                binds.forEach((b) => {
-                    if (!b || b.mesh === undefined || b.index === undefined) return;
-                    const meshEntries = meshIdxToMorphEntries.get(b.mesh) || [];
-                    // VRM 0.x weight dalam skala 0..100
+
+                binds.forEach((b, bIdx) => {
+                    if (!b || b.mesh === undefined || b.index === undefined) {
+                        invalidBindCount++;
+                        validationWarnings.push(`[VRM0:${exprName}#${bIdx}] Properti mesh/index kosong.`);
+                        return;
+                    }
+                    const meshEntries = meshIdxToMorphEntries.get(b.mesh);
+                    if (!meshEntries || meshEntries.length === 0) {
+                        invalidBindCount++;
+                        validationWarnings.push(`[VRM0:${exprName}#${bIdx}] Mesh index ${b.mesh} tidak memiliki MorphInstance.`);
+                        return;
+                    }
                     const w = isFinite(Number(b.weight)) ? Math.max(0, Math.min(1, Number(b.weight) / 100)) : 1.0;
+                    let matchedAny = false;
                     meshEntries.forEach((me) => {
-                        if (me && me.morphInstance && b.index >= 0 && b.index < me.names.length) {
+                        if (me && me.morphInstance && Number.isInteger(b.index) && b.index >= 0 && b.index < me.names.length) {
                             resolved.push({
                                 morphInstance: me.morphInstance,
                                 targetIndex: b.index,
-                                weight: w
+                                weight: w,
+                                nodeName: me.nodeName,
+                                meshIndex: b.mesh
                             });
+                            validBindCount++;
+                            matchedAny = true;
                         }
                     });
+                    if (!matchedAny) {
+                        invalidBindCount++;
+                        validationWarnings.push(`[VRM0:${exprName}#${bIdx}] Target index ${b.index} di luar batas pada mesh ${b.mesh}.`);
+                    }
                 });
-                addBinding(exprName, resolved);
+
+                registerExpression(exprName, isCustom, resolved);
             });
         }
 
@@ -472,45 +526,255 @@
         if (vrm1) {
             vrmVersion = 'VRM 1.0 (' + (vrm1.specVersion || '1.0') + ')';
             const exprRoot = vrm1.expressions || {};
-            const collectVrm1Map = (objMap) => {
+            const collectVrm1Map = (objMap, isCustom) => {
                 if (!objMap || typeof objMap !== 'object') return;
                 Object.keys(objMap).forEach((exprKey) => {
                     const spec = objMap[exprKey];
                     if (!spec || !Array.isArray(spec.morphTargetBinds)) return;
                     const resolved = [];
-                    spec.morphTargetBinds.forEach((b) => {
-                        if (!b || b.node === undefined || b.index === undefined) return;
+                    spec.morphTargetBinds.forEach((b, bIdx) => {
+                        if (!b || b.node === undefined || b.index === undefined) {
+                            invalidBindCount++;
+                            validationWarnings.push(`[VRM1:${exprKey}#${bIdx}] Properti node/index kosong.`);
+                            return;
+                        }
                         const meshIdx = nodeIdxToMeshIdx.get(b.node);
-                        if (meshIdx === undefined) return;
-                        const meshEntries = meshIdxToMorphEntries.get(meshIdx) || [];
-                        // VRM 1.0 weight dalam skala 0.0..1.0
+                        if (meshIdx === undefined) {
+                            invalidBindCount++;
+                            validationWarnings.push(`[VRM1:${exprKey}#${bIdx}] Node index ${b.node} tidak memiliki mesh.`);
+                            return;
+                        }
+                        const meshEntries = meshIdxToMorphEntries.get(meshIdx);
+                        if (!meshEntries || meshEntries.length === 0) {
+                            invalidBindCount++;
+                            validationWarnings.push(`[VRM1:${exprKey}#${bIdx}] Node ${b.node} (mesh ${meshIdx}) tidak memiliki MorphInstance.`);
+                            return;
+                        }
                         const w = isFinite(Number(b.weight)) ? Math.max(0, Math.min(1, Number(b.weight))) : 1.0;
+                        let matchedAny = false;
                         meshEntries.forEach((me) => {
-                            if (me && me.morphInstance && b.index >= 0 && b.index < me.names.length) {
+                            if (me && me.morphInstance && Number.isInteger(b.index) && b.index >= 0 && b.index < me.names.length) {
                                 resolved.push({
                                     morphInstance: me.morphInstance,
                                     targetIndex: b.index,
-                                    weight: w
+                                    weight: w,
+                                    nodeName: me.nodeName,
+                                    meshIndex: meshIdx
                                 });
+                                validBindCount++;
+                                matchedAny = true;
                             }
                         });
+                        if (!matchedAny) {
+                            invalidBindCount++;
+                            validationWarnings.push(`[VRM1:${exprKey}#${bIdx}] Target index ${b.index} di luar batas pada node ${b.node}.`);
+                        }
                     });
-                    addBinding(exprKey, resolved);
+                    registerExpression(exprKey, isCustom, resolved);
                 });
             };
-            collectVrm1Map(exprRoot.preset);
-            collectVrm1Map(exprRoot.custom);
+            collectVrm1Map(exprRoot.preset, false);
+            collectVrm1Map(exprRoot.custom, true);
+        }
+
+        if (validationWarnings.length > 0) {
+            console.warn('VRM Expression Binding Warnings:', validationWarnings);
         }
 
         return {
             vrmVersion: vrmVersion,
+            morphSlots: morphSlots,
             flatTargets: flatTargets,
             flatNames: flatNames,
+            expressions: expressions,
             expressionBindings: expressionBindings,
             expressionRawMap: expressionRawMap,
-            bindingCount: Object.keys(expressionBindings).length
+            bindingCount: Object.keys(expressionBindings).length,
+            validBindCount: validBindCount,
+            invalidBindCount: invalidBindCount,
+            validationWarnings: validationWarnings
         };
     }
+
+    /**
+     * API Model-Level Kanonis untuk mengakses & memanipulasi Morph/Expression lintas seluruh mesh model.
+     */
+    const VtfModelExpressionApi = {
+        normalizeKey: normalizePresetKey,
+
+        getMorphSlots: function (entity) {
+            if (!entity) return [];
+            if (entity._vrmMeta && Array.isArray(entity._vrmMeta.morphSlots)) {
+                return entity._vrmMeta.morphSlots;
+            }
+            if (Array.isArray(entity._morphSlots) && entity._morphSlots.length > 0) {
+                return entity._morphSlots;
+            }
+            if (entity._morphInstance && Array.isArray(entity._morphNames)) {
+                return entity._morphNames.map((n, idx) => ({
+                    slotIndex: idx,
+                    morphInstance: entity._morphInstance,
+                    targetIndex: idx,
+                    targetName: n,
+                    displayName: n
+                }));
+            }
+            return [];
+        },
+
+        getExpressionsMap: function (entity) {
+            if (!entity) return {};
+            if (entity._vrmMeta && entity._vrmMeta.expressions && typeof entity._vrmMeta.expressions === 'object') {
+                return entity._vrmMeta.expressions;
+            }
+            if (entity._vrmExpressions && typeof entity._vrmExpressions === 'object') {
+                return entity._vrmExpressions;
+            }
+            if (entity._vrmExpressionBindings && typeof entity._vrmExpressionBindings === 'object') {
+                const converted = {};
+                Object.keys(entity._vrmExpressionBindings).forEach((k) => {
+                    converted[k] = {
+                        name: k,
+                        rawName: k,
+                        isCustom: false,
+                        binds: entity._vrmExpressionBindings[k] || []
+                    };
+                });
+                return converted;
+            }
+            return {};
+        },
+
+        getAvailableExpressions: function (entity) {
+            const map = this.getExpressionsMap(entity);
+            const seen = new Set();
+            const list = [];
+            Object.keys(map).forEach((k) => {
+                const def = map[k];
+                if (def && !seen.has(def)) {
+                    seen.add(def);
+                    list.push(def);
+                }
+            });
+            return list;
+        },
+
+        getMorphWeight: function (entity, slotIndex) {
+            const slots = this.getMorphSlots(entity);
+            const slot = slots[slotIndex];
+            if (!slot || !slot.morphInstance || typeof slot.morphInstance.getWeight !== 'function') return 0;
+            try {
+                const w = Number(slot.morphInstance.getWeight(slot.targetIndex));
+                return isFinite(w) ? Math.max(0, Math.min(1, w)) : 0;
+            } catch (e) {
+                return 0;
+            }
+        },
+
+        setMorphWeight: function (entity, slotIndex, weight) {
+            const slots = this.getMorphSlots(entity);
+            const slot = slots[slotIndex];
+            if (!slot || !slot.morphInstance || typeof slot.morphInstance.setWeight !== 'function') return false;
+            const clamped = Math.max(0, Math.min(1, Number(weight) || 0));
+            try {
+                slot.morphInstance.setWeight(slot.targetIndex, clamped);
+                return true;
+            } catch (e) {
+                return false;
+            }
+        },
+
+        resetAllMorphs: function (entity) {
+            const slots = this.getMorphSlots(entity);
+            slots.forEach((slot) => {
+                if (slot && slot.morphInstance && typeof slot.morphInstance.setWeight === 'function') {
+                    try {
+                        slot.morphInstance.setWeight(slot.targetIndex, 0);
+                    } catch (e) {}
+                }
+            });
+        },
+
+        setExpressionWeight: function (entity, expressionName, weight, options) {
+            if (!entity || !expressionName) return 0;
+            const opts = options || {};
+            if (opts.resetOthers) {
+                this.resetAllMorphs(entity);
+            }
+
+            const clampedWeight = Math.max(0, Math.min(1, Number(weight) || 0));
+            const exprMap = this.getExpressionsMap(entity);
+            const normKey = normalizePresetKey(expressionName);
+            const rawTrimmed = String(expressionName).trim();
+
+            const candidateKeys = [];
+            if (opts.aliasKeys && Array.isArray(opts.aliasKeys)) {
+                opts.aliasKeys.forEach((ak) => {
+                    const nk = normalizePresetKey(ak);
+                    if (nk && candidateKeys.indexOf(nk) === -1) candidateKeys.push(nk);
+                    const lk = String(ak).trim().toLowerCase();
+                    if (lk && candidateKeys.indexOf(lk) === -1) candidateKeys.push(lk);
+                });
+            }
+            if (normKey && candidateKeys.indexOf(normKey) === -1) candidateKeys.push(normKey);
+            if (rawTrimmed && candidateKeys.indexOf(rawTrimmed) === -1) candidateKeys.push(rawTrimmed);
+            const rawLower = rawTrimmed.toLowerCase();
+            if (rawLower && candidateKeys.indexOf(rawLower) === -1) candidateKeys.push(rawLower);
+
+            let appliedBinds = 0;
+            const visitedDefs = new Set();
+
+            for (let i = 0; i < candidateKeys.length; i++) {
+                const key = candidateKeys[i];
+                const def = exprMap[key];
+                if (!def || visitedDefs.has(def) || !Array.isArray(def.binds)) continue;
+                visitedDefs.add(def);
+
+                def.binds.forEach((b) => {
+                    if (b && b.morphInstance && typeof b.morphInstance.setWeight === 'function') {
+                        const maxW = b.weight !== undefined ? Number(b.weight) : 1.0;
+                        try {
+                            b.morphInstance.setWeight(b.targetIndex, clampedWeight * (isFinite(maxW) ? maxW : 1.0));
+                            appliedBinds++;
+                        } catch (e) {}
+                    }
+                });
+            }
+
+            // Fallback eksplisit (opt-in) dengan pencocokan token nama morph target (bukan substring acak)
+            if (appliedBinds === 0 && Array.isArray(opts.fallbackTokens) && opts.fallbackTokens.length > 0) {
+                const slots = this.getMorphSlots(entity);
+                slots.forEach((slot) => {
+                    const targetLower = String(slot.targetName || '').trim().toLowerCase();
+                    if (!targetLower || targetLower.startsWith('shape_')) return;
+                    const tokens = targetLower.split(/[^a-z0-9]+/).filter(Boolean);
+                    const matched = opts.fallbackTokens.some((tok) => {
+                        const t = String(tok).toLowerCase();
+                        return targetLower === t || tokens.indexOf(t) !== -1;
+                    });
+                    if (matched && slot.morphInstance && typeof slot.morphInstance.setWeight === 'function') {
+                        try {
+                            slot.morphInstance.setWeight(slot.targetIndex, clampedWeight);
+                            appliedBinds++;
+                        } catch (e) {}
+                    }
+                });
+            }
+
+            return appliedBinds;
+        },
+
+        resetToNeutral: function (entity) {
+            if (!entity) return;
+            this.resetAllMorphs(entity);
+            const exprMap = this.getExpressionsMap(entity);
+            if (exprMap.neutral && Array.isArray(exprMap.neutral.binds) && exprMap.neutral.binds.length > 0) {
+                this.setExpressionWeight(entity, 'neutral', 1.0, { resetOthers: false });
+            }
+        }
+    };
+
+    window.VtfModelExpressionApi = VtfModelExpressionApi;
 
     function extractGlbAnimations(gltf, getAcc, nodeEntities, rootEnt) {
         const animAssets = [];
@@ -717,6 +981,7 @@
                 st.cnt = st.cnt || 1;
                 st.objects = st.objects || [];
                 const rootEnt = new pc.Entity(file.name.replace(/\.(glb|vrm|gltf)$/i, '') + '_' + (st.cnt++));
+                rootEnt._isVtfModelRoot = true;
                 rootEnt._gltfJson = gltf;
                 const allPositions = [];
                 const allIndices = [];
@@ -729,6 +994,7 @@
                 const nodeEntities = nodes.map((n, i) => {
                     if (n && n.mesh !== undefined) nodeIdxToMeshIdx.set(i, n.mesh);
                     const ent = new pc.Entity((n && n.name) ? n.name : 'Node_' + i);
+                    ent._vtfModelRoot = rootEnt;
                     if (n && Array.isArray(n.translation) && n.translation.length >= 3) {
                         ent.setLocalPosition(n.translation[0] || 0, n.translation[1] || 0, n.translation[2] || 0);
                     }
@@ -1021,12 +1287,22 @@
                     throw new Error('Tidak ada data mesh ditemukan.');
                 }
 
-                // Bangun katalog lengkap MorphInstance across semua mesh + binding ekspresi VRM 0.x & 1.0
+                // Bangun katalog kanonis _vrmMeta & sinkronkan semua alias properti ekspresi
                 const exprCatalog = buildVrmExpressionCatalog(gltf, morphTargetsList, meshIdxToMorphEntries, nodeIdxToMeshIdx);
+                rootEnt._vrmMeta = {
+                    vrmVersion: exprCatalog.vrmVersion,
+                    morphSlots: exprCatalog.morphSlots,
+                    expressions: exprCatalog.expressions,
+                    validBindCount: exprCatalog.validBindCount,
+                    invalidBindCount: exprCatalog.invalidBindCount,
+                    validationWarnings: exprCatalog.validationWarnings
+                };
                 rootEnt._vrmVersion = exprCatalog.vrmVersion;
                 rootEnt._morphInstances = morphTargetsList.map((m) => m.morphInstance);
+                rootEnt._morphSlots = exprCatalog.morphSlots;
                 rootEnt._morphTargets = exprCatalog.flatTargets;
                 rootEnt._morphNames = exprCatalog.flatNames;
+                rootEnt._vrmExpressions = exprCatalog.expressions;
                 rootEnt._vrmExpressionBindings = exprCatalog.expressionBindings;
                 rootEnt._vrmExpressionRawMap = exprCatalog.expressionRawMap;
                 if (morphTargetsList.length > 0) {
@@ -1057,22 +1333,31 @@
 
                 // Inisialisasi & kunci _bindPose rig pada seluruh hierarki segera setelah model dimuat
                 let detectedBonesCount = 0;
+                let helperNodesCount = 0;
                 let renderCompCount = 0;
+                let skinInstCount = 0;
                 if (typeof window.collectRigFromEntity === 'function') {
                     const rigInfo = window.collectRigFromEntity(rootEnt, true);
                     detectedBonesCount = rigInfo.bones.length;
+                    helperNodesCount = Array.isArray(rigInfo.helperNodes) ? rigInfo.helperNodes.length : 0;
                     renderCompCount = rigInfo.renderComponents.length;
+                    skinInstCount = Array.isArray(rigInfo.skinInstances) ? rigInfo.skinInstances.length : 0;
                 }
 
                 rootEnt._modelDiagnostics = {
                     fileName: file.name,
                     vrmVersion: exprCatalog.vrmVersion,
+                    nodeCount: nodeEntities.length,
+                    skinInstanceCount: skinInstCount,
                     skinJointSlots: totalSkinJointSlots,
                     uniqueDeformBones: detectedBonesCount,
+                    helperNodeCount: helperNodesCount,
                     renderComponentCount: renderCompCount,
                     morphMeshCount: morphTargetsList.length,
                     morphTargetTotal: exprCatalog.flatTargets.length,
-                    vrmExpressionBindings: exprCatalog.bindingCount
+                    vrmExpressionCount: exprCatalog.bindingCount,
+                    vrmValidBinds: exprCatalog.validBindCount,
+                    vrmInvalidBinds: exprCatalog.invalidBindCount
                 };
 
                 const cacheEntry = {
@@ -1083,6 +1368,7 @@
                 };
                 rootEnt._meshCache = [cacheEntry];
                 rootEnt._isGLB = true;
+                rootEnt._sourceFileName = file.name;
                 if (window.meshCachePool && typeof window.meshCachePool.set === 'function') {
                     window.meshCachePool.set(rootEnt.name, rootEnt._meshCache);
                 } else if (Array.isArray(window.meshCachePool)) {
@@ -1096,7 +1382,8 @@
                 if (typeof window.updateTree === 'function') window.updateTree();
                 if (typeof window.saveState === 'function') window.saveState();
 
-                const diagLine = `✓ ${file.name} [${exprCatalog.vrmVersion}] | Render:${renderCompCount} | Joints:${detectedBonesCount}/${totalSkinJointSlots} | Morphs:${exprCatalog.flatTargets.length} (${morphTargetsList.length} mesh) | ExprBind:${exprCatalog.bindingCount}`;
+                const warnTag = exprCatalog.invalidBindCount > 0 ? ` (⚠${exprCatalog.invalidBindCount} invalid)` : '';
+                const diagLine = `✓ ${file.name} [${exprCatalog.vrmVersion}] | Nodes:${nodeEntities.length} Render:${renderCompCount} Skin:${skinInstCount} | Joints:${detectedBonesCount} Helper:${helperNodesCount} | Morphs:${exprCatalog.flatTargets.length} (${morphTargetsList.length} mesh) | Expr:${exprCatalog.bindingCount} (${exprCatalog.validBindCount} valid${warnTag})`;
                 setGlbStatus(diagLine);
             } catch (err) {
                 const detail = (err && err.message) ? err.message : String(err);
