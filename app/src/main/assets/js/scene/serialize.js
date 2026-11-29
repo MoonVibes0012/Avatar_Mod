@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/scene/serialize.js ===== */
-// Modul helper serialisasi & parsing snapshot scene
+// Modul helper serialisasi & parsing snapshot scene (termasuk delta state rig & multi-mesh morph VRM)
 
 (function () {
     'use strict';
@@ -66,28 +66,78 @@
         return out;
     }
 
+    /**
+     * Mengekstrak seluruh bobot morph lintas semua mesh pada model menggunakan API kanonis.
+     */
     function extractMorphWeights(entity) {
-        if (!entity || !entity._morphInstance || !Array.isArray(entity._morphNames)) return [];
-        const weights = [];
-        for (let i = 0; i < entity._morphNames.length; i++) {
-            let w = 0;
-            try {
-                if (typeof entity._morphInstance.getWeight === 'function') {
-                    w = Number(entity._morphInstance.getWeight(i));
+        if (!entity) return { names: [], weights: [] };
+
+        const api = window.VtfModelExpressionApi;
+        if (api && typeof api.getMorphSlots === 'function') {
+            const slots = api.getMorphSlots(entity);
+            if (slots.length > 0) {
+                const names = [];
+                const weights = [];
+                for (let i = 0; i < slots.length; i++) {
+                    names.push(slots[i].displayName || slots[i].targetName || ('Shape_' + i));
+                    weights.push(api.getMorphWeight(entity, i));
                 }
-            } catch (e) {
-                w = 0;
+                return { names: names, weights: weights };
             }
-            weights.push(isFinite(w) ? Math.max(0, Math.min(1, w)) : 0);
         }
-        return weights;
+
+        if (entity._morphInstance && Array.isArray(entity._morphNames)) {
+            const weights = [];
+            for (let i = 0; i < entity._morphNames.length; i++) {
+                let w = 0;
+                try {
+                    if (typeof entity._morphInstance.getWeight === 'function') {
+                        w = Number(entity._morphInstance.getWeight(i));
+                    }
+                } catch (e) {
+                    w = 0;
+                }
+                weights.push(isFinite(w) ? Math.max(0, Math.min(1, w)) : 0);
+            }
+            return { names: entity._morphNames.slice(), weights: weights };
+        }
+
+        return { names: [], weights: [] };
+    }
+
+    /**
+     * Mengekstrak state transformasi seluruh deform bones dalam hierarki rig (identifikasi stabil via index + nama).
+     */
+    function extractBoneStates(entity) {
+        if (!entity) return [];
+        const rig = (typeof window.collectRigFromEntity === 'function')
+            ? window.collectRigFromEntity(entity, false)
+            : null;
+        if (!rig || !rig.hasSkinned || !Array.isArray(rig.bones)) return [];
+
+        return rig.bones.map((bone, idx) => {
+            if (!bone) return null;
+            const pos = typeof bone.getLocalPosition === 'function' ? bone.getLocalPosition() : { x: 0, y: 0, z: 0 };
+            const rot = typeof bone.getLocalEulerAngles === 'function' ? bone.getLocalEulerAngles() : { x: 0, y: 0, z: 0 };
+            const scl = typeof bone.getLocalScale === 'function' ? bone.getLocalScale() : { x: 1, y: 1, z: 1 };
+            return {
+                index: idx,
+                name: bone.name || ('Bone_' + idx),
+                pos: [Number(pos.x) || 0, Number(pos.y) || 0, Number(pos.z) || 0],
+                rot: [Number(rot.x) || 0, Number(rot.y) || 0, Number(rot.z) || 0],
+                scale: [
+                    Number.isFinite(Number(scl.x)) ? Number(scl.x) : 1,
+                    Number.isFinite(Number(scl.y)) ? Number(scl.y) : 1,
+                    Number.isFinite(Number(scl.z)) ? Number(scl.z) : 1
+                ]
+            };
+        }).filter(Boolean);
     }
 
     function serializeEntitySnapshot(entity, includeMeshData) {
         if (!entity || typeof entity.getPosition !== 'function') return null;
 
         const normalizedCache = normalizeMeshCacheArray(entity._meshCache);
-        const meshDataArr = includeMeshData ? normalizedCache : [];
 
         let mat = (entity.render && entity.render.material) ? entity.render.material : null;
         if (Array.isArray(mat)) mat = mat[0];
@@ -104,13 +154,21 @@
         const hasSkeleton = renderComps.some(comp =>
             comp && Array.isArray(comp.meshInstances) && comp.meshInstances.some(mi => mi && mi.skinInstance != null)
         );
+        const isVrmOrGlb = !!(entity._isGLB || entity._isVtfModelRoot || hasSkeleton);
 
-        const morphNames = Array.isArray(entity._morphNames) ? entity._morphNames.slice() : [];
-        const morphWeights = extractMorphWeights(entity);
+        // Untuk model VRM/GLB skinned, jangan salin array vertex raksasa pada snapshot jika sudah ada sumber/rig
+        const meshDataArr = (includeMeshData && !hasSkeleton) ? normalizedCache : [];
+
+        const morphData = extractMorphWeights(entity);
+        const boneStates = hasSkeleton ? extractBoneStates(entity) : [];
 
         return {
+            schemaVersion: 2,
             name: entity.name || 'Obj',
             type: objType,
+            isVrmOrGlb: isVrmOrGlb,
+            vrmVersion: entity._vrmVersion || (entity._vrmMeta && entity._vrmMeta.vrmVersion) || null,
+            sourceFileName: entity._sourceFileName || null,
             pos: toVec3Array(entity.getPosition(), [0, 0, 0]),
             rot: toVec3Array(typeof entity.getEulerAngles === 'function' ? entity.getEulerAngles() : null, [0, 0, 0]),
             scale: toVec3Array(typeof entity.getLocalScale === 'function' ? entity.getLocalScale() : null, [1, 1, 1]),
@@ -121,8 +179,9 @@
             metal: (mat && typeof mat.metalness === 'number' && isFinite(mat.metalness)) ? mat.metalness : 0,
             meshDataArr: meshDataArr,
             hasMeshCache: normalizedCache.length > 0,
-            morphNames: morphNames,
-            morphWeights: morphWeights,
+            morphNames: morphData.names,
+            morphWeights: morphData.weights,
+            boneStates: boneStates,
             animSpin: !!(entity._animSpin),
             animPulse: !!(entity._animPulse),
             animWobble: !!(entity._animWobble),
@@ -159,6 +218,8 @@
     window.SceneSerializer = {
         toVec3Array: toVec3Array,
         normalizeMeshCacheArray: normalizeMeshCacheArray,
+        extractMorphWeights: extractMorphWeights,
+        extractBoneStates: extractBoneStates,
         serializeEntitySnapshot: serializeEntitySnapshot,
         serializeSceneSnapshot: serializeSceneSnapshot,
         parseSceneSnapshot: parseSceneSnapshot
