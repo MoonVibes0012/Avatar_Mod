@@ -221,18 +221,23 @@
         };
     }
 
-    function collectHelperNodesFromHierarchy(rootEntity, deformBoneSet) {
-        const helpers = [];
+    function collectHierarchyNodes(rootEntity, deformBoneSet) {
+        const hierarchyNodes = [];
+        const helperNodes = [];
         const seen = new Set();
+
         function walk(node) {
             if (!node) return;
             if (node !== rootEntity && !seen.has(node)) {
                 seen.add(node);
                 const name = String(node.name || '');
                 const isInternalPivot = name.indexOf('vtf_anatomy_') === 0;
-                const isMeshOnlyNode = !!(node.render && (!node.children || node.children.length === 0));
-                if (!isInternalPivot && !isMeshOnlyNode && (!deformBoneSet || !deformBoneSet.has(node))) {
-                    helpers.push(node);
+                if (!isInternalPivot) {
+                    hierarchyNodes.push(node);
+                    const isMeshOnlyNode = !!(node.render && (!node.children || node.children.length === 0));
+                    if (!isMeshOnlyNode && (!deformBoneSet || !deformBoneSet.has(node))) {
+                        helperNodes.push(node);
+                    }
                 }
             }
             const children = node.children || [];
@@ -240,18 +245,26 @@
                 walk(children[i]);
             }
         }
+
         walk(rootEntity);
-        return helpers;
+        return {
+            hierarchyNodes: hierarchyNodes,
+            helperNodes: helperNodes
+        };
     }
 
     /**
-     * Memindai seluruh komponen render dalam hierarki entitas, memisahkan:
-     * - `bones`: joint deformasi yang dipakai oleh `skinInstance.bones`
-     * - `helperNodes`: node/helper non-deformasi dalam hierarki (misal spring/hair/accessory)
+     * Memindai seluruh komponen render dalam hierarki entitas dan mengembalikan fakta terukur:
+     * - `hierarchyNodes`: seluruh node non-internal dalam hierarki model
+     * - `renderComponents`: seluruh komponen render
+     * - `skinInstances`: seluruh SkinInstance unik
+     * - `bones`: joint deformasi unik yang dipakai oleh `skinInstance.bones`
+     * - `helperNodes`: node/helper non-deformasi dalam hierarki
      */
     function collectRigFromEntity(entity, forceCaptureBindPose) {
         const result = {
             hasSkinned: false,
+            hierarchyNodes: [],
             renderComponents: [],
             skinInstances: [],
             bones: [],
@@ -297,7 +310,9 @@
             }
         }
 
-        result.helperNodes = collectHelperNodesFromHierarchy(entity, seenBones);
+        const nodeScan = collectHierarchyNodes(entity, seenBones);
+        result.hierarchyNodes = nodeScan.hierarchyNodes;
+        result.helperNodes = nodeScan.helperNodes;
         result.allNodes = result.bones.concat(result.helperNodes);
         result.hasSkinned = result.skinInstances.length > 0 && result.bones.length > 0;
 
@@ -330,7 +345,7 @@
 
     window.collectRigFromEntity = collectRigFromEntity;
     window.VtfPcCompat = {
-        version: '1.2.0',
+        version: '1.3.0',
         toFloat32Safe: toFloat32Safe,
         toUint8Safe: toUint8Safe,
         buildSafeIndexArray: buildSafeIndexArray,
