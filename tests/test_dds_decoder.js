@@ -373,6 +373,145 @@ function referenceSrgbToLinearByte(c) {
     console.log('✓ testBc7Mode5WithChannelRotation passed');
 })();
 
+// 4c. Test BC7 Mode 0..4 & Mode 7 (semua mode partisi 2-subset, 3-subset, dan dual-index)
+(function testBc7AllRemainingModes() {
+    const packBits = (fn) => {
+        const bits = new Array(128).fill(0);
+        let cursor = 0;
+        const w = (count, val) => {
+            for (let i = 0; i < count; i++) bits[cursor++] = (val >> i) & 1;
+        };
+        fn(w, bits);
+        assert.strictEqual(cursor, 128, `BC7 block bit length must be 128, got ${cursor}`);
+        const block = new Uint8Array(16);
+        for (let i = 0; i < 128; i++) {
+            if (bits[i]) block[i >> 3] |= (1 << (i & 7));
+        }
+        return block;
+    };
+
+    // Mode 0 (3 subsets, 4-bit partition, 4-bit RGB + unique P-bit, 3-bit indices)
+    // Partition 0: pixel 0 -> subset 0, pixel 2 -> subset 1, pixel 9 -> subset 2
+    const blkMode0 = packBits((w) => {
+        w(1, 1); // mode 0
+        w(4, 0); // partition 0
+        // R0..R5 (6 endpoints)
+        w(4, 15); w(4, 15); w(4, 0); w(4, 0); w(4, 0); w(4, 0);
+        // G0..G5
+        w(4, 0); w(4, 0); w(4, 15); w(4, 15); w(4, 0); w(4, 0);
+        // B0..B5
+        w(4, 0); w(4, 0); w(4, 0); w(4, 0); w(4, 15); w(4, 15);
+        // 6 unique P-bits = 1
+        for (let i = 0; i < 6; i++) w(1, 1);
+        // 16 indices (anchors at 0, 3, 15 use 2 bits; others use 3 bits) -> all 0 (endpoint 0 of each subset)
+        for (let i = 0; i < 16; i++) {
+            const isAnchor = (i === 0 || i === 3 || i === 15);
+            w(isAnchor ? 2 : 3, 0);
+        }
+    });
+    const resM0 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode0 }));
+    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(0, 4)), [255, 0, 0, 255]);       // pixel 0 (subset 0 -> merah)
+    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(2 * 4, 2 * 4 + 4)), [0, 255, 0, 255]); // pixel 2 (subset 1 -> hijau)
+    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(9 * 4, 9 * 4 + 4)), [0, 0, 255, 255]); // pixel 9 (subset 2 -> biru)
+
+    // Mode 1 (2 subsets, 6-bit partition, 6-bit RGB + shared P-bit, 3-bit indices)
+    // Partition 0: pixel 0 -> subset 0, pixel 2 -> subset 1
+    const blkMode1 = packBits((w) => {
+        w(2, 0b10); // mode 1
+        w(6, 0);    // partition 0
+        // R0..R3 (4 endpoints)
+        w(6, 0); w(6, 0); w(6, 63); w(6, 63);
+        // G0..G3
+        w(6, 63); w(6, 63); w(6, 63); w(6, 63);
+        // B0..B3
+        w(6, 0); w(6, 0); w(6, 0); w(6, 0);
+        // 2 shared P-bits
+        w(1, 1); w(1, 1);
+        // 16 indices (anchors at 0, 15 use 2 bits; others 3 bits)
+        for (let i = 0; i < 16; i++) {
+            const isAnchor = (i === 0 || i === 15);
+            w(isAnchor ? 2 : 3, 0);
+        }
+    });
+    const resM1 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode1 }));
+    assert.deepStrictEqual(Array.from(resM1.rgba.subarray(0, 4)), [0, 255, 0, 255]);         // subset 0 -> hijau
+    assert.deepStrictEqual(Array.from(resM1.rgba.subarray(2 * 4, 2 * 4 + 4)), [255, 255, 0, 255]); // subset 1 -> kuning
+
+    // Mode 2 (3 subsets, 6-bit partition, 5-bit RGB, no P-bit, 2-bit indices)
+    const blkMode2 = packBits((w) => {
+        w(3, 0b100); // mode 2
+        w(6, 0);     // partition 0
+        w(5, 31); w(5, 31); w(5, 0); w(5, 0); w(5, 31); w(5, 31);
+        w(5, 0); w(5, 0); w(5, 31); w(5, 31); w(5, 0); w(5, 0);
+        w(5, 31); w(5, 31); w(5, 0); w(5, 0); w(5, 0); w(5, 0);
+        for (let i = 0; i < 16; i++) {
+            const isAnchor = (i === 0 || i === 3 || i === 15);
+            w(isAnchor ? 1 : 2, 0);
+        }
+    });
+    const resM2 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode2 }));
+    assert.deepStrictEqual(Array.from(resM2.rgba.subarray(0, 4)), [255, 0, 255, 255]);         // subset 0 -> magenta
+    assert.deepStrictEqual(Array.from(resM2.rgba.subarray(2 * 4, 2 * 4 + 4)), [0, 255, 0, 255]);   // subset 1 -> hijau
+    assert.deepStrictEqual(Array.from(resM2.rgba.subarray(9 * 4, 9 * 4 + 4)), [255, 0, 0, 255]);   // subset 2 -> merah
+
+    // Mode 3 (2 subsets, 6-bit partition, 7-bit RGB + unique P-bit, 2-bit indices)
+    const blkMode3 = packBits((w) => {
+        w(4, 0b1000); // mode 3
+        w(6, 0);      // partition 0
+        w(7, 0); w(7, 0); w(7, 127); w(7, 127);
+        w(7, 0); w(7, 0); w(7, 127); w(7, 127);
+        w(7, 127); w(7, 127); w(7, 127); w(7, 127);
+        for (let i = 0; i < 4; i++) w(1, 1);
+        for (let i = 0; i < 16; i++) {
+            const isAnchor = (i === 0 || i === 15);
+            w(isAnchor ? 1 : 2, 0);
+        }
+    });
+    const resM3 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode3 }));
+    assert.deepStrictEqual(Array.from(resM3.rgba.subarray(0, 4)), [0, 0, 255, 255]);           // subset 0 -> biru
+    assert.deepStrictEqual(Array.from(resM3.rgba.subarray(2 * 4, 2 * 4 + 4)), [255, 255, 255, 255]); // subset 1 -> putih
+
+    // Mode 4 (1 subset, 2-bit rotation, 1-bit indexSelection, 5-bit RGB, 6-bit A, 2-bit idx1, 3-bit idx2)
+    // indexSelection = 1 -> color memakai 3-bit idx2 (7 = endpoint 1), alpha memakai 2-bit idx1 (0 = endpoint 0)
+    const blkMode4 = packBits((w) => {
+        w(5, 0b10000); // mode 4
+        w(2, 0);       // rotation 0
+        w(1, 1);       // indexSelection = 1
+        w(5, 0); w(5, 31); // R0=0, R1=255
+        w(5, 0); w(5, 0);  // G0=0, G1=0
+        w(5, 0); w(5, 31); // B0=0, B1=255
+        w(6, 16); w(6, 63); // A0=(16<<2)|(16>>4)=65, A1=255
+        // idx1 (16 pixels: pixel 0 is 1-bit, others 2-bit) -> all 0 (A0=65)
+        for (let i = 0; i < 16; i++) w(i === 0 ? 1 : 2, 0);
+        // idx2 (16 pixels: pixel 0 is 2-bit, others 3-bit) -> pixel 1..15 = 7 (endpoint 1: R=255, G=0, B=255)
+        for (let i = 0; i < 16; i++) w(i === 0 ? 3 : 7, i === 0 ? 2 : 3);
+    });
+    const resM4 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode4 }));
+    assert.deepStrictEqual(Array.from(resM4.rgba.subarray(4, 8)), [255, 0, 255, 65]);
+
+    // Mode 7 (2 subsets, 6-bit partition, 5-bit RGBA + unique P-bit, 2-bit indices)
+    const blkMode7 = packBits((w) => {
+        w(8, 0b10000000); // mode 7
+        w(6, 0);          // partition 0
+        w(5, 31); w(5, 31); w(5, 0); w(5, 0);
+        w(5, 16); w(5, 16); w(5, 31); w(5, 31);
+        w(5, 0); w(5, 0); w(5, 0); w(5, 0);
+        w(5, 16); w(5, 16); w(5, 31); w(5, 31);
+        for (let i = 0; i < 4; i++) w(1, 1);
+        for (let i = 0; i < 16; i++) {
+            const isAnchor = (i === 0 || i === 15);
+            w(isAnchor ? 1 : 2, 0);
+        }
+    });
+    const resM7 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode7 }));
+    // subset 0: R=(31<<1|1)=63 -> (63<<2)|(63>>4)=255, G=(16<<1|1)=33 -> (33<<2)|(33>>4)=134, B=0, A=134
+    assert.deepStrictEqual(Array.from(resM7.rgba.subarray(0, 4)), [255, 134, 0, 134]);
+    // subset 1: R=0, G=255, B=0, A=255
+    assert.deepStrictEqual(Array.from(resM7.rgba.subarray(2 * 4, 2 * 4 + 4)), [0, 255, 0, 255]);
+
+    console.log('✓ testBc7AllRemainingModes (Modes 0, 1, 2, 3, 4, 7) passed');
+})();
+
 // 5. Test file terpotong, header magic rusak, dimensi ekstrem, dan format tidak didukung
 (function testErrorHandling() {
     const truncatedDxt5 = buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DXT5, payloadBytes: new Uint8Array(8) });
