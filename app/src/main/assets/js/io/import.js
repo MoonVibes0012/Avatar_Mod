@@ -31,9 +31,6 @@
     function notifyImportError(msg) {
         console.error(msg);
         setImportStatus('⚠ ' + msg);
-        try {
-            if (typeof alert === 'function') alert(msg);
-        } catch (e) {}
     }
 
     function applyDdsTextureToEntity(targetEntity, ddsTex, fileName) {
@@ -183,7 +180,6 @@
                 ent.render.meshInstances = [new pc.MeshInstance(m, mat)];
                 ent.setPosition(0, 1, 0);
 
-                // Standarisasi _meshCache ke format Array [{ pos, idx, uvs, normals }]
                 const cacheEntry = {
                     pos: Array.from(pos),
                     idx: Array.from(idx),
@@ -256,6 +252,7 @@
     window.applyDdsTextureToEntity = applyDdsTextureToEntity;
     window.importDdsFile = importDdsFile;
     window.importOBJ = importOBJ;
+    window.handleSelectedFile = handleSelectedFile;
     window.__vtfBindFileImport = bindFileImport;
 
     bindFileImport();
