@@ -166,8 +166,21 @@
                 continue;
             }
 
-            // Jalur 2: Embedded binary bufferView
-            if (!bin || !bin.buffer || imgInfo.bufferView === undefined || !gltf.bufferViews || !gltf.bufferViews[imgInfo.bufferView]) {
+            // Jalur 2: External URI (tidak tertanam dalam file GLB tunggal)
+            if (typeof imgInfo.uri === 'string' && imgInfo.uri.trim().length > 0) {
+                textureErrors.push(
+                    `${imgLabel}: Tekstur menggunakan URI eksternal ("${imgInfo.uri}") yang tidak tersedia saat mengimpor file tunggal. Harap kemas tekstur ke dalam GLB.`
+                );
+                continue;
+            }
+
+            // Jalur 3: Embedded binary bufferView
+            if (imgInfo.bufferView === undefined) {
+                textureErrors.push(`${imgLabel}: Definisi gambar tidak memiliki bufferView maupun data URI.`);
+                continue;
+            }
+            if (!bin || !bin.buffer || !gltf.bufferViews || !gltf.bufferViews[imgInfo.bufferView]) {
+                textureErrors.push(`${imgLabel}: bufferView #${imgInfo.bufferView} tidak ditemukan atau chunk BIN kosong.`);
                 continue;
             }
 
