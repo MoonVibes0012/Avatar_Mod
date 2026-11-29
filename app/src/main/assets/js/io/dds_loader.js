@@ -138,49 +138,21 @@
         return rgba;
     }
 
-    function decodeDxt3ToRgba(src, width, height, offset, isSrgb) {
-        validatePayloadSize(src.length, offset, width, height, 16, 'DXT3/BC2');
-        const rgba = new Uint8Array(width * height * 4);
-        const palette = new Array(4);
-        let pos = offset;
-        const bw = Math.max(1, Math.ceil(width / 4));
-        const bh = Math.max(1, Math.ceil(height / 4));
-
-        for (let by = 0; by < bh; by++) {
-            for (let bx = 0; bx < bw; bx++) {
-                const alphaLo = (src[pos]) | (src[pos + 1] << 8) | (src[pos + 2] << 16) | (src[pos + 3] << 24);
-                const alphaHi = (src[pos + 4]) | (src[pos + 5] << 8) | (src[pos + 6] << 16) | (src[pos + 7] << 24);
-                const c0 = src[pos + 8] | (src[pos + 9] << 8);
-                const c1 = src[pos + 10] | (src[pos + 11] << 8);
-                const idxBits = (src[pos + 12]) | (src[pos + 13] << 8) | (src[pos + 14] << 16) | (src[pos + 15] << 24);
-                pos += 16;
-                decodeColor565Dxt3Dxt5(c0, c1, palette);
-
-                for (let py = 0; py < 4; py++) {
-                    const y = by * 4 + py;
-                    if (y >= height) continue;
-                    for (let px = 0; px < 4; px++) {
-                        const x = bx * 4 + px;
-                        if (x >= width) continue;
-                        const cell = py * 4 + px;
-                        const colIdx = (idxBits >>> (cell * 2)) & 0x3;
-                        const c = palette[colIdx];
-                        const alphaWord = cell < 8 ? alphaLo : alphaHi;
-                        const alphaShift = (cell & 7) * 4;
-                        const a4 = (alphaWord >>> alphaShift) & 0xF;
-
-                        const dst = (y * width + x) * 4;
-                        rgba[dst] = c[0];
-                        rgba[dst + 1] = c[1];
-                        rgba[dst + 2] = c[2];
-                        rgba[dst + 3] = a4 * 17;
-                    }
-                }
-            }
+    // Ambil fungsi decodeDxt5ToRgba dari globalThis (browser/CLI --require) atau require lokal di Node.js
+    const resolveDxt5Decoder = () => {
+        if (typeof globalThis !== 'undefined' && typeof globalThis.decodeDxt5ToRgba === 'function') {
+            return globalThis.decodeDxt5ToRgba;
         }
-        if (isSrgb) applySrgbToLinearInPlace(rgba);
-        return rgba;
-    }
+        if (typeof require === 'function') {
+            try {
+                require('./dds5_decoder.js');
+                if (typeof globalThis.decodeDxt5ToRgba === 'function') {
+                    return globalThis.decodeDxt5ToRgba;
+                }
+            } catch (e) {}
+        }
+        throw new Error('Modul dds5_decoder.js belum dimuat. Pastikan dds5_decoder.js dimuat sebelum dds_loader.js.');
+    };
 
     // Tabel bobot interpolasi 2-bit, 3-bit, dan 4-bit resmi spesifikasi Khronos / DirectX BC7
     const BC7_WEIGHTS_2 = [0, 21, 43, 64];
@@ -590,7 +562,7 @@
             } else if (dxgiFormat === 77 || dxgiFormat === 78) {
                 // 77 = BC3_UNORM, 78 = BC3_UNORM_SRGB
                 isSrgb = (dxgiFormat === 78);
-                rgba = decodeDxt5ToRgba(src, width, height, dataOffset, isSrgb);
+                rgba = resolveDxt5Decoder()(src, width, height, dataOffset, isSrgb);
                 formatLabel = isSrgb ? 'BC3_UNORM_SRGB' : 'BC3_UNORM';
             } else {
                 throw new Error(describeUnsupportedDxgi(dxgiFormat));
@@ -602,7 +574,7 @@
             rgba = decodeDxt3ToRgba(src, width, height, dataOffset, false);
             formatLabel = 'DXT3';
         } else if ((pfFlags & DDPF_FOURCC) && fourCC === FOURCC_DXT5) {
-            rgba = decodeDxt5ToRgba(src, width, height, dataOffset, false);
+            rgba = resolveDxt5Decoder()(src, width, height, dataOffset, false);
             formatLabel = 'DXT5';
         } else {
             const fourCcStr = (pfFlags & DDPF_FOURCC)
