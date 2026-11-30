@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/dds_loader.js ===== */
-// Decoder tekstur .DDS (DXT1/BC1, DXT3/BC2, DXT5/BC3, dan DXGI BC7 Mode 5 & Mode 6)
+// Decoder tekstur .DDS (DXT1/BC1, DXT3/BC2, DXT5/BC3, dan DXGI BC7 Mode 0–7)
 
 (function () {
     'use strict';
@@ -12,6 +12,7 @@
 
     const DDPF_FOURCC = 0x4;
     const DDSCAPS2_CUBEMAP = 0x200;
+    const DDS_DX10_MISC_TEXTURECUBE = 0x4;
 
     const FOURCC_DXT1 = 0x31545844;
     const FOURCC_DXT3 = 0x33545844;
@@ -138,20 +139,66 @@
         return rgba;
     }
 
+    function decodeDxt3ToRgba(src, width, height, offset, isSrgb) {
+        validatePayloadSize(src.length, offset, width, height, 16, 'DXT3/BC2');
+        const rgba = new Uint8Array(width * height * 4);
+        const palette = new Array(4);
+        let pos = offset;
+        const bw = Math.max(1, Math.ceil(width / 4));
+        const bh = Math.max(1, Math.ceil(height / 4));
+
+        for (let by = 0; by < bh; by++) {
+            for (let bx = 0; bx < bw; bx++) {
+                const alphaOffset = pos;
+                const c0 = src[pos + 8] | (src[pos + 9] << 8);
+                const c1 = src[pos + 10] | (src[pos + 11] << 8);
+                const idxBits = (src[pos + 12]) | (src[pos + 13] << 8) | (src[pos + 14] << 16) | (src[pos + 15] << 24);
+                pos += 16;
+                decodeColor565Dxt3Dxt5(c0, c1, palette);
+
+                for (let py = 0; py < 4; py++) {
+                    const y = by * 4 + py;
+                    if (y >= height) continue;
+                    for (let px = 0; px < 4; px++) {
+                        const x = bx * 4 + px;
+                        if (x >= width) continue;
+                        const cell = py * 4 + px;
+                        const alphaByte = src[alphaOffset + (cell >> 1)];
+                        const alpha4Bit = (cell & 1) === 0 ? (alphaByte & 0x0F) : ((alphaByte >> 4) & 0x0F);
+                        const alpha8Bit = alpha4Bit * 17;
+
+                        const colIdx = (idxBits >>> (cell * 2)) & 0x3;
+                        const c = palette[colIdx];
+                        const dst = (y * width + x) * 4;
+                        rgba[dst] = c[0];
+                        rgba[dst + 1] = c[1];
+                        rgba[dst + 2] = c[2];
+                        rgba[dst + 3] = alpha8Bit;
+                    }
+                }
+            }
+        }
+        if (isSrgb) applySrgbToLinearInPlace(rgba);
+        return rgba;
+    }
+
     // Ambil fungsi decodeDxt5ToRgba dari globalThis (browser/CLI --require) atau require lokal di Node.js
     const resolveDxt5Decoder = () => {
         if (typeof globalThis !== 'undefined' && typeof globalThis.decodeDxt5ToRgba === 'function') {
             return globalThis.decodeDxt5ToRgba;
         }
+        let loadErrMsg = '';
         if (typeof require === 'function') {
             try {
                 require('./dds5_decoder.js');
                 if (typeof globalThis.decodeDxt5ToRgba === 'function') {
                     return globalThis.decodeDxt5ToRgba;
                 }
-            } catch (e) {}
+            } catch (e) {
+                loadErrMsg = ' (' + (e && e.message ? e.message : String(e)) + ')';
+            }
         }
-        throw new Error('Modul dds5_decoder.js belum dimuat. Pastikan dds5_decoder.js dimuat sebelum dds_loader.js.');
+        throw new Error('Modul dds5_decoder.js belum dimuat' + loadErrMsg + '. Pastikan dds5_decoder.js dimuat sebelum dds_loader.js.');
     };
 
     // Tabel bobot interpolasi 2-bit, 3-bit, dan 4-bit resmi spesifikasi Khronos / DirectX BC7
@@ -532,7 +579,12 @@
             }
             const dxgiFormat = dv.getUint32(128, true);
             const resourceDimension = dv.getUint32(132, true);
+            const miscFlag = dv.getUint32(136, true);
             const arraySize = dv.getUint32(140, true);
+
+            if ((miscFlag & DDS_DX10_MISC_TEXTURECUBE) !== 0) {
+                throw new Error('Tekstur DDS Cubemap (DX10) belum didukung. Harap export sebagai tekstur 2D standar (DXT1/DXT5).');
+            }
 
             // D3D10_RESOURCE_DIMENSION_TEXTURE2D = 3
             if (resourceDimension !== 3) {
