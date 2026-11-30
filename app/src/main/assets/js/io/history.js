@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/history.js ===== */
-// Manajemen undo/redo stack dan pemulihan state scene (mempertahankan rig VRM aktif & melaporkan batas rekonstruksi secara jujur)
+// Manajemen undo/redo stack dan pemulihan state scene (mendukung tombstone rig VRM/GLB saat Delete -> Undo)
 
 (function () {
     'use strict';
@@ -56,6 +56,49 @@
     function getRedoStack() {
         if (!Array.isArray(window.redoStack)) window.redoStack = [];
         return window.redoStack;
+    }
+
+    function getTombstoneStore() {
+        if (!(window.__vtfRiggedTombstones instanceof Map)) {
+            window.__vtfRiggedTombstones = new Map();
+        }
+        return window.__vtfRiggedTombstones;
+    }
+
+    function pruneUnreferencedTombstones() {
+        const store = getTombstoneStore();
+        if (store.size === 0) return;
+
+        const referencedNames = new Set();
+        const collectFromStack = (stack) => {
+            for (let i = 0; i < stack.length; i++) {
+                try {
+                    const parsed = (window.SceneSerializer && typeof window.SceneSerializer.parseSceneSnapshot === 'function')
+                        ? window.SceneSerializer.parseSceneSnapshot(stack[i])
+                        : JSON.parse(stack[i]);
+                    if (Array.isArray(parsed)) {
+                        parsed.forEach((it) => {
+                            if (it && it.name) referencedNames.add(it.name);
+                        });
+                    }
+                } catch (e) {}
+            }
+        };
+
+        collectFromStack(getUndoStack());
+        collectFromStack(getRedoStack());
+
+        store.forEach((ent, key) => {
+            if (!referencedNames.has(key)) {
+                store.delete(key);
+                if (ent) {
+                    if (window.VrmPartExtractor && typeof window.VrmPartExtractor.disposeForEntity === 'function') {
+                        try { window.VrmPartExtractor.disposeForEntity(ent); } catch (e) {}
+                    }
+                    try { ent.destroy(); } catch (e) {}
+                }
+            }
+        });
     }
 
     function normalizeCachedMeshList(rawCache) {
@@ -187,10 +230,9 @@
 
     /**
      * Memulihkan state scene dari JSON snapshot:
-     * - Jika entitas VRM/GLB masih aktif di scene (misal saat Undo/Redo), pertahankan instance rig aslinya
-     *   dan pulihkan transformasi root, pose bone, serta bobot morph multi-mesh.
-     * - Jika file model VRM sumber tidak tersedia (misal Load JSON dari file eksternal), jangan
-     *   membangun ulang VRM skinned sebagai mesh statis palsu — laporkan keterbatasannya secara jujur.
+     * - Jika entitas VRM/GLB masih aktif di scene atau tersimpan di tombstone Undo, pulihkan instance rig aslinya.
+     * - Jika file model VRM sumber tidak tersedia (misal Load JSON dari file eksternal), tolak rekonstruksi
+     *   mesh statis palsu dan laporkan keterbatasannya secara jujur.
      */
     function loadState(stateStr, skipClearRedo) {
         const pcApp = getHistoryApp();
@@ -217,7 +259,7 @@
         callGlobalFn('selectObject', null);
         callGlobalFn('resetMode');
 
-        // Peta entitas VRM/GLB aktif yang masih ada di memori scene (untuk Undo/Redo tanpa menghancurkan rig)
+        const tombstones = getTombstoneStore();
         const liveRiggedMap = new Map();
         (st.objects || []).forEach((o) => {
             if (o && (o._isGLB || o._isVtfModelRoot || o._gltfJson) && o.name && !liveRiggedMap.has(o.name)) {
@@ -233,7 +275,7 @@
         arr.forEach(item => {
             if (!item || typeof item !== 'object') return;
 
-            // 1. Jika entitas VRM/GLB dengan nama sama masih hidup di scene, pulihkan state rig & morph-nya langsung
+            // 1a. Entitas VRM/GLB masih aktif di scene
             if (item.name && liveRiggedMap.has(item.name) && !reusedEntities.has(liveRiggedMap.get(item.name))) {
                 const existingRigEnt = liveRiggedMap.get(item.name);
                 reusedEntities.add(existingRigEnt);
@@ -242,8 +284,23 @@
                 return;
             }
 
-            // 2. Jika snapshot berasal dari model VRM/GLB skinned tetapi file sumber biner tidak ada di sesi ini,
-            //    tolak rekonstruksi mesh statis palsu agar rig/ekspresi tidak hilang diam-diam.
+            // 1b. Entitas VRM/GLB tersimpan di tombstone akibat Delete/New Scene -> pulihkan kembali ke scene
+            if (item.name && tombstones.has(item.name)) {
+                const restoredEnt = tombstones.get(item.name);
+                tombstones.delete(item.name);
+                if (restoredEnt) {
+                    reusedEntities.add(restoredEnt);
+                    restoredEnt.enabled = true;
+                    if (!restoredEnt.parent) {
+                        pcApp.root.addChild(restoredEnt);
+                    }
+                    applyCommonSnapshotState(restoredEnt, item);
+                    nextObjects.push(restoredEnt);
+                    return;
+                }
+            }
+
+            // 2. Snapshot VRM/GLB eksternal tanpa instance biner di sesi ini
             if (item.hasSkeleton || item.isVrmOrGlb) {
                 skippedUnbackedVrmCount++;
                 skippedVrmNames.push(item.sourceFileName || item.name || 'Model_VRM');
@@ -304,9 +361,18 @@
             nextObjects.push(e);
         });
 
-        // Hancurkan hanya entitas lama yang tidak dipakai ulang
+        // Tangani entitas lama yang tidak ada di snapshot tujuan
         (st.objects || []).forEach(o => {
             if (!o || reusedEntities.has(o)) return;
+            if (o._isGLB || o._isVtfModelRoot || o._gltfJson) {
+                // Simpan ke tombstone jika beralih via Undo/Redo (misal Redo Delete)
+                if (o.parent) {
+                    try { o.parent.removeChild(o); } catch (e) {}
+                }
+                o.enabled = false;
+                tombstones.set(o.name || ('Model_' + Date.now()), o);
+                return;
+            }
             if (typeof window.destroyEntity === 'function') {
                 window.destroyEntity(o);
             } else if (typeof o.destroy === 'function') {
@@ -315,10 +381,15 @@
         });
 
         st.objects = nextObjects;
+        if (Array.isArray(st.objs) && st.objs !== st.objects) {
+            st.objs = st.objects;
+        }
 
         if (!skipClearRedo) {
             getRedoStack().length = 0;
         }
+        pruneUnreferencedTombstones();
+
         callGlobalFn('updateTree');
         if (st.objects.length > 0) {
             callGlobalFn('selectObject', st.objects[st.objects.length - 1]);
@@ -334,9 +405,6 @@
     }
     window.loadState = loadState;
 
-    /**
-     * Menerapkan state pose/ekspresi dari snapshot JSON ke model VRM/GLB yang sudah dimuat di scene.
-     */
     function applySnapshotOverlayToLoadedModels(stateStr) {
         const st = getSceneStateSafe();
         if (!st || !Array.isArray(st.objects)) return 0;
@@ -384,6 +452,7 @@
                 uStack.splice(0, uStack.length - maxUndo);
             }
             getRedoStack().length = 0;
+            pruneUnreferencedTombstones();
         } catch (e) {
             logHistory("saveState warning: " + e.message);
         }
