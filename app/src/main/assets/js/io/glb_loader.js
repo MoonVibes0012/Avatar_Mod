@@ -862,6 +862,96 @@
 
     window.VtfModelExpressionApi = VtfModelExpressionApi;
 
+    function sampleTrackAtTime(track, time) {
+        const times = track.times;
+        const values = track.values;
+        const compCount = track.path === 'rotation' ? 4 : 3;
+        const isCubic = track.interpolation === 'CUBICSPLINE';
+        const keyStride = isCubic ? (compCount * 3) : compCount;
+        const keyCount = Math.min(times.length, Math.floor(values.length / keyStride));
+
+        if (keyCount <= 0) return null;
+
+        const readKeyframeValue = (kIdx, subOffset) => {
+            const base = kIdx * keyStride + subOffset * compCount;
+            const out = new Array(compCount);
+            for (let c = 0; c < compCount; c++) {
+                out[c] = Number(values[base + c]) || 0;
+            }
+            return out;
+        };
+
+        const valueSubIdx = isCubic ? 1 : 0;
+
+        if (keyCount === 1 || time <= Number(times[0])) {
+            return readKeyframeValue(0, valueSubIdx);
+        }
+        if (time >= Number(times[keyCount - 1])) {
+            return readKeyframeValue(keyCount - 1, valueSubIdx);
+        }
+
+        let k0 = 0;
+        for (let i = 0; i < keyCount - 1; i++) {
+            if (time >= Number(times[i]) && time <= Number(times[i + 1])) {
+                k0 = i;
+                break;
+            }
+        }
+        const k1 = Math.min(keyCount - 1, k0 + 1);
+        const t0 = Number(times[k0]) || 0;
+        const t1 = Number(times[k1]) || t0;
+        const dt = t1 - t0;
+
+        if (track.interpolation === 'STEP' || dt <= 1e-7) {
+            return readKeyframeValue(k0, valueSubIdx);
+        }
+
+        const u = Math.max(0, Math.min(1, (time - t0) / dt));
+
+        if (isCubic) {
+            const v0 = readKeyframeValue(k0, 1);
+            const b0 = readKeyframeValue(k0, 2); // out-tangent
+            const a1 = readKeyframeValue(k1, 0); // in-tangent
+            const v1 = readKeyframeValue(k1, 1);
+
+            const u2 = u * u;
+            const u3 = u2 * u;
+            const h00 = 2 * u3 - 3 * u2 + 1;
+            const h10 = u3 - 2 * u2 + u;
+            const h01 = -2 * u3 + 3 * u2;
+            const h11 = u3 - u2;
+
+            const out = new Array(compCount);
+            for (let c = 0; c < compCount; c++) {
+                out[c] = h00 * v0[c] + h10 * dt * b0[c] + h01 * v1[c] + h11 * dt * a1[c];
+            }
+            if (compCount === 4) {
+                const len = Math.hypot(out[0], out[1], out[2], out[3]);
+                if (len > 1e-6) {
+                    out[0] /= len; out[1] /= len; out[2] /= len; out[3] /= len;
+                }
+            }
+            return out;
+        }
+
+        const v0 = readKeyframeValue(k0, 0);
+        const v1 = readKeyframeValue(k1, 0);
+
+        if (compCount === 4) {
+            const q0 = new pc.Quat(v0[0], v0[1], v0[2], v0[3]);
+            const q1 = new pc.Quat(v1[0], v1[1], v1[2], v1[3]);
+            const qRes = new pc.Quat();
+            qRes.slerp(q0, q1, u);
+            return [qRes.x, qRes.y, qRes.z, qRes.w];
+        }
+
+        return [
+            v0[0] + (v1[0] - v0[0]) * u,
+            v0[1] + (v1[1] - v0[1]) * u,
+            v0[2] + (v1[2] - v0[2]) * u
+        ];
+    }
+
     function extractGlbAnimations(gltf, getAcc, nodeEntities, rootEnt) {
         const animAssets = [];
         const animNames = [];
@@ -929,23 +1019,50 @@
                         const baseRot = nodeEnt.getLocalRotation().clone();
                         const baseScale = nodeEnt.getLocalScale().clone();
 
-                        const sampleCount = Math.max(2, tracksForNode[0].times.length);
-                        for (let k = 0; k < sampleCount; k++) {
-                            const t = Number(tracksForNode[0].times[k]) || 0;
+                        const timeSet = new Set();
+                        tracksForNode.forEach((tr) => {
+                            for (let i = 0; i < tr.times.length; i++) {
+                                const tv = Number(tr.times[i]);
+                                if (Number.isFinite(tv)) timeSet.add(tv);
+                            }
+                            if (tr.interpolation === 'STEP') {
+                                for (let i = 1; i < tr.times.length; i++) {
+                                    const tv = Number(tr.times[i]);
+                                    if (Number.isFinite(tv) && tv > 1e-4) {
+                                        timeSet.add(Math.max(0, tv - 1e-4));
+                                    }
+                                }
+                            } else if (tr.interpolation === 'CUBICSPLINE') {
+                                for (let i = 0; i < tr.times.length - 1; i++) {
+                                    const tA = Number(tr.times[i]);
+                                    const tB = Number(tr.times[i + 1]);
+                                    if (Number.isFinite(tA) && Number.isFinite(tB) && tB > tA) {
+                                        timeSet.add(tA + (tB - tA) * 0.333333);
+                                        timeSet.add(tA + (tB - tA) * 0.666667);
+                                    }
+                                }
+                            }
+                        });
+
+                        const sortedTimes = Array.from(timeSet).sort((a, b) => a - b);
+                        if (sortedTimes.length === 0) sortedTimes.push(0);
+                        if (sortedTimes.length === 1) sortedTimes.push(Math.max(0.01, sortedTimes[0] + 0.01));
+
+                        for (let k = 0; k < sortedTimes.length; k++) {
+                            const t = sortedTimes[k];
                             const p = basePos.clone();
                             const q = baseRot.clone();
                             const s = baseScale.clone();
 
                             tracksForNode.forEach((tr) => {
-                                if (tr.path === 'translation' && tr.values.length >= 3) {
-                                    const baseIdx = Math.min(k * 3, tr.values.length - 3);
-                                    p.set(tr.values[baseIdx] || 0, tr.values[baseIdx + 1] || 0, tr.values[baseIdx + 2] || 0);
-                                } else if (tr.path === 'rotation' && tr.values.length >= 4) {
-                                    const baseIdx = Math.min(k * 4, tr.values.length - 4);
-                                    q.set(tr.values[baseIdx] || 0, tr.values[baseIdx + 1] || 0, tr.values[baseIdx + 2] || 0, tr.values[baseIdx + 3] || 1);
-                                } else if (tr.path === 'scale' && tr.values.length >= 3) {
-                                    const baseIdx = Math.min(k * 3, tr.values.length - 3);
-                                    s.set(tr.values[baseIdx] || 1, tr.values[baseIdx + 1] || 1, tr.values[baseIdx + 2] || 1);
+                                const sampled = sampleTrackAtTime(tr, t);
+                                if (!sampled) return;
+                                if (tr.path === 'translation' && sampled.length >= 3) {
+                                    p.set(sampled[0], sampled[1], sampled[2]);
+                                } else if (tr.path === 'rotation' && sampled.length >= 4) {
+                                    q.set(sampled[0], sampled[1], sampled[2], sampled[3]);
+                                } else if (tr.path === 'scale' && sampled.length >= 3) {
+                                    s.set(sampled[0], sampled[1], sampled[2]);
                                 }
                             });
 
