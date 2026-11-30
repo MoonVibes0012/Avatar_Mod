@@ -1,261 +1,255 @@
 /* ===== VTuber Forge — js/core/gpu_context_recovery.js ===== */
-// Deteksi renderer/GPU, penanganan WebGL Context Lost/Restored (dengan status pemulihan jujur & opsi muat ulang), & pembersihan cache memori
+// Penanganan kehilangan/pemulihan konteks WebGL, rekonstruksi mesh cache, & pemangkasan memori saat onTrimMemory
 
 (function () {
     'use strict';
 
-    const deviceState = {
-        renderer: 'WebGL',
-        maxPixelRatio: 1.5,
-        actualDpr: 1.0,
-        precision: 'mediump',
-        precisionNeedsReload: false,
-        lastGpuEvent: 'Normal',
-        contextLostCount: 0,
-        needsSceneReload: false,
-        fps: 0,
-        frameTimeMs: 0
-    };
+    let contextLostCount = 0;
+    let isContextLost = false;
+    let bannerEl = null;
 
-    let boundCanvas = null;
-    let lastFrameSampleTs = 0;
-    let frameCounter = 0;
-
-    function getAppSafe() {
-        if (typeof window.getPcApp === 'function') {
-            const a = window.getPcApp();
-            if (a) return a;
-        }
-        return (typeof window.app !== 'undefined' && window.app) ? window.app : null;
+    function getStatusEl() {
+        return document.getElementById('status');
     }
 
     function setRecoveryStatus(msg) {
-        try {
-            const el = document.getElementById('status');
-            if (el) el.textContent = msg;
-        } catch (e) {}
-    }
-
-    function logGpu(msg) {
+        const el = getStatusEl();
+        if (el) el.textContent = msg;
         if (typeof window.dbg === 'function') {
             try { window.dbg(msg); } catch (e) {}
-        } else if (typeof console !== 'undefined') {
-            console.log(msg);
         }
     }
 
-    function sampleFrameMetrics() {
-        const now = (typeof performance !== 'undefined' && typeof performance.now === 'function')
-            ? performance.now()
-            : Date.now();
-        if (lastFrameSampleTs === 0) {
-            lastFrameSampleTs = now;
-            frameCounter = 0;
-            return;
-        }
-        frameCounter++;
-        const elapsed = now - lastFrameSampleTs;
-        if (elapsed >= 1000) {
-            deviceState.fps = Math.round((frameCounter * 1000) / elapsed);
-            deviceState.frameTimeMs = Number((elapsed / frameCounter).toFixed(1));
-            lastFrameSampleTs = now;
-            frameCounter = 0;
-        }
+    function ensureRecoveryBanner() {
+        if (bannerEl) return bannerEl;
+        bannerEl = document.createElement('div');
+        bannerEl.id = 'vtfGpuRecoveryBanner';
+        bannerEl.style.cssText = [
+            'position:fixed',
+            'top:12px',
+            'left:50%',
+            'transform:translateX(-50%)',
+            'z-index:99999',
+            'background:rgba(20,22,30,0.94)',
+            'border:1px solid #f59e0b',
+            'color:#fef3c7',
+            'padding:10px 14px',
+            'border-radius:10px',
+            'font-size:12px',
+            'font-family:system-ui,-apple-system,sans-serif',
+            'box-shadow:0 8px 24px rgba(0,0,0,0.45)',
+            'display:none',
+            'max-width:92vw',
+            'text-align:center',
+            'backdrop-filter:blur(6px)'
+        ].join(';');
+        document.body.appendChild(bannerEl);
+        return bannerEl;
     }
 
-    function detectDeviceInfo(currentSettings) {
-        const pcApp = getAppSafe();
-        const gd = pcApp && pcApp.graphicsDevice ? pcApp.graphicsDevice : null;
-        let rendererLabel = 'WebGL';
-
-        if (gd && gd.gl) {
-            const gl = gd.gl;
-            try {
-                const dbgExt = gl.getExtension('WEBGL_debug_renderer_info');
-                if (dbgExt) {
-                    const r = gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL);
-                    if (r) rendererLabel = String(r);
-                } else {
-                    const ver = gl.getParameter(gl.RENDERER);
-                    if (ver) rendererLabel = String(ver);
-                }
-            } catch (e) {}
-        }
-
-        deviceState.renderer = rendererLabel;
-        if (gd && typeof gd.maxPixelRatio === 'number') {
-            deviceState.actualDpr = Number(gd.maxPixelRatio) || 1.0;
-        }
-        if (currentSettings) {
-            deviceState.maxPixelRatio = Number(currentSettings.maxPixelRatio) || 1.5;
-            deviceState.precision = currentSettings.precision || 'mediump';
-        }
-        return deviceState;
+    function showRecoveryBanner(htmlContent, isWarning) {
+        const el = ensureRecoveryBanner();
+        el.style.borderColor = isWarning ? '#f59e0b' : '#10b981';
+        el.innerHTML = htmlContent;
+        el.style.display = 'block';
     }
 
-    /**
-     * Membersihkan cache memori CPU (baik Map maupun Array) serta membatasi riwayat undo.
-     */
-    function trimGpuMemoryCache(currentSettings) {
-        let trimmed = 0;
+    function hideRecoveryBanner() {
+        if (bannerEl) bannerEl.style.display = 'none';
+    }
 
-        if (window.meshCachePool) {
-            if (window.meshCachePool instanceof Map) {
-                const activeNames = new Set();
-                if (window.S && Array.isArray(window.S.objects)) {
-                    window.S.objects.forEach((o) => {
-                        if (o && o.name) activeNames.add(o.name);
-                    });
-                }
-                const keys = Array.from(window.meshCachePool.keys());
-                for (let i = 0; i < keys.length; i++) {
-                    const k = keys[i];
-                    if (!activeNames.has(k) || window.meshCachePool.size > 4) {
-                        window.meshCachePool.delete(k);
-                        trimmed++;
-                    }
-                }
-            } else if (Array.isArray(window.meshCachePool) && window.meshCachePool.length > 4) {
-                const excess = window.meshCachePool.splice(0, window.meshCachePool.length - 4);
-                trimmed += excess.length;
-            }
+    function trimGpuMemoryCache() {
+        if (Array.isArray(window.undoStack) && window.undoStack.length > 5) {
+            window.undoStack.splice(0, window.undoStack.length - 5);
         }
-
-        if (Array.isArray(window.undoStack) && window.undoStack.length > 8) {
-            const removed = window.undoStack.splice(0, window.undoStack.length - 8);
-            trimmed += removed.length;
-        }
-
         if (Array.isArray(window.redoStack) && window.redoStack.length > 0) {
-            trimmed += window.redoStack.length;
             window.redoStack.length = 0;
         }
-
-        const pcApp = getAppSafe();
-        if (pcApp && pcApp.graphicsDevice && typeof pcApp.graphicsDevice.maxPixelRatio === 'number') {
-            const cap = Number(currentSettings && currentSettings.maxPixelRatio) || 1.5;
-            const nativeDpr = window.devicePixelRatio || 1;
-            const appliedDpr = Math.max(0.5, Math.min(nativeDpr, cap));
-            pcApp.graphicsDevice.maxPixelRatio = appliedDpr;
-            deviceState.actualDpr = appliedDpr;
-            if (typeof pcApp.resizeCanvas === 'function') {
-                try { pcApp.resizeCanvas(); } catch (e) {}
+        if (window.__vtfRiggedTombstones instanceof Map && window.__vtfRiggedTombstones.size > 0) {
+            window.__vtfRiggedTombstones.forEach((ent) => {
+                if (ent && typeof ent.destroy === 'function') {
+                    try { ent.destroy(); } catch (e) {}
+                }
+            });
+            window.__vtfRiggedTombstones.clear();
+        }
+        if (window.meshCachePool && typeof window.meshCachePool.clear === 'function') {
+            const st = window.S;
+            const activeNames = new Set((st && Array.isArray(st.objects)) ? st.objects.map(o => o && o.name).filter(Boolean) : []);
+            for (const key of window.meshCachePool.keys()) {
+                if (!activeNames.has(key)) {
+                    window.meshCachePool.delete(key);
+                }
             }
         }
-
-        deviceState.lastGpuEvent = 'Cache Dibersihkan (' + trimmed + ')';
-        logGpu('🧹 Memory/Undo cache trimmed: ' + trimmed + ' item');
-        if (typeof window.__vtfOnGpuSettingsUpdated === 'function') {
-            try { window.__vtfOnGpuSettingsUpdated(); } catch (e) {}
+        if (typeof window.gc === 'function') {
+            try { window.gc(); } catch (e) {}
         }
-        return trimmed;
+        setRecoveryStatus('🧹 Cache memori dibebaskan karena memori perangkat rendah.');
     }
 
-    /**
-     * Membangun ulang mesh prosedural dasar (seperti Grid Floor) dan memaksa pembaruan material setelah context restored.
-     */
-    function attemptBasicSceneReinit() {
-        const pcApp = getAppSafe();
-        if (!pcApp || !pcApp.root) return false;
+    function rebuildEntityMeshFromCache(ent, gd) {
+        if (!ent || !gd || !Array.isArray(ent._meshCache) || ent._meshCache.length === 0) return false;
+        if (ent._isGLB || ent._isVtfModelRoot) return false;
+        if (!ent.render || !Array.isArray(ent.render.meshInstances)) return false;
 
         try {
-            if (window.VtfProceduralMotion && typeof window.VtfProceduralMotion.createGridFloor === 'function') {
-                const oldGrid = pcApp.root.findByName ? pcApp.root.findByName('GridFloor') : null;
-                if (oldGrid && typeof oldGrid.destroy === 'function') {
-                    oldGrid.destroy();
-                }
-                window.VtfProceduralMotion.createGridFloor(pcApp);
-            }
+            const origMat = (ent.render.meshInstances[0] && ent.render.meshInstances[0].material)
+                ? ent.render.meshInstances[0].material
+                : new pc.StandardMaterial();
+            if (typeof origMat.update === 'function') origMat.update();
 
-            const renders = typeof pcApp.root.findComponents === 'function'
-                ? (pcApp.root.findComponents('render') || [])
-                : [];
-            renders.forEach((rc) => {
-                if (!rc || !Array.isArray(rc.meshInstances)) return;
-                rc.meshInstances.forEach((mi) => {
-                    if (mi && mi.material && typeof mi.material.update === 'function') {
-                        try { mi.material.update(); } catch (e) {}
-                    }
-                });
+            const nextMis = [];
+            ent._meshCache.forEach((md) => {
+                if (!md || !md.pos || !md.pos.length) return;
+                const mesh = new pc.Mesh(gd);
+                mesh.setPositions(new Float32Array(md.pos));
+                if (md.idx && md.idx.length) {
+                    const maxIdx = md.idx.reduce((a, b) => Math.max(a, b), 0);
+                    mesh.setIndices(maxIdx > 65535 ? new Uint32Array(md.idx) : new Uint16Array(md.idx));
+                }
+                if (md.uvs && md.uvs.length) mesh.setUvs(0, new Float32Array(md.uvs));
+                if (md.normals && md.normals.length) mesh.setNormals(new Float32Array(md.normals));
+                else if (typeof mesh.calculateNormals === 'function') mesh.calculateNormals();
+                mesh.update(pc.PRIMITIVE_TRIANGLES);
+
+                const mi = new pc.MeshInstance(mesh, origMat);
+                if (typeof pc.BoundingBox !== 'undefined') {
+                    mi.aabb = pc.BoundingBox.fromMesh(mesh);
+                }
+                nextMis.push(mi);
             });
 
+            if (nextMis.length > 0) {
+                ent.render.meshInstances = nextMis;
+                return true;
+            }
+        } catch (e) {
+            console.warn('Gagal membangun ulang mesh dari cache setelah context restored:', e);
+        }
+        return false;
+    }
+
+    function attemptBasicSceneReinit() {
+        const pcApp = (typeof window.getPcApp === 'function') ? window.getPcApp() : window.app;
+        if (!pcApp || !pcApp.graphicsDevice) return false;
+
+        try {
+            const st = window.S;
+            let rebuiltCount = 0;
+            let unbackedModelCount = 0;
+
+            if (st && Array.isArray(st.objects)) {
+                st.objects.forEach((ent) => {
+                    if (!ent || typeof ent.findComponents !== 'function') return;
+
+                    if (ent._isGLB || ent._isVtfModelRoot) {
+                        unbackedModelCount++;
+                    } else if (Array.isArray(ent._meshCache) && ent._meshCache.length > 0) {
+                        if (rebuildEntityMeshFromCache(ent, pcApp.graphicsDevice)) {
+                            rebuiltCount++;
+                        }
+                    }
+
+                    const renders = ent.findComponents('render') || [];
+                    renders.forEach((rc) => {
+                        if (!rc || !Array.isArray(rc.meshInstances)) return;
+                        rc.meshInstances.forEach((mi) => {
+                            if (mi && mi.material && typeof mi.material.update === 'function') {
+                                mi.material.update();
+                            }
+                        });
+                    });
+                });
+            }
+
+            if (typeof pcApp.resizeCanvas === 'function') {
+                pcApp.resizeCanvas();
+            }
             if (typeof pcApp.render === 'function') {
                 pcApp.render();
             }
-            return true;
+
+            return { ok: true, rebuiltCount: rebuiltCount, unbackedModelCount: unbackedModelCount };
         } catch (e) {
-            logGpu('attemptBasicSceneReinit warning: ' + e.message);
-            return false;
+            console.warn('Reinit scene dasar gagal setelah context restored:', e);
+            return { ok: false, rebuiltCount: 0, unbackedModelCount: 0 };
         }
     }
 
-    function bindContextEvents(getSettingsFn, onRestoredFn) {
-        const pcApp = getAppSafe();
-        if (pcApp && typeof pcApp.on === 'function' && !pcApp.__vtfGpuMetricsBound) {
-            pcApp.__vtfGpuMetricsBound = true;
-            pcApp.on('update', sampleFrameMetrics);
-        }
+    function attachCanvasContextListeners() {
+        const canvas = document.getElementById('c') || document.querySelector('canvas');
+        if (!canvas || canvas.dataset.vtfContextListener === '1') return;
+        canvas.dataset.vtfContextListener = '1';
 
-        const canvas = (pcApp && pcApp.graphicsDevice && pcApp.graphicsDevice.canvas) || document.getElementById('gl');
-        if (!canvas || boundCanvas === canvas) return;
-        boundCanvas = canvas;
-
-        canvas.addEventListener('webglcontextlost', function (e) {
-            const s = (typeof getSettingsFn === 'function') ? getSettingsFn() : {};
-            deviceState.contextLostCount += 1;
-            deviceState.lastGpuEvent = 'Context Lost (Resource GPU perlu dimuat ulang)';
-            deviceState.needsSceneReload = true;
-            logGpu('⚠ WebGL context lost #' + deviceState.contextLostCount);
-
-            if (s && s.autoRecoverContext !== false) {
-                if (typeof e.preventDefault === 'function') e.preventDefault();
-                if (typeof window.__vtfShowLoading === 'function') {
-                    window.__vtfShowLoading('Konteks WebGL terputus, menunggu pemulihan driver...');
-                }
+        canvas.addEventListener('webglcontextlost', function (ev) {
+            if (ev && typeof ev.preventDefault === 'function') {
+                ev.preventDefault();
             }
+            isContextLost = true;
+            contextLostCount += 1;
 
-            setRecoveryStatus('⚠ Konteks GPU (WebGL) terputus. Resource mesh/tekstur custom mungkin perlu dimuat ulang.');
+            console.warn('WebGL context lost! Count =', contextLostCount);
+            trimGpuMemoryCache();
+            setRecoveryStatus('⚠ Konteks GPU terputus (memori penuh / background). Mencoba memulihkan...');
 
-            if (typeof window.__vtfOnGpuSettingsUpdated === 'function') {
-                try { window.__vtfOnGpuSettingsUpdated(); } catch (err) {}
+            showRecoveryBanner(
+                '<strong>⚠ Konteks GPU / WebGL Terputus</strong><br>' +
+                'Memori GPU penuh atau aplikasi berpindah latar. Menunggu pemulihan otomatis...' +
+                '<div style="margin-top:8px;">' +
+                '<button id="vtfBtnReloadViewport" style="background:#f59e0b;color:#111;border:none;padding:5px 12px;border-radius:6px;font-weight:600;cursor:pointer;">Muat Ulang Viewport</button>' +
+                '</div>',
+                true
+            );
+
+            const reloadBtn = document.getElementById('vtfBtnReloadViewport');
+            if (reloadBtn) {
+                reloadBtn.onclick = function () {
+                    window.location.reload();
+                };
             }
         }, false);
 
         canvas.addEventListener('webglcontextrestored', function () {
-            if (typeof onRestoredFn === 'function') {
-                try { onRestoredFn(); } catch (e) {}
-            }
+            isContextLost = false;
+            console.info('WebGL context restored!');
+            const res = attemptBasicSceneReinit();
 
-            attemptBasicSceneReinit();
+            const extraNote = (res && res.unbackedModelCount > 0)
+                ? ` (${res.unbackedModelCount} model VRM/GLB perlu di-import ulang agar tekstur & skinning tampil)`
+                : '';
 
-            const hasCustomModels = !!(window.S && Array.isArray(window.S.objects) && window.S.objects.length > 0);
-            if (hasCustomModels) {
-                deviceState.lastGpuEvent = 'Context Restored (Sebagian — Model custom perlu re-import jika tidak tampil)';
-                deviceState.needsSceneReload = true;
-                setRecoveryStatus('⚠ Context WebGL dipulihkan. Jika model VRM/GLB tidak tampil, klik Muat Ulang / Import ulang model.');
-            } else {
-                deviceState.lastGpuEvent = 'Context Restored (Scene dasar siap)';
-                deviceState.needsSceneReload = false;
-                setRecoveryStatus('✓ Context WebGL dipulihkan.');
-            }
+            setRecoveryStatus('✓ Konteks GPU dipulihkan.' + extraNote);
+            showRecoveryBanner(
+                '<strong>✓ Konteks GPU Dipulihkan</strong><br>' +
+                'Viewport berhasil dipulihkan.' + extraNote +
+                '<div style="margin-top:8px;">' +
+                '<button id="vtfBtnDismissBanner" style="background:#10b981;color:#fff;border:none;padding:5px 12px;border-radius:6px;font-weight:600;cursor:pointer;margin-right:6px;">Lanjutkan</button>' +
+                '<button id="vtfBtnReloadAfterRestore" style="background:#374151;color:#f9fafb;border:none;padding:5px 12px;border-radius:6px;cursor:pointer;">Reload Penuh</button>' +
+                '</div>',
+                false
+            );
 
-            logGpu('ℹ WebGL context restored (hasCustomModels=' + hasCustomModels + ')');
-
-            if (typeof window.__vtfHideLoading === 'function') {
-                window.__vtfHideLoading();
-            }
-
-            if (typeof window.__vtfOnGpuSettingsUpdated === 'function') {
-                try { window.__vtfOnGpuSettingsUpdated(); } catch (e) {}
-            }
+            const dismissBtn = document.getElementById('vtfBtnDismissBanner');
+            if (dismissBtn) dismissBtn.onclick = hideRecoveryBanner;
+            const reloadBtn = document.getElementById('vtfBtnReloadAfterRestore');
+            if (reloadBtn) reloadBtn.onclick = function () { window.location.reload(); };
         }, false);
     }
 
+    // Daftarkan alias global yang dipanggil oleh MainActivity.onTrimMemory
+    window.clearUndoStack = trimGpuMemoryCache;
+
     window.VtfGpuContextRecovery = {
-        getDeviceState: function () { return deviceState; },
-        detectDeviceInfo: detectDeviceInfo,
+        attach: attachCanvasContextListeners,
         trimGpuMemoryCache: trimGpuMemoryCache,
-        attemptBasicSceneReinit: attemptBasicSceneReinit,
-        bindContextEvents: bindContextEvents
+        isContextLost: function () { return isContextLost; },
+        getLostCount: function () { return contextLostCount; }
     };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', attachCanvasContextListeners);
+    } else {
+        attachCanvasContextListeners();
+    }
 })();
