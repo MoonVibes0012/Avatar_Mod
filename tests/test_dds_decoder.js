@@ -411,9 +411,10 @@ function referenceSrgbToLinearByte(c) {
         }
     });
     const resM0 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode0 }));
-    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(0, 4)), [255, 0, 0, 255]);       // pixel 0 (subset 0 -> merah)
-    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(2 * 4, 2 * 4 + 4)), [0, 255, 0, 255]); // pixel 2 (subset 1 -> hijau)
-    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(9 * 4, 9 * 4 + 4)), [0, 0, 255, 255]); // pixel 9 (subset 2 -> biru)
+    // Dengan P-bit = 1 pada Mode 0 (5-bit setelah P-bit): nilai mentah 0 -> (0<<1)|1 = 1 -> (1<<3)|(1>>2) = 8
+    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(0, 4)), [255, 8, 8, 255]);       // pixel 0 (subset 0 -> merah + P-bit)
+    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(2 * 4, 2 * 4 + 4)), [8, 255, 8, 255]); // pixel 2 (subset 1 -> hijau + P-bit)
+    assert.deepStrictEqual(Array.from(resM0.rgba.subarray(9 * 4, 9 * 4 + 4)), [8, 8, 255, 255]); // pixel 9 (subset 2 -> biru + P-bit)
 
     // Mode 1 (2 subsets, 6-bit partition, 6-bit RGB + shared P-bit, 3-bit indices)
     // Partition 0: pixel 0 -> subset 0, pixel 2 -> subset 1
@@ -435,8 +436,9 @@ function referenceSrgbToLinearByte(c) {
         }
     });
     const resM1 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode1 }));
-    assert.deepStrictEqual(Array.from(resM1.rgba.subarray(0, 4)), [0, 255, 0, 255]);         // subset 0 -> hijau
-    assert.deepStrictEqual(Array.from(resM1.rgba.subarray(2 * 4, 2 * 4 + 4)), [255, 255, 0, 255]); // subset 1 -> kuning
+    // Dengan shared P-bit = 1 pada Mode 1 (7-bit setelah P-bit): nilai mentah 0 -> (0<<1)|1 = 1 -> (1<<1)|(1>>6) = 2
+    assert.deepStrictEqual(Array.from(resM1.rgba.subarray(0, 4)), [2, 255, 2, 255]);         // subset 0 -> hijau + P-bit
+    assert.deepStrictEqual(Array.from(resM1.rgba.subarray(2 * 4, 2 * 4 + 4)), [255, 255, 2, 255]); // subset 1 -> kuning + P-bit
 
     // Mode 2 (3 subsets, 6-bit partition, 5-bit RGB, no P-bit, 2-bit indices)
     const blkMode2 = packBits((w) => {
@@ -469,7 +471,8 @@ function referenceSrgbToLinearByte(c) {
         }
     });
     const resM3 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode3 }));
-    assert.deepStrictEqual(Array.from(resM3.rgba.subarray(0, 4)), [0, 0, 255, 255]);           // subset 0 -> biru
+    // Dengan P-bit = 1 pada Mode 3 (8-bit setelah P-bit): nilai mentah 0 -> (0<<1)|1 = 1
+    assert.deepStrictEqual(Array.from(resM3.rgba.subarray(0, 4)), [1, 1, 255, 255]);           // subset 0 -> biru + P-bit
     assert.deepStrictEqual(Array.from(resM3.rgba.subarray(2 * 4, 2 * 4 + 4)), [255, 255, 255, 255]); // subset 1 -> putih
 
     // Mode 4 (1 subset, 2-bit rotation, 1-bit indexSelection, 5-bit RGB, 6-bit A, 2-bit idx1, 3-bit idx2)
@@ -505,10 +508,11 @@ function referenceSrgbToLinearByte(c) {
         }
     });
     const resM7 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode7 }));
-    // subset 0: R=(31<<1|1)=63 -> (63<<2)|(63>>4)=255, G=(16<<1|1)=33 -> (33<<2)|(33>>4)=134, B=0, A=134
-    assert.deepStrictEqual(Array.from(resM7.rgba.subarray(0, 4)), [255, 134, 0, 134]);
-    // subset 1: R=0, G=255, B=0, A=255
-    assert.deepStrictEqual(Array.from(resM7.rgba.subarray(2 * 4, 2 * 4 + 4)), [0, 255, 0, 255]);
+    // Dengan P-bit = 1 pada Mode 7 (6-bit setelah P-bit): nilai mentah 0 -> (0<<1)|1 = 1 -> (1<<2)|(1>>4) = 4
+    // subset 0: R=(31<<1|1)=63 -> 255, G=(16<<1|1)=33 -> (33<<2)|(33>>4)=134, B=4, A=134
+    assert.deepStrictEqual(Array.from(resM7.rgba.subarray(0, 4)), [255, 134, 4, 134]);
+    // subset 1: R=4, G=255, B=4, A=255
+    assert.deepStrictEqual(Array.from(resM7.rgba.subarray(2 * 4, 2 * 4 + 4)), [4, 255, 4, 255]);
 
     console.log('✓ testBc7AllRemainingModes (Modes 0, 1, 2, 3, 4, 7) passed');
 })();
