@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — tests/test_dds_decoder.js ===== */
-// Unit test Node.js dengan decoder referensi independen untuk verifikasi DXT1, DXT3/BC2, DXT5/BC3, dan BC7 Mode 6
+// Unit test Node.js dengan decoder referensi independen untuk verifikasi DXT1, DXT3/BC2, DXT5/BC3, dan BC7 Mode 0..7
 
 'use strict';
 
@@ -20,6 +20,7 @@ function buildDdsBuffer(options) {
         fourCC = FOURCC_DXT1,
         dxgiFormat = null,
         resourceDimension = 3,
+        miscFlag = 0,
         arraySize = 1,
         caps2 = 0,
         payloadBytes = new Uint8Array(8)
@@ -44,7 +45,7 @@ function buildDdsBuffer(options) {
     if (hasDx10) {
         dv.setUint32(128, dxgiFormat, true);
         dv.setUint32(132, resourceDimension, true);
-        dv.setUint32(136, 0, true); // miscFlag
+        dv.setUint32(136, miscFlag, true);
         dv.setUint32(140, arraySize, true);
         dv.setUint32(144, 0, true); // miscFlags2
     }
@@ -484,7 +485,7 @@ function referenceSrgbToLinearByte(c) {
         // idx1 (16 pixels: pixel 0 is 1-bit, others 2-bit) -> all 0 (A0=65)
         for (let i = 0; i < 16; i++) w(i === 0 ? 1 : 2, 0);
         // idx2 (16 pixels: pixel 0 is 2-bit, others 3-bit) -> pixel 1..15 = 7 (endpoint 1: R=255, G=0, B=255)
-        for (let i = 0; i < 16; i++) w(i === 0 ? 3 : 7, i === 0 ? 2 : 3);
+        for (let i = 0; i < 16; i++) w(i === 0 ? 2 : 3, i === 0 ? 3 : 7);
     });
     const resM4 = ddsLoader.decodeToRgba(buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, payloadBytes: blkMode4 }));
     assert.deepStrictEqual(Array.from(resM4.rgba.subarray(4, 8)), [255, 0, 255, 65]);
@@ -512,7 +513,7 @@ function referenceSrgbToLinearByte(c) {
     console.log('✓ testBc7AllRemainingModes (Modes 0, 1, 2, 3, 4, 7) passed');
 })();
 
-// 5. Test file terpotong, header magic rusak, dimensi ekstrem, dan format tidak didukung
+// 5. Test file terpotong, header magic rusak, dimensi ekstrem, cubemap DX10, dan format tidak didukung
 (function testErrorHandling() {
     const truncatedDxt5 = buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DXT5, payloadBytes: new Uint8Array(8) });
     assert.throws(() => ddsLoader.decodeToRgba(truncatedDxt5), /terpotong atau korup/);
@@ -523,6 +524,9 @@ function referenceSrgbToLinearByte(c) {
 
     const hugeDim = buildDdsBuffer({ width: 32768, height: 32768, fourCC: FOURCC_DXT1, payloadBytes: new Uint8Array(8) });
     assert.throws(() => ddsLoader.decodeToRgba(hugeDim), /melebihi batas/);
+
+    const dx10Cubemap = buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 98, miscFlag: 0x4, payloadBytes: new Uint8Array(16) });
+    assert.throws(() => ddsLoader.decodeToRgba(dx10Cubemap), /Cubemap/);
 
     const unsupportedBc5 = buildDdsBuffer({ width: 4, height: 4, fourCC: FOURCC_DX10, dxgiFormat: 83, payloadBytes: new Uint8Array(16) });
     assert.throws(() => ddsLoader.decodeToRgba(unsupportedBc5), /DXGI_FORMAT_BC5_UNORM/);
