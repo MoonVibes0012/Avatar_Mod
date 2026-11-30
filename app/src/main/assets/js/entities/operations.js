@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/entities/operations.js ===== */
-// Operasi New Scene & Delete entitas + pembersihan cache terkait
+// Operasi New Scene & Delete entitas + pembersihan cache & dukungan tombstone Undo VRM/GLB
 
 (function () {
     'use strict';
@@ -27,6 +27,14 @@
             if (a) return a;
         }
         return (typeof window.app !== 'undefined' && window.app) ? window.app : null;
+    }
+
+    function ensureObjectsList(st) {
+        if (!st) return [];
+        if (!Array.isArray(st.objects)) {
+            st.objects = Array.isArray(st.objs) ? st.objs : [];
+        }
+        return st.objects;
     }
 
     function commitHistorySafe() {
@@ -58,16 +66,52 @@
         if (window.VrmPartExtractor && typeof window.VrmPartExtractor.disposeForEntity === 'function') {
             try { window.VrmPartExtractor.disposeForEntity(ent); } catch (e) {}
         }
-        if (ent._meshCache && Array.isArray(window.meshCachePool)) {
-            const poolIdx = window.meshCachePool.indexOf(ent._meshCache);
-            if (poolIdx !== -1) window.meshCachePool.splice(poolIdx, 1);
+        if (ent._meshCache) {
+            if (window.meshCachePool && typeof window.meshCachePool.delete === 'function' && ent.name) {
+                window.meshCachePool.delete(ent.name);
+            } else if (Array.isArray(window.meshCachePool)) {
+                const poolIdx = window.meshCachePool.indexOf(ent._meshCache);
+                if (poolIdx !== -1) window.meshCachePool.splice(poolIdx, 1);
+            }
         }
     }
 
+    function isRiggedOrModelEntity(ent) {
+        return Boolean(ent && (ent._isGLB || ent._isVtfModelRoot || ent._gltfJson));
+    }
+
+    function getTombstoneStore() {
+        if (!(window.__vtfRiggedTombstones instanceof Map)) {
+            window.__vtfRiggedTombstones = new Map();
+        }
+        return window.__vtfRiggedTombstones;
+    }
+
+    function stashRiggedTombstone(ent) {
+        if (!isRiggedOrModelEntity(ent)) return false;
+        const store = getTombstoneStore();
+        const key = ent.name || ('Model_' + Date.now());
+        if (store.has(key) && store.get(key) !== ent) {
+            const old = store.get(key);
+            cleanupEntityCaches(old);
+            try { old.destroy(); } catch (e) {}
+        }
+        if (ent.parent) {
+            try { ent.parent.removeChild(ent); } catch (e) {}
+        }
+        ent.enabled = false;
+        store.set(key, ent);
+        return true;
+    }
+
     function removeFromSceneList(st, ent) {
-        if (!st || !Array.isArray(st.objs)) return;
-        const idx = st.objs.indexOf(ent);
-        if (idx !== -1) st.objs.splice(idx, 1);
+        const list = ensureObjectsList(st);
+        const idx = list.indexOf(ent);
+        if (idx !== -1) list.splice(idx, 1);
+        if (Array.isArray(st.objs) && st.objs !== list) {
+            const legacyIdx = st.objs.indexOf(ent);
+            if (legacyIdx !== -1) st.objs.splice(legacyIdx, 1);
+        }
     }
 
     function deleteSelected() {
@@ -84,19 +128,24 @@
             return false;
         }
 
+        const objectsList = ensureObjectsList(st);
         const nextSelect = target.parent && target.parent !== pcApp.root
             ? target.parent
-            : (Array.isArray(st.objs) && st.objs.length > 1
-                ? st.objs.find((o) => o !== target) || null
+            : (objectsList.length > 1
+                ? objectsList.find((o) => o !== target) || null
                 : null);
 
-        cleanupEntityCaches(target);
         removeFromSceneList(st, target);
 
-        if (target.parent) {
-            try { target.parent.removeChild(target); } catch (e) {}
+        if (stashRiggedTombstone(target)) {
+            // Disimpan sementara sebagai tombstone agar Undo dapat memulihkan model VRM/GLB beserta rig-nya
+        } else {
+            cleanupEntityCaches(target);
+            if (target.parent) {
+                try { target.parent.removeChild(target); } catch (e) {}
+            }
+            try { target.destroy(); } catch (e) {}
         }
-        try { target.destroy(); } catch (e) {}
 
         st.selected = nextSelect;
         refreshSceneUiSafe(nextSelect);
@@ -116,24 +165,26 @@
             try { window.AnatomyAnchorBoxes.setEnabled(false); } catch (e) {}
         }
 
-        const list = Array.isArray(st.objs) ? st.objs.slice() : [];
+        const objectsList = ensureObjectsList(st);
+        const list = objectsList.slice();
         for (let i = 0; i < list.length; i++) {
             const o = list[i];
             if (!o || o === pcApp.root) continue;
-            cleanupEntityCaches(o);
-            if (o.parent) {
-                try { o.parent.removeChild(o); } catch (e) {}
+            if (!stashRiggedTombstone(o)) {
+                cleanupEntityCaches(o);
+                if (o.parent) {
+                    try { o.parent.removeChild(o); } catch (e) {}
+                }
+                try { o.destroy(); } catch (e) {}
             }
-            try { o.destroy(); } catch (e) {}
         }
 
-        st.objs.length = 0;
+        objectsList.length = 0;
+        if (Array.isArray(st.objs) && st.objs !== objectsList) {
+            st.objs.length = 0;
+        }
         st.selected = null;
         st.cnt = 1;
-
-        if (typeof window.clearUndoStack === 'function') {
-            try { window.clearUndoStack(); } catch (e) {}
-        }
 
         refreshSceneUiSafe(null);
         setOpsStatus('📄 Scene baru dibuat');
