@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/glb_loader.js ===== */
-// Loader & Builder model .GLB / .VRM (Multi-Mesh MorphInstance, VRM 0.x/1.0 Expression Bindings & Validation, Rig BindPose & Animations)
+// Loader & Builder model .GLB / .VRM (Sparse/Normalized Accessors, Primitive Modes, 16-bit Joints, World Bounds, Rig & Animations)
 
 (function () {
     'use strict';
@@ -112,7 +112,6 @@
 
             const imgLabel = imgInfo.name || ('Image_' + i);
 
-            // Jalur 1: Embedded data: URI (mendukung DDS maupun gambar browser standar)
             if (typeof imgInfo.uri === 'string' && imgInfo.uri.startsWith('data:')) {
                 const texIndex = i;
                 tasks.push((async () => {
@@ -166,7 +165,6 @@
                 continue;
             }
 
-            // Jalur 2: External URI (tidak tertanam dalam file GLB tunggal)
             if (typeof imgInfo.uri === 'string' && imgInfo.uri.trim().length > 0) {
                 textureErrors.push(
                     `${imgLabel}: Tekstur menggunakan URI eksternal ("${imgInfo.uri}") yang tidak tersedia saat mengimpor file tunggal. Harap kemas tekstur ke dalam GLB.`
@@ -174,7 +172,6 @@
                 continue;
             }
 
-            // Jalur 3: Embedded binary bufferView
             if (imgInfo.bufferView === undefined) {
                 textureErrors.push(`${imgLabel}: Definisi gambar tidak memiliki bufferView maupun data URI.`);
                 continue;
@@ -322,83 +319,225 @@
         });
     }
 
+    function readRawComponentValue(dv, bytePos, componentType) {
+        if (componentType === 5126) return dv.getFloat32(bytePos, true);
+        if (componentType === 5123) return dv.getUint16(bytePos, true);
+        if (componentType === 5125) return dv.getUint32(bytePos, true);
+        if (componentType === 5121) return dv.getUint8(bytePos);
+        if (componentType === 5120) return dv.getInt8(bytePos);
+        if (componentType === 5122) return dv.getInt16(bytePos, true);
+        return dv.getFloat32(bytePos, true);
+    }
+
+    function normalizeIntComponent(val, componentType) {
+        switch (componentType) {
+            case 5120: return Math.max(-1.0, val / 127.0);   // BYTE
+            case 5121: return val / 255.0;                     // UNSIGNED_BYTE
+            case 5122: return Math.max(-1.0, val / 32767.0); // SHORT
+            case 5123: return val / 65535.0;                   // UNSIGNED_SHORT
+            case 5125: return val / 4294967295.0;              // UNSIGNED_INT
+            default: return val;
+        }
+    }
+
+    /**
+     * Pembaca accessor glTF 2.0 lengkap:
+     * - Mendukung accessor tanpa bufferView (berisi nol untuk sparse accessor)
+     * - Mendukung sparse accessor (indices + values patch)
+     * - Mendukung normalized: true pada komponen integer
+     */
     function createAccessorReader(gltf, bin) {
+        const compMap = {
+            5120: Int8Array,
+            5121: Uint8Array,
+            5122: Int16Array,
+            5123: Uint16Array,
+            5125: Uint32Array,
+            5126: Float32Array
+        };
+        const typeMap = {
+            SCALAR: 1,
+            VEC2: 2,
+            VEC3: 3,
+            VEC4: 4,
+            MAT2: 4,
+            MAT3: 9,
+            MAT4: 16
+        };
+
         return (idx) => {
             if (idx === undefined || idx === null || !gltf.accessors || !gltf.accessors[idx]) return null;
-            if (!bin || !bin.buffer || bin.byteLength <= 0) return null;
 
             const acc = gltf.accessors[idx];
-            if (acc.bufferView === undefined || !gltf.bufferViews || !gltf.bufferViews[acc.bufferView]) return null;
-
-            const bv = gltf.bufferViews[acc.bufferView];
-            const compMap = {
-                5120: Int8Array,
-                5121: Uint8Array,
-                5122: Int16Array,
-                5123: Uint16Array,
-                5125: Uint32Array,
-                5126: Float32Array
-            };
-            const typeMap = {
-                SCALAR: 1,
-                VEC2: 2,
-                VEC3: 3,
-                VEC4: 4,
-                MAT2: 4,
-                MAT3: 9,
-                MAT4: 16
-            };
-
-            const Ctor = compMap[acc.componentType] || Float32Array;
+            const isNormalized = Boolean(acc.normalized);
+            const RawCtor = compMap[acc.componentType] || Float32Array;
+            const OutCtor = isNormalized ? Float32Array : RawCtor;
             const numComp = typeMap[acc.type] || 1;
-            const bytesPerComp = Ctor.BYTES_PER_ELEMENT;
+            const bytesPerComp = RawCtor.BYTES_PER_ELEMENT;
             const elemBytes = bytesPerComp * numComp;
-            const stride = (bv.byteStride && bv.byteStride >= elemBytes) ? bv.byteStride : elemBytes;
-
-            const bvStart = Math.max(0, Math.floor(Number(bv.byteOffset) || 0));
-            const bvLen = bv.byteLength !== undefined
-                ? Math.max(0, Math.floor(Number(bv.byteLength) || 0))
-                : Math.max(0, bin.byteLength - bvStart);
-            const bvRange = clampByteRange(bin.byteLength, bvStart, bvLen);
-
-            const accOff = Math.max(0, Math.floor(Number(acc.byteOffset) || 0));
-            const startInBin = bvRange.start + accOff;
-            const maxBytesInView = Math.max(0, bvRange.end - startInBin);
-
             const requestedCount = Math.max(0, Math.floor(Number(acc.count) || 0));
-            const maxRowsByBytes = stride > 0 ? Math.floor(maxBytesInView / stride) : 0;
-            const safeCount = Math.min(requestedCount, maxRowsByBytes);
 
-            const outLen = Math.max(0, safeCount * numComp);
-            const result = new Ctor(outLen);
-            if (safeCount <= 0 || outLen <= 0 || startInBin >= bin.byteLength) return result;
+            if (requestedCount <= 0) return new OutCtor(0);
 
-            const dv = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
-            for (let i = 0; i < safeCount; i++) {
-                const rowStart = startInBin + i * stride;
-                if (rowStart < 0 || rowStart + elemBytes > bin.byteLength) break;
+            const hasBufferView = acc.bufferView !== undefined && acc.bufferView !== null;
+            const hasSparse = Boolean(acc.sparse && typeof acc.sparse === 'object');
 
-                for (let c = 0; c < numComp; c++) {
-                    const bytePos = rowStart + c * bytesPerComp;
-                    if (bytePos + bytesPerComp > bin.byteLength) break;
+            if (!hasBufferView && !hasSparse) {
+                return null;
+            }
 
-                    let val = 0;
-                    if (acc.componentType === 5126) val = dv.getFloat32(bytePos, true);
-                    else if (acc.componentType === 5123) val = dv.getUint16(bytePos, true);
-                    else if (acc.componentType === 5125) val = dv.getUint32(bytePos, true);
-                    else if (acc.componentType === 5121) val = dv.getUint8(bytePos);
-                    else if (acc.componentType === 5120) val = dv.getInt8(bytePos);
-                    else if (acc.componentType === 5122) val = dv.getInt16(bytePos, true);
-                    else val = dv.getFloat32(bytePos, true);
+            const result = new OutCtor(requestedCount * numComp);
+            const dv = (bin && bin.buffer && bin.byteLength > 0)
+                ? new DataView(bin.buffer, bin.byteOffset, bin.byteLength)
+                : null;
 
-                    result[i * numComp + c] = Number.isFinite(val) ? val : 0;
+            if (hasBufferView) {
+                if (!dv || !gltf.bufferViews || !gltf.bufferViews[acc.bufferView]) return null;
+                const bv = gltf.bufferViews[acc.bufferView];
+                const stride = (bv.byteStride && bv.byteStride >= elemBytes) ? bv.byteStride : elemBytes;
+
+                const bvStart = Math.max(0, Math.floor(Number(bv.byteOffset) || 0));
+                const bvLen = bv.byteLength !== undefined
+                    ? Math.max(0, Math.floor(Number(bv.byteLength) || 0))
+                    : Math.max(0, bin.byteLength - bvStart);
+                const bvRange = clampByteRange(bin.byteLength, bvStart, bvLen);
+
+                const accOff = Math.max(0, Math.floor(Number(acc.byteOffset) || 0));
+                const startInBin = bvRange.start + accOff;
+                const maxBytesInView = Math.max(0, bvRange.end - startInBin);
+                const maxRowsByBytes = stride > 0 ? Math.floor(maxBytesInView / stride) : 0;
+                const safeCount = Math.min(requestedCount, maxRowsByBytes);
+
+                if (startInBin < bin.byteLength) {
+                    for (let i = 0; i < safeCount; i++) {
+                        const rowStart = startInBin + i * stride;
+                        if (rowStart < 0 || rowStart + elemBytes > bin.byteLength) break;
+
+                        for (let c = 0; c < numComp; c++) {
+                            const bytePos = rowStart + c * bytesPerComp;
+                            if (bytePos + bytesPerComp > bin.byteLength) break;
+                            let val = readRawComponentValue(dv, bytePos, acc.componentType);
+                            if (!Number.isFinite(val)) val = 0;
+                            if (isNormalized && acc.componentType !== 5126) {
+                                val = normalizeIntComponent(val, acc.componentType);
+                            }
+                            result[i * numComp + c] = val;
+                        }
+                    }
                 }
             }
+
+            // Terapkan patch sparse jika ada
+            if (hasSparse) {
+                const sp = acc.sparse;
+                const spCount = Math.max(0, Math.floor(Number(sp.count) || 0));
+                if (spCount > 0) {
+                    if (!dv || !sp.indices || !sp.values || !gltf.bufferViews) {
+                        throw new Error(`Sparse accessor #${idx} tidak valid atau buffer BIN tidak tersedia.`);
+                    }
+                    const idxBv = gltf.bufferViews[sp.indices.bufferView];
+                    const valBv = gltf.bufferViews[sp.values.bufferView];
+                    if (!idxBv || !valBv) {
+                        throw new Error(`BufferView untuk sparse accessor #${idx} tidak ditemukan.`);
+                    }
+
+                    const idxCompType = sp.indices.componentType || 5123;
+                    const IdxCtor = compMap[idxCompType] || Uint16Array;
+                    const idxBytes = IdxCtor.BYTES_PER_ELEMENT;
+                    const idxStride = (idxBv.byteStride && idxBv.byteStride >= idxBytes) ? idxBv.byteStride : idxBytes;
+                    const idxStart = Math.max(0, Math.floor(Number(idxBv.byteOffset) || 0)) + Math.max(0, Math.floor(Number(sp.indices.byteOffset) || 0));
+
+                    const valStride = (valBv.byteStride && valBv.byteStride >= elemBytes) ? valBv.byteStride : elemBytes;
+                    const valStart = Math.max(0, Math.floor(Number(valBv.byteOffset) || 0)) + Math.max(0, Math.floor(Number(sp.values.byteOffset) || 0));
+
+                    for (let s = 0; s < spCount; s++) {
+                        const iBytePos = idxStart + s * idxStride;
+                        const vRowStart = valStart + s * valStride;
+                        if (iBytePos + idxBytes > bin.byteLength || vRowStart + elemBytes > bin.byteLength) break;
+
+                        const targetRow = readRawComponentValue(dv, iBytePos, idxCompType);
+                        if (targetRow < 0 || targetRow >= requestedCount) continue;
+
+                        for (let c = 0; c < numComp; c++) {
+                            const cBytePos = vRowStart + c * bytesPerComp;
+                            let val = readRawComponentValue(dv, cBytePos, acc.componentType);
+                            if (!Number.isFinite(val)) val = 0;
+                            if (isNormalized && acc.componentType !== 5126) {
+                                val = normalizeIntComponent(val, acc.componentType);
+                            }
+                            result[targetRow * numComp + c] = val;
+                        }
+                    }
+                }
+            }
+
             return result;
         };
     }
 
-    function buildSingleMesh(gd, numVerts, posArr, normArr, uvArr, safeIdx, joints, weights, includeSkinStream) {
+    /**
+     * Mengonversi primitive.mode glTF (TRIANGLES=4, TRIANGLE_STRIP=5, TRIANGLE_FAN=6)
+     * ke array indeks segitiga datar, serta menolak mode non-segitiga (POINTS/LINES).
+     */
+    function convertPrimitiveIndicesToTriangles(rawIdx, numVerts, mode) {
+        const primMode = (mode === undefined || mode === null) ? 4 : Number(mode);
+
+        if (primMode === 0 || primMode === 1 || primMode === 2 || primMode === 3) {
+            throw new Error(`Primitive mode glTF (${primMode}: POINTS/LINES) belum didukung untuk mesh permukaan.`);
+        }
+        if (primMode !== 4 && primMode !== 5 && primMode !== 6) {
+            throw new Error(`Primitive mode glTF tidak dikenal (${primMode}).`);
+        }
+
+        const sourceCount = rawIdx ? rawIdx.length : numVerts;
+        if (sourceCount < 3) return null;
+
+        const getVertIdx = (k) => {
+            const v = rawIdx ? (Number(rawIdx[k]) || 0) : k;
+            return (v >= 0 && v < numVerts) ? v : 0;
+        };
+
+        if (primMode === 4) {
+            // TRIANGLES
+            const triVerts = Math.floor(sourceCount / 3) * 3;
+            if (triVerts < 3) return null;
+            const out = new Array(triVerts);
+            for (let k = 0; k < triVerts; k++) {
+                out[k] = getVertIdx(k);
+            }
+            return out;
+        }
+
+        if (primMode === 5) {
+            // TRIANGLE_STRIP
+            const out = [];
+            for (let i = 0; i < sourceCount - 2; i++) {
+                const i0 = getVertIdx(i);
+                const i1 = getVertIdx(i + 1);
+                const i2 = getVertIdx(i + 2);
+                if (i0 === i1 || i1 === i2 || i0 === i2) continue; // Degenerate triangle
+                if ((i & 1) === 0) {
+                    out.push(i0, i1, i2);
+                } else {
+                    out.push(i0, i2, i1);
+                }
+            }
+            return out.length >= 3 ? out : null;
+        }
+
+        // TRIANGLE_FAN (mode === 6)
+        const out = [];
+        const v0 = getVertIdx(0);
+        for (let i = 1; i < sourceCount - 1; i++) {
+            const v1 = getVertIdx(i);
+            const v2 = getVertIdx(i + 1);
+            if (v0 === v1 || v1 === v2 || v0 === v2) continue;
+            out.push(v0, v1, v2);
+        }
+        return out.length >= 3 ? out : null;
+    }
+
+    function buildSingleMesh(gd, numVerts, posArr, normArr, uvArr, safeIdx, joints, weights, includeSkinStream, maxAllowedJointIndex) {
         const mesh = new pc.Mesh(gd);
         mesh.setPositions(posArr);
         mesh.setNormals(normArr);
@@ -408,19 +547,36 @@
 
         let skinStreamAttached = false;
         if (includeSkinStream && joints && weights && joints.length >= numVerts * 3 && weights.length >= numVerts * 3) {
-            const jArr = new Uint8Array(numVerts * 4);
-            const wArr = new Float32Array(numVerts * 4);
             const jStride = joints.length >= numVerts * 4 ? 4 : 3;
             const wStride = weights.length >= numVerts * 4 ? 4 : 3;
+
+            let maxJointFound = 0;
+            const totalJointElems = numVerts * jStride;
+            for (let i = 0; i < totalJointElems; i++) {
+                const jv = Math.max(0, Math.floor(Number(joints[i]) || 0));
+                if (jv > maxJointFound) maxJointFound = jv;
+            }
+
+            const useUint16 = maxJointFound > 255;
+            const jArr = useUint16 ? new Uint16Array(numVerts * 4) : new Uint8Array(numVerts * 4);
+            const wArr = new Float32Array(numVerts * 4);
+            const safeMaxJoint = (typeof maxAllowedJointIndex === 'number' && maxAllowedJointIndex >= 0)
+                ? maxAllowedJointIndex
+                : 65535;
+
+            const clampJoint = (rawJ) => {
+                const j = Math.max(0, Math.floor(Number(rawJ) || 0));
+                return j <= safeMaxJoint ? j : 0;
+            };
 
             for (let v = 0; v < numVerts; v++) {
                 const jb = v * jStride;
                 const wb = v * wStride;
 
-                jArr[v * 4] = joints[jb] || 0;
-                jArr[v * 4 + 1] = joints[jb + 1] || 0;
-                jArr[v * 4 + 2] = joints[jb + 2] || 0;
-                jArr[v * 4 + 3] = jStride === 4 ? (joints[jb + 3] || 0) : 0;
+                jArr[v * 4] = clampJoint(joints[jb]);
+                jArr[v * 4 + 1] = clampJoint(joints[jb + 1]);
+                jArr[v * 4 + 2] = clampJoint(joints[jb + 2]);
+                jArr[v * 4 + 3] = jStride === 4 ? clampJoint(joints[jb + 3]) : 0;
 
                 let w0 = Number(weights[wb]) || 0;
                 let w1 = Number(weights[wb + 1]) || 0;
@@ -446,7 +602,8 @@
                 wArr[v * 4 + 2] = w2;
                 wArr[v * 4 + 3] = w3;
             }
-            mesh.setVertexStream(pc.SEMANTIC_BLENDINDICES, jArr, 4, pc.TYPE_UINT8, false);
+            const blendIndexType = useUint16 ? pc.TYPE_UINT16 : pc.TYPE_UINT8;
+            mesh.setVertexStream(pc.SEMANTIC_BLENDINDICES, jArr, 4, blendIndexType, false);
             mesh.setVertexStream(pc.SEMANTIC_BLENDWEIGHT, wArr, 4, pc.TYPE_FLOAT32, false);
             skinStreamAttached = true;
         }
@@ -910,8 +1067,8 @@
 
         if (isCubic) {
             const v0 = readKeyframeValue(k0, 1);
-            const b0 = readKeyframeValue(k0, 2); // out-tangent
-            const a1 = readKeyframeValue(k1, 0); // in-tangent
+            const b0 = readKeyframeValue(k0, 2);
+            const a1 = readKeyframeValue(k1, 0);
             const v1 = readKeyframeValue(k1, 1);
 
             const u2 = u * u;
@@ -1196,20 +1353,39 @@
                 const allNormals = [];
                 let vtxOffset = 0;
 
+                // Akumulasi bounds dunia setelah transformasi hierarki node diterapkan
+                let worldMinX = Infinity, worldMinY = Infinity, worldMinZ = Infinity;
+                let worldMaxX = -Infinity, worldMaxY = -Infinity, worldMaxZ = -Infinity;
+                const tmpWorldPt = new pc.Vec3();
+
                 const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
                 const nodeIdxToMeshIdx = new Map();
                 const nodeEntities = nodes.map((n, i) => {
                     if (n && n.mesh !== undefined) nodeIdxToMeshIdx.set(i, n.mesh);
                     const ent = new pc.Entity((n && n.name) ? n.name : 'Node_' + i);
                     ent._vtfModelRoot = rootEnt;
-                    if (n && Array.isArray(n.translation) && n.translation.length >= 3) {
-                        ent.setLocalPosition(n.translation[0] || 0, n.translation[1] || 0, n.translation[2] || 0);
-                    }
-                    if (n && Array.isArray(n.rotation) && n.rotation.length >= 4) {
-                        ent.setLocalRotation(new pc.Quat(n.rotation[0] || 0, n.rotation[1] || 0, n.rotation[2] || 0, n.rotation[3] || 1));
-                    }
-                    if (n && Array.isArray(n.scale) && n.scale.length >= 3) {
-                        ent.setLocalScale(n.scale[0] || 1, n.scale[1] || 1, n.scale[2] || 1);
+                    if (n && Array.isArray(n.matrix) && n.matrix.length >= 16) {
+                        const mat = new pc.Mat4();
+                        mat.data.set(new Float32Array(n.matrix.slice(0, 16)));
+                        const lp = new pc.Vec3();
+                        const lr = new pc.Quat();
+                        const ls = new pc.Vec3();
+                        mat.getTranslation(lp);
+                        lr.setFromMat4(mat);
+                        mat.getScale(ls);
+                        ent.setLocalPosition(lp);
+                        ent.setLocalRotation(lr);
+                        ent.setLocalScale(ls);
+                    } else {
+                        if (n && Array.isArray(n.translation) && n.translation.length >= 3) {
+                            ent.setLocalPosition(n.translation[0] || 0, n.translation[1] || 0, n.translation[2] || 0);
+                        }
+                        if (n && Array.isArray(n.rotation) && n.rotation.length >= 4) {
+                            ent.setLocalRotation(new pc.Quat(n.rotation[0] || 0, n.rotation[1] || 0, n.rotation[2] || 0, n.rotation[3] || 1));
+                        }
+                        if (n && Array.isArray(n.scale) && n.scale.length >= 3) {
+                            ent.setLocalScale(n.scale[0] || 1, n.scale[1] || 1, n.scale[2] || 1);
+                        }
                     }
                     return ent;
                 });
@@ -1292,6 +1468,9 @@
                     if (n && n.mesh !== undefined && Array.isArray(gltf.meshes) && gltf.meshes[n.mesh]) {
                         const meshDef = gltf.meshes[n.mesh];
                         const ent = nodeEntities[i];
+                        const nodeWorldMat = (ent && typeof ent.getWorldTransform === 'function')
+                            ? ent.getWorldTransform()
+                            : null;
                         const meshInstances = [];
                         const targetNames = (meshDef.extras && Array.isArray(meshDef.extras.targetNames))
                             ? meshDef.extras.targetNames
@@ -1318,17 +1497,21 @@
                                 const posArr = new Float32Array(numVerts * 3);
                                 for (let p = 0; p < numVerts * 3; p++) posArr[p] = pos[p] || 0;
 
-                                let safeIdxPlain = null;
-                                if (idx && idx.length >= 3) {
-                                    const triCount = Math.floor(idx.length / 3) * 3;
-                                    if (triCount > 0) {
-                                        safeIdxPlain = new Array(triCount);
-                                        for (let k = 0; k < triCount; k++) {
-                                            const iv = idx[k] || 0;
-                                            safeIdxPlain[k] = iv < numVerts ? iv : 0;
-                                        }
+                                // Hitung bounds setelah menerapkan transformasi hierarki node
+                                for (let v = 0; v < numVerts; v++) {
+                                    tmpWorldPt.set(posArr[v * 3], posArr[v * 3 + 1], posArr[v * 3 + 2]);
+                                    if (nodeWorldMat) {
+                                        nodeWorldMat.transformPoint(tmpWorldPt, tmpWorldPt);
                                     }
+                                    if (tmpWorldPt.x < worldMinX) worldMinX = tmpWorldPt.x;
+                                    if (tmpWorldPt.y < worldMinY) worldMinY = tmpWorldPt.y;
+                                    if (tmpWorldPt.z < worldMinZ) worldMinZ = tmpWorldPt.z;
+                                    if (tmpWorldPt.x > worldMaxX) worldMaxX = tmpWorldPt.x;
+                                    if (tmpWorldPt.y > worldMaxY) worldMaxY = tmpWorldPt.y;
+                                    if (tmpWorldPt.z > worldMaxZ) worldMaxZ = tmpWorldPt.z;
                                 }
+
+                                const safeIdxPlain = convertPrimitiveIndicesToTriangles(idx, numVerts, prim.mode);
 
                                 let normArr = null;
                                 if (norm && norm.length >= numVerts * 3) {
@@ -1360,13 +1543,14 @@
                                     ? skins[n.skin]
                                     : null;
                                 const wantSkinStream = Boolean(skObj && joints && weights);
+                                const maxJointIdx = skObj ? (skObj.bones.length - 1) : 65535;
 
                                 subStep = `prim[${pIdx}].build_mesh`;
                                 let built = null;
                                 try {
-                                    built = buildSingleMesh(pcApp.graphicsDevice, numVerts, posArr, normArr, uvArr, safeIdx, joints, weights, wantSkinStream);
+                                    built = buildSingleMesh(pcApp.graphicsDevice, numVerts, posArr, normArr, uvArr, safeIdx, joints, weights, wantSkinStream, maxJointIdx);
                                 } catch (meshErr) {
-                                    built = buildSingleMesh(pcApp.graphicsDevice, numVerts, posArr, normArr, uvArr, safeIdx, null, null, false);
+                                    built = buildSingleMesh(pcApp.graphicsDevice, numVerts, posArr, normArr, uvArr, safeIdx, null, null, false, 0);
                                 }
 
                                 let mesh = built.mesh;
@@ -1395,7 +1579,7 @@
                                     }
 
                                     if (!skinBoundOk) {
-                                        const staticBuilt = buildSingleMesh(pcApp.graphicsDevice, numVerts, posArr, normArr, uvArr, safeIdx, null, null, false);
+                                        const staticBuilt = buildSingleMesh(pcApp.graphicsDevice, numVerts, posArr, normArr, uvArr, safeIdx, null, null, false, 0);
                                         mesh = staticBuilt.mesh;
                                         hasSkinStream = false;
                                         mi = new pc.MeshInstance(mesh, mat);
@@ -1519,14 +1703,13 @@
                 extractGlbAnimations(gltf, getAcc, nodeEntities, rootEnt);
 
                 stage = 'normalisasi & memasukkan ke scene';
-                let minX = Infinity, minY = Infinity, minZ = Infinity;
-                let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-                for (let i = 0; i < allPositions.length; i += 3) {
-                    const x = allPositions[i], y = allPositions[i + 1], z = allPositions[i + 2];
-                    if (x < minX) minX = x; if (x > maxX) maxX = x;
-                    if (y < minY) minY = y; if (y > maxY) maxY = y;
-                    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-                }
+                // Gunakan bounds dunia yang memperhitungkan transformasi hierarki node
+                const minX = Number.isFinite(worldMinX) ? worldMinX : 0;
+                const minY = Number.isFinite(worldMinY) ? worldMinY : 0;
+                const minZ = Number.isFinite(worldMinZ) ? worldMinZ : 0;
+                const maxX = Number.isFinite(worldMaxX) ? worldMaxX : 0;
+                const maxY = Number.isFinite(worldMaxY) ? worldMaxY : 0;
+                const maxZ = Number.isFinite(worldMaxZ) ? worldMaxZ : 0;
 
                 const sizeY = maxY - minY;
                 const normScale = (Number.isFinite(sizeY) && sizeY > 0.001) ? (2.0 / sizeY) : 1.0;
