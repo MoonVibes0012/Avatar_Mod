@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/import.js ===== */
-// Koordinator import aset (.OBJ, .DDS, & delegasi .GLB/.VRM ke glb_loader.js)
+// Koordinator import aset (.OBJ dengan indeks relatif negatif, .DDS dengan isolasi material, & delegasi .GLB/.VRM)
 
 (function () {
     'use strict';
@@ -33,9 +33,36 @@
         setImportStatus('⚠ ' + msg);
     }
 
+    function isTextureStillReferencedInScene(tex, ignoreMaterial) {
+        if (!tex) return false;
+        const st = getStateSafe();
+        const objects = (st && Array.isArray(st.objects)) ? st.objects : [];
+        for (let i = 0; i < objects.length; i++) {
+            const obj = objects[i];
+            if (!obj || typeof obj.findComponents !== 'function') continue;
+            const renders = obj.findComponents('render') || [];
+            for (let r = 0; r < renders.length; r++) {
+                const mis = renders[r].meshInstances || [];
+                for (let m = 0; m < mis.length; m++) {
+                    const mi = mis[m];
+                    if (!mi || !mi.material) continue;
+                    const mats = Array.isArray(mi.material) ? mi.material : [mi.material];
+                    for (let k = 0; k < mats.length; k++) {
+                        const mat = mats[k];
+                        if (!mat || mat === ignoreMaterial) continue;
+                        if (mat.diffuseMap === tex) return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     function applyDdsTextureToEntity(targetEntity, ddsTex, fileName) {
         if (!targetEntity || !ddsTex) return 0;
         let appliedCount = 0;
+        const clonedMaterials = new Map();
+        const oldTexturesToCheck = new Set();
 
         if (typeof targetEntity.findComponents === 'function') {
             const renders = targetEntity.findComponents('render');
@@ -44,78 +71,52 @@
                 for (let j = 0; j < mis.length; j++) {
                     const mi = mis[j];
                     if (!mi || !mi.material) continue;
-                    const mats = Array.isArray(mi.material) ? mi.material : [mi.material];
-                    for (let k = 0; k < mats.length; k++) {
-                        const m = mats[k];
-                        if (!m) continue;
-                        if (m.diffuseMap && m.diffuseMap !== ddsTex && typeof m.diffuseMap.destroy === 'function') {
-                            try { m.diffuseMap.destroy(); } catch (e) {}
+
+                    const replaceMaterial = (origMat) => {
+                        if (!origMat) return origMat;
+                        if (clonedMaterials.has(origMat)) {
+                            return clonedMaterials.get(origMat);
                         }
-                        m.diffuseMap = ddsTex;
-                        m.diffuse = new pc.Color(1, 1, 1);
-                        if (typeof m.update === 'function') m.update();
+                        if (origMat.diffuseMap && origMat.diffuseMap !== ddsTex) {
+                            oldTexturesToCheck.add(origMat.diffuseMap);
+                        }
+                        // Clone material agar perubahan tidak mencemari entitas lain yang berbagi material sama
+                        const nextMat = (typeof origMat.clone === 'function') ? origMat.clone() : origMat;
+                        nextMat.diffuseMap = ddsTex;
+                        nextMat.diffuse = new pc.Color(1, 1, 1);
+                        if (typeof nextMat.update === 'function') nextMat.update();
+                        clonedMaterials.set(origMat, nextMat);
                         appliedCount++;
+                        return nextMat;
+                    };
+
+                    if (Array.isArray(mi.material)) {
+                        mi.material = mi.material.map(replaceMaterial);
+                    } else {
+                        mi.material = replaceMaterial(mi.material);
                     }
                 }
             }
         }
 
+        // Hancurkan tekstur lama hanya jika tidak lagi dipakai oleh material/entitas lain di scene
+        oldTexturesToCheck.forEach((oldTex) => {
+            if (oldTex && oldTex !== ddsTex && !isTextureStillReferencedInScene(oldTex, null)) {
+                if (typeof oldTex.destroy === 'function') {
+                    try { oldTex.destroy(); } catch (e) {}
+                }
+            }
+        });
+
         targetEntity._ddsTextureName = fileName || 'texture.dds';
         return appliedCount;
     }
 
-    function importDdsFile(file) {
-        if (!file) return;
-        const pcApp = getAppSafe();
-        const st = getStateSafe();
-
-        if (!window.VtfDdsLoader || typeof window.VtfDdsLoader.createTexture !== 'function') {
-            notifyImportError('Modul DDS Loader belum siap.');
-            return;
-        }
-        if (!pcApp || !pcApp.graphicsDevice) {
-            notifyImportError('Graphics device PlayCanvas belum siap.');
-            return;
-        }
-
-        const target = (st && st.selected) ? st.selected : null;
-        if (!target) {
-            notifyImportError('Pilih model (VRM/GLB/Box) terlebih dahulu di layar, baru import file DDS!');
-            return;
-        }
-
-        setImportStatus('⏳ Membaca tekstur DDS: ' + file.name + '...');
-        const r = new FileReader();
-        r.onload = function (ev) {
-            try {
-                const buf = ev.target.result;
-                const ddsTex = window.VtfDdsLoader.createTexture(pcApp.graphicsDevice, buf, file.name);
-
-                if (!target) {
-                    throw new Error('Pilih model (VRM/GLB/Box) terlebih dahulu di layar, baru import file DDS!');
-                }
-
-                const count = applyDdsTextureToEntity(target, ddsTex, file.name);
-                if (typeof window.selectObject === 'function') window.selectObject(target);
-                else if (typeof selectObject === 'function') selectObject(target);
-                if (typeof window.updateTree === 'function') window.updateTree();
-                else if (typeof updateTree === 'function') updateTree();
-                if (typeof window.saveState === 'function') window.saveState();
-                else if (typeof saveState === 'function') saveState();
-
-                const fmt = ddsTex._vtfDdsFormat || 'DDS';
-                setImportStatus(
-                    '✓ Tekstur DDS (' + fmt + ', ' + ddsTex.width + 'x' + ddsTex.height + ') diterapkan ke ' +
-                    (target.name || 'objek') + ' (' + count + ' material)'
-                );
-            } catch (err) {
-                notifyImportError('Gagal membaca file DDS: ' + (err && err.message ? err.message : err));
-            }
-        };
-        r.onerror = function () {
-            notifyImportError('Gagal membaca berkas DDS dari penyimpanan.');
-        };
-        r.readAsArrayBuffer(file);
+    function resolveObjIndex(rawToken, currentCount) {
+        if (!rawToken) return -1;
+        const parsed = parseInt(rawToken, 10);
+        if (!Number.isFinite(parsed) || parsed === 0) return -1;
+        return parsed < 0 ? (currentCount + parsed) : (parsed - 1);
     }
 
     function importOBJ(file) {
@@ -133,16 +134,27 @@
                 const lines = String(e.target.result || '').split('\n');
                 const v = [], n = [], u = [], f = [];
                 lines.forEach((l) => {
-                    const p = l.trim().split(/\s+/);
-                    if (p[0] === 'v') v.push([parseFloat(p[1]) || 0, parseFloat(p[2]) || 0, parseFloat(p[3]) || 0]);
-                    else if (p[0] === 'vn') n.push([parseFloat(p[1]) || 0, parseFloat(p[2]) || 0, parseFloat(p[3]) || 0]);
-                    else if (p[0] === 'vt') u.push([parseFloat(p[1]) || 0, parseFloat(p[2]) || 0]);
-                    else if (p[0] === 'f') {
+                    const trimmed = l.trim();
+                    if (!trimmed || trimmed.startsWith('#')) return;
+                    const p = trimmed.split(/\s+/);
+                    if (p[0] === 'v') {
+                        v.push([parseFloat(p[1]) || 0, parseFloat(p[2]) || 0, parseFloat(p[3]) || 0]);
+                    } else if (p[0] === 'vn') {
+                        n.push([parseFloat(p[1]) || 0, parseFloat(p[2]) || 0, parseFloat(p[3]) || 0]);
+                    } else if (p[0] === 'vt') {
+                        u.push([parseFloat(p[1]) || 0, parseFloat(p[2]) || 0]);
+                    } else if (p[0] === 'f') {
                         const poly = p.slice(1).map((s) => {
-                            const i = s.split('/').map((x) => parseInt(x, 10) - 1);
-                            return { v: i[0], u: i[1], n: i[2] };
+                            const parts = s.split('/');
+                            return {
+                                v: resolveObjIndex(parts[0], v.length),
+                                u: resolveObjIndex(parts[1], u.length),
+                                n: resolveObjIndex(parts[2], n.length)
+                            };
                         });
-                        for (let j = 1; j < poly.length - 1; j++) f.push(poly[0], poly[j], poly[j + 1]);
+                        for (let j = 1; j < poly.length - 1; j++) {
+                            f.push(poly[0], poly[j], poly[j + 1]);
+                        }
                     }
                 });
 
@@ -153,13 +165,17 @@
                 const pos = [], norm = [], uv = [], idx = [];
                 let c = 0;
                 f.forEach((pt) => {
-                    if (v[pt.v]) {
+                    if (pt.v >= 0 && pt.v < v.length && v[pt.v]) {
                         pos.push(...v[pt.v]);
-                        norm.push(...(n[pt.n] || [0, 1, 0]));
-                        uv.push(...(u[pt.u] || [0, 0]));
+                        norm.push(...((pt.n >= 0 && pt.n < n.length && n[pt.n]) ? n[pt.n] : [0, 1, 0]));
+                        uv.push(...((pt.u >= 0 && pt.u < u.length && u[pt.u]) ? u[pt.u] : [0, 0]));
                         idx.push(c++);
                     }
                 });
+
+                if (pos.length === 0 || idx.length < 3) {
+                    throw new Error('Face OBJ tidak merujuk ke vertex yang valid.');
+                }
 
                 const m = new pc.Mesh(pcApp.graphicsDevice);
                 m.setPositions(pos);
