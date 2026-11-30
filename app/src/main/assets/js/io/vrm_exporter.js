@@ -1,5 +1,5 @@
 /* ===== VTuber Forge — js/io/vrm_exporter.js ===== */
-// Ekspor geometri mesh statis ke wadah biner GLB 2.0 (belum termasuk skeleton/blendshape VRM penuh)
+// Ekspor geometri mesh statis ke wadah biner GLB 2.0 (mempertahankan transformasi hierarki node & normal matrix)
 
 (function () {
     'use strict';
@@ -71,31 +71,54 @@
         return nodeTransform;
     }
 
-    function collectRenderMeshInstances(rootEntity) {
+    function collectRenderMeshEntries(rootEntity) {
         const list = [];
         if (!rootEntity) return list;
 
-        if (typeof rootEntity.findComponents === 'function') {
-            const comps = rootEntity.findComponents('render') || [];
-            comps.forEach((rc) => {
-                if (rc && Array.isArray(rc.meshInstances)) {
-                    rc.meshInstances.forEach((mi) => {
-                        if (mi && mi.mesh) list.push(mi);
-                    });
+        const pushComponentMeshes = (rc) => {
+            if (!rc || !Array.isArray(rc.meshInstances)) return;
+            const nodeEnt = rc.entity || rootEntity;
+            if (String(nodeEnt.name || '').indexOf('vtf_anatomy_') === 0) return;
+            rc.meshInstances.forEach((mi) => {
+                if (mi && mi.mesh) {
+                    list.push({ meshInstance: mi, entity: nodeEnt });
                 }
             });
-        } else if (rootEntity.render && Array.isArray(rootEntity.render.meshInstances)) {
-            rootEntity.render.meshInstances.forEach((mi) => {
-                if (mi && mi.mesh) list.push(mi);
-            });
+        };
+
+        if (typeof rootEntity.findComponents === 'function') {
+            const comps = rootEntity.findComponents('render') || [];
+            comps.forEach(pushComponentMeshes);
+        } else if (rootEntity.render) {
+            pushComponentMeshes(rootEntity.render);
         }
 
         return list;
     }
 
+    /**
+     * Menghitung matriks transformasi relatif dari node anak ke ruang lokal rootEntity,
+     * serta normal matrix (inverse-transpose 3x3) agar normal tetap tegak lurus pada skala non-seragam.
+     */
+    function computeRelativeTransforms(rootEntity, nodeEntity) {
+        const relMat = new pc.Mat4();
+        const normalMat = new pc.Mat4();
+
+        if (rootEntity && nodeEntity && rootEntity !== nodeEntity &&
+            typeof rootEntity.getWorldTransform === 'function' &&
+            typeof nodeEntity.getWorldTransform === 'function') {
+            const invRoot = new pc.Mat4();
+            invRoot.copy(rootEntity.getWorldTransform()).invert();
+            relMat.mul2(invRoot, nodeEntity.getWorldTransform());
+        }
+
+        normalMat.copy(relMat).invert().transpose();
+        return { relMat: relMat, normalMat: normalMat };
+    }
+
     function buildGlbMeshBuffer(entity) {
-        const meshInstances = collectRenderMeshInstances(entity);
-        if (meshInstances.length === 0) {
+        const meshEntries = collectRenderMeshEntries(entity);
+        if (meshEntries.length === 0) {
             throw new Error("Objek tidak memiliki mesh.");
         }
 
@@ -123,20 +146,32 @@
             return bvIdx;
         };
 
-        meshInstances.forEach((mi) => {
+        const tmpPos = new pc.Vec3();
+        const tmpNorm = new pc.Vec3();
+
+        meshEntries.forEach((entry) => {
+            const mi = entry.meshInstance;
+            const nodeEnt = entry.entity;
             if (!mi || !mi.mesh || !mi.mesh.getPositions || !mi.mesh.getIndices) return;
             const pos = mi.mesh.getPositions();
             const indices = mi.mesh.getIndices();
             if (!pos || !indices || pos.length < 3 || indices.length < 3) return;
 
-            const posArr = new Float32Array(pos);
+            const { relMat, normalMat } = computeRelativeTransforms(entity, nodeEnt);
+            const posArr = new Float32Array(pos.length);
             const vCount = Math.floor(posArr.length / 3);
             let minX = Infinity, minY = Infinity, minZ = Infinity;
             let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+
             for (let i = 0; i < vCount; i++) {
-                const x = posArr[i * 3], y = posArr[i * 3 + 1], z = posArr[i * 3 + 2];
-                if (x < minX) minX = x; if (y < minY) minY = y; if (z < minZ) minZ = z;
-                if (x > maxX) maxX = x; if (y > maxY) maxY = y; if (z > maxZ) maxZ = z;
+                tmpPos.set(pos[i * 3] || 0, pos[i * 3 + 1] || 0, pos[i * 3 + 2] || 0);
+                relMat.transformPoint(tmpPos, tmpPos);
+                posArr[i * 3] = tmpPos.x;
+                posArr[i * 3 + 1] = tmpPos.y;
+                posArr[i * 3 + 2] = tmpPos.z;
+
+                if (tmpPos.x < minX) minX = tmpPos.x; if (tmpPos.y < minY) minY = tmpPos.y; if (tmpPos.z < minZ) minZ = tmpPos.z;
+                if (tmpPos.x > maxX) maxX = tmpPos.x; if (tmpPos.y > maxY) maxY = tmpPos.y; if (tmpPos.z > maxZ) maxZ = tmpPos.z;
             }
 
             const posBv = appendBufferChunk(posArr, 34962);
@@ -155,7 +190,19 @@
             if (typeof mi.mesh.getNormals === 'function') {
                 const nrm = mi.mesh.getNormals();
                 if (nrm && nrm.length >= vCount * 3) {
-                    const nrmArr = new Float32Array(nrm.slice(0, vCount * 3));
+                    const nrmArr = new Float32Array(vCount * 3);
+                    for (let i = 0; i < vCount; i++) {
+                        tmpNorm.set(nrm[i * 3] || 0, nrm[i * 3 + 1] || 0, nrm[i * 3 + 2] || 0);
+                        normalMat.transformVector(tmpNorm, tmpNorm);
+                        if (tmpNorm.lengthSq() > 1e-10) {
+                            tmpNorm.normalize();
+                        } else {
+                            tmpNorm.set(0, 1, 0);
+                        }
+                        nrmArr[i * 3] = tmpNorm.x;
+                        nrmArr[i * 3 + 1] = tmpNorm.y;
+                        nrmArr[i * 3 + 2] = tmpNorm.z;
+                    }
                     const nrmBv = appendBufferChunk(nrmArr, 34962);
                     const nrmAcc = accessors.length;
                     accessors.push({
@@ -195,6 +242,7 @@
             });
 
             meshesGltf.push({
+                name: (nodeEnt && nodeEnt.name) ? nodeEnt.name : undefined,
                 primitives: [{
                     attributes: attributes,
                     indices: idxAcc
@@ -206,19 +254,23 @@
             throw new Error("Tidak ada geometri mesh valid untuk di-export ke GLB.");
         }
 
+        // Semua sub-mesh sudah di-bake ke ruang lokal rootEntity; simpan transformasi root sekali pada node root
         const baseTransform = extractNodeTransform(entity);
-        const nodes = meshesGltf.map((_, i) => {
-            const nodeObj = {
-                name: (entity.name || 'Node') + '_' + i,
-                mesh: i
-            };
-            if (i === 0) {
-                if (baseTransform.translation) nodeObj.translation = baseTransform.translation;
-                if (baseTransform.rotation) nodeObj.rotation = baseTransform.rotation;
-                if (baseTransform.scale) nodeObj.scale = baseTransform.scale;
-            }
-            return nodeObj;
-        });
+        const childIndices = meshesGltf.map((_, i) => i + 1);
+        const rootNode = {
+            name: entity.name || 'RootNode',
+            children: childIndices
+        };
+        if (baseTransform.translation) rootNode.translation = baseTransform.translation;
+        if (baseTransform.rotation) rootNode.rotation = baseTransform.rotation;
+        if (baseTransform.scale) rootNode.scale = baseTransform.scale;
+
+        const meshNodes = meshesGltf.map((mObj, i) => ({
+            name: mObj.name || ((entity.name || 'Part') + '_' + i),
+            mesh: i
+        }));
+
+        const nodes = [rootNode, ...meshNodes];
 
         const gltfJson = {
             asset: {
@@ -226,7 +278,7 @@
                 generator: 'VTuber Forge GLB Static Mesh Exporter'
             },
             scene: 0,
-            scenes: [{ nodes: nodes.map((_, i) => i) }],
+            scenes: [{ nodes: [0] }],
             nodes: nodes,
             meshes: meshesGltf,
             buffers: [{ byteLength: byteOffset }],
@@ -280,19 +332,17 @@
         const selected = getSelectedEntitySafe();
         if (!selected) return alert("Pilih model dulu sebelum export GLB!");
 
-        const meshInstances = collectRenderMeshInstances(selected);
-        const hasRigOrMorph = meshInstances.some((mi) => Boolean(mi.skinInstance || mi.morphInstance));
+        const meshEntries = collectRenderMeshEntries(selected);
+        const hasRigOrMorph = meshEntries.some((entry) => Boolean(entry.meshInstance.skinInstance || entry.meshInstance.morphInstance));
 
         try {
             const glbData = buildGlbMeshBuffer(selected);
             const cleanName = (selected.name || 'model').replace(/[^a-zA-Z0-9_-]/g, '_');
             const outFile = `${cleanName}_mesh.glb`;
             if (typeof window.downloadBinary === 'function') {
-                window.downloadBinary(outFile, glbData, 'model/gltf-binary');
-                if (hasRigOrMorph) {
-                    setExportStatus("✓ Export GLB statis selesai (catatan: tulang/morph VRM belum disertakan).");
-                } else {
-                    setExportStatus("✓ Export GLB selesai: " + outFile);
+                const ok = window.downloadBinary(outFile, glbData, 'model/gltf-binary');
+                if (ok && hasRigOrMorph) {
+                    setExportStatus("⏳ Menyimpan GLB statis (catatan: tulang/morph VRM tidak disertakan)...");
                 }
             } else {
                 throw new Error("Helper downloadBinary belum siap.");
@@ -303,7 +353,6 @@
         }
     }
 
-    // Pertahankan alias exportVRM demi kompatibilitas pemanggil UI lama
     window.exportGLB = exportGLB;
     window.exportVRM = exportGLB;
 
