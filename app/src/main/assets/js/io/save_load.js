@@ -79,17 +79,31 @@
 
             const jsonStr = serializeScene(true);
             const filename = `vtuber_scene_${Date.now()}.json`;
-            if (typeof window.downloadNative === 'function') {
-                window.downloadNative(filename, jsonStr);
+
+            if (typeof window.downloadNative !== 'function') {
+                setSaveLoadStatus("⚠ Helper penyimpanan tidak tersedia.");
+                return false;
             }
-            if (hasRigged) {
+
+            const started = window.downloadNative(filename, jsonStr, 'application/json;charset=utf-8');
+            if (!started) {
+                setSaveLoadStatus("⚠ Gagal memulai penyimpanan scene: " + filename);
+                return false;
+            }
+
+            // Status akhir penyimpanan native akan dilaporkan oleh listener event `nativeSaveResult`.
+            // Untuk jalur non-bridge (fallback browser), berikan catatan tambahan jika ada model VRM.
+            const usesAsyncNativeBridge = Boolean(
+                window.VTuberNativeBridge && typeof window.VTuberNativeBridge.postMessage === 'function'
+            );
+            if (!usesAsyncNativeBridge && hasRigged) {
                 setSaveLoadStatus(`✓ State pose/ekspresi VRM & scene disimpan: ${filename} (muat ulang file .VRM/.GLB dulu sebelum Load JSON)`);
-            } else {
-                setSaveLoadStatus("✓ Scene disimpan: " + filename);
             }
+            return true;
         } catch (e) {
             logSaveLoad("Save scene error: " + e.message);
             setSaveLoadStatus("⚠ Gagal menyimpan scene: " + e.message);
+            return false;
         }
     }
     window.triggerSaveScene = triggerSaveScene;
@@ -137,7 +151,6 @@
                     const st = getSceneStateSafe();
                     const hasLiveVrm = st && Array.isArray(st.objects) && st.objects.some(o => o && (o._isGLB || o._isVtfModelRoot));
 
-                    // Jika JSON berisi state VRM dan model VRM sudah dimuat di scene, terapkan pose & ekspresinya langsung
                     if (hasVrmSnapshot && hasLiveVrm && typeof window.applySnapshotOverlayToLoadedModels === 'function') {
                         const applied = window.applySnapshotOverlayToLoadedModels(text);
                         if (applied > 0) {
@@ -175,10 +188,14 @@
                     ? logs.join('\n')
                     : ("VTuber Forge Log — " + new Date().toISOString() + "\n(Kosong)");
                 const filename = `vtuber_debug_${Date.now()}.log`;
-                if (typeof window.downloadNative === 'function') {
-                    window.downloadNative(filename, content);
+                if (typeof window.downloadNative !== 'function') {
+                    setSaveLoadStatus("⚠ Helper penyimpanan log tidak tersedia.");
+                    return;
                 }
-                setSaveLoadStatus("✓ Debug log disimpan: " + filename);
+                const ok = window.downloadNative(filename, content, 'text/plain;charset=utf-8');
+                if (!ok) {
+                    setSaveLoadStatus("⚠ Gagal menyimpan debug log: " + filename);
+                }
             };
         }
     }
