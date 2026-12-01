@@ -6,9 +6,10 @@ pub mod playcanvas_core;
 use glow::HasContext;
 use khronos_egl as egl;
 use playcanvas_core::{
-    Application, BlendType, CameraComponent, Color, CullMode, GraphicsBackend, IndexData,
-    LightComponent, LightType, Logger, Mat4, Mesh, Quat, RenderBackend, RenderComponent, Scene,
-    SceneLightUniform, Shader, StandardMaterial, Vec3, Vertex,
+    AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
+    GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
+    RenderBackend, RenderComponent, Scene, SceneLightUniform, Shader, StandardMaterial, Texture,
+    Vec3, Vertex,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -17,165 +18,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // ============================================================================
-// 1. HELPER MATEMATIKA PROYEKSI GLES3
-// ============================================================================
-fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
-    let mut out = [0.0f32; 16];
-    for col in 0..4 {
-        for row in 0..4 {
-            out[col * 4 + row] = a.data[0 * 4 + row] * b.data[col * 4 + 0]
-                + a.data[1 * 4 + row] * b.data[col * 4 + 1]
-                + a.data[2 * 4 + row] * b.data[col * 4 + 2]
-                + a.data[3 * 4 + row] * b.data[col * 4 + 3];
-        }
-    }
-    Mat4 { data: out }
-}
-
-fn mat4_perspective_gl(fov_deg: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
-    let f = 1.0 / (fov_deg.to_radians() * 0.5).tan();
-    let nf = 1.0 / (near - far);
-    Mat4 {
-        data: [
-            f / aspect, 0.0, 0.0, 0.0,
-            0.0, f, 0.0, 0.0,
-            0.0, 0.0, (far + near) * nf, -1.0,
-            0.0, 0.0, (2.0 * far * near) * nf, 0.0,
-        ],
-    }
-}
-
-// ============================================================================
-// 2. EGL CONTEXT MANAGER (Konfigurasi Optimal untuk Mali TBDR + Fallback MSAA)
-// ============================================================================
-pub struct EglContext {
-    egl_instance: egl::DynamicInstance<egl::EGL1_5>,
-    display: egl::Display,
-    context: egl::Context,
-    surface: egl::Surface,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl EglContext {
-    /// Membuat konteks EGL + GLES 3.2 di atas ANativeWindow Android
-    ///
-    /// # Safety
-    /// `native_window_ptr` harus valid selama `EglContext` hidup.
-    pub unsafe fn new(native_window_ptr: *mut c_void, width: u32, height: u32) -> Result<Self, String> {
-        let egl_instance = egl::DynamicInstance::<egl::EGL1_5>::load_required()
-            .map_err(|e| format!("Gagal memuat libEGL.so (EGL 1.5): {:?}", e))?;
-
-        let display = egl_instance
-            .get_display(egl::DEFAULT_DISPLAY)
-            .ok_or("EGL_DEFAULT_DISPLAY tidak tersedia")?;
-
-        egl_instance
-            .initialize(display)
-            .map_err(|e| format!("eglInitialize gagal: {:?}", e))?;
-
-        egl_instance
-            .bind_api(egl::OPENGL_ES_API)
-            .map_err(|e| format!("eglBindAPI(OPENGL_ES_API) gagal: {:?}", e))?;
-
-        let config_attribs_msaa2x = [
-            egl::RENDERABLE_TYPE, egl::OPENGL_ES3_BIT,
-            egl::SURFACE_TYPE, egl::WINDOW_BIT,
-            egl::RED_SIZE, 8,
-            egl::GREEN_SIZE, 8,
-            egl::BLUE_SIZE, 8,
-            egl::ALPHA_SIZE, 8,
-            egl::DEPTH_SIZE, 24,
-            egl::SAMPLE_BUFFERS, 1,
-            egl::SAMPLES, 2,
-            egl::NONE,
-        ];
-
-        let config_attribs_no_msaa = [
-            egl::RENDERABLE_TYPE, egl::OPENGL_ES3_BIT,
-            egl::SURFACE_TYPE, egl::WINDOW_BIT,
-            egl::RED_SIZE, 8,
-            egl::GREEN_SIZE, 8,
-            egl::BLUE_SIZE, 8,
-            egl::ALPHA_SIZE, 8,
-            egl::DEPTH_SIZE, 24,
-            egl::NONE,
-        ];
-
-        let config = match egl_instance.choose_first_config(display, &config_attribs_msaa2x) {
-            Ok(Some(cfg)) => cfg,
-            _ => {
-                Logger::warn("EGLConfig MSAA 2x tidak tersedia; fallback ke konfigurasi tanpa MSAA");
-                egl_instance
-                    .choose_first_config(display, &config_attribs_no_msaa)
-                    .map_err(|e| format!("eglChooseConfig fallback gagal: {:?}", e))?
-                    .ok_or("Tidak ditemukan EGLConfig GLES3 yang cocok")?
-            }
-        };
-
-        let context_attribs = [
-            egl::CONTEXT_MAJOR_VERSION, 3,
-            egl::CONTEXT_MINOR_VERSION, 2,
-            egl::NONE,
-        ];
-        let context = egl_instance
-            .create_context(display, config, None, &context_attribs)
-            .map_err(|e| format!("eglCreateContext GLES 3.2 gagal: {:?}", e))?;
-
-        let surface = egl_instance
-            .create_window_surface(display, config, native_window_ptr as egl::NativeWindowType, None)
-            .map_err(|e| format!("eglCreateWindowSurface gagal: {:?}", e))?;
-
-        egl_instance
-            .make_current(display, Some(surface), Some(surface), Some(context))
-            .map_err(|e| format!("eglMakeCurrent gagal: {:?}", e))?;
-
-        if egl_instance.swap_interval(display, 1).is_err() {
-            Logger::warn("eglSwapInterval(1) gagal; vsync mungkin tidak aktif pada compositor");
-        }
-
-        Ok(Self {
-            egl_instance,
-            display,
-            context,
-            surface,
-            width,
-            height,
-        })
-    }
-
-    pub fn swap_buffers(&self) {
-        let _ = self.egl_instance.swap_buffers(self.display, self.surface);
-    }
-
-    pub fn get_proc_address(&self, symbol: &str) -> *const c_void {
-        self.egl_instance
-            .get_proc_address(symbol)
-            .map(|f| f as *const c_void)
-            .unwrap_or(std::ptr::null())
-    }
-}
-
-impl Drop for EglContext {
-    fn drop(&mut self) {
-        let _ = self.egl_instance.make_current(self.display, None, None, None);
-        let _ = self.egl_instance.destroy_surface(self.display, self.surface);
-        let _ = self.egl_instance.destroy_context(self.display, self.context);
-        let _ = self.egl_instance.terminate(self.display);
-    }
-}
-
-// ============================================================================
-// 3. GPU RESOURCE HANDLES (VBO 32B Interleaved, IBO U16/U32, Per-Program Uniforms)
+// 3. GPU RESOURCE HANDLES (VBO 32B Interleaved, IBO U16/U32, Texture, Per-Program Uniforms)
 // ============================================================================
 struct GpuMesh {
     vao: glow::VertexArray,
-    #[allow(dead_code)]
     vbo: glow::Buffer,
-    #[allow(dead_code)]
     ibo: glow::Buffer,
     index_count: i32,
     index_type: u32,
+}
+
+struct GpuTexture {
+    texture: glow::Texture,
 }
 
 struct GpuShaderProgram {
@@ -184,6 +38,8 @@ struct GpuShaderProgram {
     u_model: Option<glow::UniformLocation>,
     u_normal_mat: Option<glow::UniformLocation>,
     u_diffuse_color: Option<glow::UniformLocation>,
+    u_diffuse_map: Option<glow::UniformLocation>,
+    u_has_diffuse_map: Option<glow::UniformLocation>,
     u_metalness: Option<glow::UniformLocation>,
     u_gloss: Option<glow::UniformLocation>,
     u_camera_pos: Option<glow::UniformLocation>,
@@ -192,6 +48,9 @@ struct GpuShaderProgram {
     u_light_color: Option<glow::UniformLocation>,
     u_light_is_dir: Option<glow::UniformLocation>,
     u_light_range: Option<glow::UniformLocation>,
+    u_fog_color: Option<glow::UniformLocation>,
+    u_fog_density: Option<glow::UniformLocation>,
+    u_fog_type: Option<glow::UniformLocation>,
 }
 
 // ============================================================================
@@ -200,7 +59,9 @@ struct GpuShaderProgram {
 pub struct Gles3MaliRenderer {
     gl: glow::Context,
     meshes: HashMap<String, GpuMesh>,
+    textures: HashMap<String, GpuTexture>,
     programs: HashMap<String, GpuShaderProgram>,
+    has_astc: bool,
     active_program: Option<glow::Program>,
     active_cull: Option<CullMode>,
     active_blend: Option<BlendType>,
@@ -233,7 +94,9 @@ impl Gles3MaliRenderer {
         Ok(Self {
             gl,
             meshes: HashMap::new(),
+            textures: HashMap::new(),
             programs: HashMap::new(),
+            has_astc,
             active_program: None,
             active_cull: None,
             active_blend: None,
@@ -243,6 +106,135 @@ impl Gles3MaliRenderer {
             ambient_light: Color::new(0.2, 0.2, 0.25, 1.0),
             primary_light: SceneLightUniform::default(),
         })
+    }
+
+    /// Mengunggah tekstur RGBA/RGB atau ASTC terkompresi (dengan mip-chain) ke GPU Mali
+    pub unsafe fn upload_texture(&mut self, tex: &Texture) -> Result<(), String> {
+        if self.textures.contains_key(&tex.name) || tex.data.is_empty() {
+            return Ok(());
+        }
+
+        let gl_tex = self.gl.create_texture()?;
+        self.gl.bind_texture(glow::TEXTURE_2D, Some(gl_tex));
+
+        let min_filter = match tex.sampler.min_filter {
+            FilterMode::Nearest => glow::NEAREST,
+            FilterMode::Linear => glow::LINEAR,
+            FilterMode::LinearMipmapLinear => {
+                if tex.mip_count > 1 {
+                    glow::LINEAR_MIPMAP_LINEAR
+                } else {
+                    glow::LINEAR
+                }
+            }
+        };
+        let mag_filter = match tex.sampler.mag_filter {
+            FilterMode::Nearest => glow::NEAREST,
+            _ => glow::LINEAR,
+        };
+        let wrap_s = match tex.sampler.address_u {
+            AddressMode::Repeat => glow::REPEAT,
+            AddressMode::ClampToEdge => glow::CLAMP_TO_EDGE,
+            AddressMode::MirroredRepeat => glow::MIRRORED_REPEAT,
+        };
+        let wrap_t = match tex.sampler.address_v {
+            AddressMode::Repeat => glow::REPEAT,
+            AddressMode::ClampToEdge => glow::CLAMP_TO_EDGE,
+            AddressMode::MirroredRepeat => glow::MIRRORED_REPEAT,
+        };
+
+        self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, min_filter as i32);
+        self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, mag_filter as i32);
+        self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap_s as i32);
+        self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, wrap_t as i32);
+
+        match tex.format {
+            PixelFormat::R8G8B8A8 => {
+                self.gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    tex.width as i32,
+                    tex.height as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&tex.data)),
+                );
+                if tex.mip_count > 1 {
+                    self.gl.generate_mipmap(glow::TEXTURE_2D);
+                }
+            }
+            PixelFormat::R8G8B8 => {
+                self.gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGB8 as i32,
+                    tex.width as i32,
+                    tex.height as i32,
+                    0,
+                    glow::RGB,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&tex.data)),
+                );
+                if tex.mip_count > 1 {
+                    self.gl.generate_mipmap(glow::TEXTURE_2D);
+                }
+            }
+            PixelFormat::Astc4x4Rgba | PixelFormat::Astc6x6Rgba => {
+                if !self.has_astc {
+                    self.gl.delete_texture(gl_tex);
+                    return Err(format!("GPU tidak mendukung ekstensi ASTC untuk '{}'", tex.name));
+                }
+                let (internal_fmt, bw, bh) = if tex.format == PixelFormat::Astc4x4Rgba {
+                    (glow::COMPRESSED_RGBA_ASTC_4x4_KHR, 4usize, 4usize)
+                } else {
+                    (glow::COMPRESSED_RGBA_ASTC_6x6_KHR, 6usize, 6usize)
+                };
+                let mut offset = 0usize;
+                for level in 0..tex.mip_count.max(1) {
+                    let mip_w = (tex.width >> level).max(1) as usize;
+                    let mip_h = (tex.height >> level).max(1) as usize;
+                    let byte_size = ((mip_w + bw - 1) / bw) * ((mip_h + bh - 1) / bh) * 16;
+                    if offset + byte_size > tex.data.len() {
+                        break;
+                    }
+                    self.gl.compressed_tex_image_2d(
+                        glow::TEXTURE_2D,
+                        level as i32,
+                        internal_fmt as i32,
+                        mip_w as i32,
+                        mip_h as i32,
+                        0,
+                        byte_size as i32,
+                        glow::CompressedPixelUnpackData::Slice(&tex.data[offset..offset + byte_size]),
+                    );
+                    offset += byte_size;
+                }
+            }
+            other => {
+                self.gl.delete_texture(gl_tex);
+                return Err(format!("Format tekstur {:?} belum didukung pada backend GLES3", other));
+            }
+        }
+
+        self.gl.bind_texture(glow::TEXTURE_2D, None);
+        self.textures.insert(tex.name.clone(), GpuTexture { texture: gl_tex });
+        Ok(())
+    }
+
+    pub unsafe fn destroy_all(&mut self) {
+        for (_, mesh) in self.meshes.drain() {
+            self.gl.delete_vertex_array(mesh.vao);
+            self.gl.delete_buffer(mesh.vbo);
+            self.gl.delete_buffer(mesh.ibo);
+        }
+        for (_, tex) in self.textures.drain() {
+            self.gl.delete_texture(tex.texture);
+        }
+        for (_, prog) in self.programs.drain() {
+            self.gl.delete_program(prog.program);
+        }
     }
 
     pub unsafe fn upload_mesh(&mut self, mesh: &Mesh) -> Result<(), String> {
@@ -375,6 +367,8 @@ impl Gles3MaliRenderer {
         let u_model = self.gl.get_uniform_location(program, "matrix_model");
         let u_normal_mat = self.gl.get_uniform_location(program, "matrix_normal");
         let u_diffuse_color = self.gl.get_uniform_location(program, "u_diffuseColor");
+        let u_diffuse_map = self.gl.get_uniform_location(program, "u_diffuseMap");
+        let u_has_diffuse_map = self.gl.get_uniform_location(program, "u_hasDiffuseMap");
         let u_metalness = self.gl.get_uniform_location(program, "u_metalness");
         let u_gloss = self.gl.get_uniform_location(program, "u_gloss");
         let u_camera_pos = self.gl.get_uniform_location(program, "u_cameraPos");
@@ -383,6 +377,9 @@ impl Gles3MaliRenderer {
         let u_light_color = self.gl.get_uniform_location(program, "u_lightColor");
         let u_light_is_dir = self.gl.get_uniform_location(program, "u_lightIsDir");
         let u_light_range = self.gl.get_uniform_location(program, "u_lightRange");
+        let u_fog_color = self.gl.get_uniform_location(program, "u_fogColor");
+        let u_fog_density = self.gl.get_uniform_location(program, "u_fogDensity");
+        let u_fog_type = self.gl.get_uniform_location(program, "u_fogType");
 
         self.programs.insert(
             shader.name.clone(),
@@ -392,6 +389,8 @@ impl Gles3MaliRenderer {
                 u_model,
                 u_normal_mat,
                 u_diffuse_color,
+                u_diffuse_map,
+                u_has_diffuse_map,
                 u_metalness,
                 u_gloss,
                 u_camera_pos,
@@ -400,6 +399,9 @@ impl Gles3MaliRenderer {
                 u_light_color,
                 u_light_is_dir,
                 u_light_range,
+                u_fog_color,
+                u_fog_density,
+                u_fog_type,
             },
         );
         Ok(())
@@ -442,7 +444,7 @@ impl RenderBackend for Gles3MaliRenderer {
         mesh: &Mesh,
         material: &StandardMaterial,
         shader: &Shader,
-        _scene: &Scene,
+        scene: &Scene,
         world_matrix: &Mat4,
     ) {
         let Some(gpu_mesh) = self.meshes.get(&mesh.name) else {
@@ -508,6 +510,22 @@ impl RenderBackend for Gles3MaliRenderer {
                 let d = material.diffuse;
                 self.gl.uniform_4_f32(Some(loc), d.r, d.g, d.b, d.a);
             }
+            let bound_tex = material
+                .diffuse_map
+                .as_ref()
+                .and_then(|t| self.textures.get(&t.name));
+            if let Some(gpu_tex) = bound_tex {
+                self.gl.active_texture(glow::TEXTURE0);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(gpu_tex.texture));
+                if let Some(loc) = &gpu_prog.u_diffuse_map {
+                    self.gl.uniform_1_i32(Some(loc), 0);
+                }
+                if let Some(loc) = &gpu_prog.u_has_diffuse_map {
+                    self.gl.uniform_1_f32(Some(loc), 1.0);
+                }
+            } else if let Some(loc) = &gpu_prog.u_has_diffuse_map {
+                self.gl.uniform_1_f32(Some(loc), 0.0);
+            }
             if let Some(loc) = &gpu_prog.u_metalness {
                 self.gl.uniform_1_f32(Some(loc), material.metalness);
             }
@@ -542,6 +560,26 @@ impl RenderBackend for Gles3MaliRenderer {
             }
             if let Some(loc) = &gpu_prog.u_light_range {
                 self.gl.uniform_1_f32(Some(loc), self.primary_light.range);
+            }
+            if let Some(loc) = &gpu_prog.u_fog_color {
+                self.gl.uniform_3_f32(
+                    Some(loc),
+                    scene.fog_color.r,
+                    scene.fog_color.g,
+                    scene.fog_color.b,
+                );
+            }
+            if let Some(loc) = &gpu_prog.u_fog_density {
+                self.gl.uniform_1_f32(Some(loc), scene.fog_density);
+            }
+            if let Some(loc) = &gpu_prog.u_fog_type {
+                let fog_id = match scene.fog_type {
+                    FogType::None => 0.0,
+                    FogType::Linear => 1.0,
+                    FogType::Exp => 2.0,
+                    FogType::Exp2 => 3.0,
+                };
+                self.gl.uniform_1_f32(Some(loc), fog_id);
             }
 
             self.gl.bind_vertex_array(Some(gpu_mesh.vao));
@@ -624,13 +662,84 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                 if let Some(window) = android_app.native_window() {
                     let w = window.width().max(1) as u32;
                     let h = window.height().max(1) as u32;
+                    let win_ptr = window.ptr().as_ptr().cast::<c_void>();
                     unsafe {
-                        match EglContext::new(window.ptr().as_ptr(), w, h) {
+                        if let Some(mut old_ren) = renderer.take() {
+                            old_ren.destroy_all();
+                        }
+                        egl_ctx = None;
+
+                        match EglContext::new(win_ptr, w, h) {
                             Ok(egl) => match Gles3MaliRenderer::new(&egl) {
                                 Ok(mut ren) => {
                                     if let Err(e) = ren.upload_mesh(&sphere_mesh) {
                                         Logger::error(&format!("Mesh upload gagal: {}", e));
                                     }
+                                    for shader in engine.shaders.values() {
+                                        if let Err(e) = ren.compile_shader(shader) {
+                                            Logger::error(&format!("Shader compile gagal: {}", e));
+                                        }
+                                    }
+                                    renderer = Some(ren);
+                                    egl_ctx = Some(egl);
+                                }
+                                Err(e) => Logger::error(&format!("Gles3MaliRenderer init gagal: {}", e)),
+                            },
+                            Err(e) => Logger::error(&format!("EglContext init gagal: {}", e)),
+                        }
+                    }
+                }
+            }
+            PollEvent::Main(MainEvent::WindowResized { .. }) => {
+                if let (Some(window), Some(egl), Some(ren)) =
+                    (android_app.native_window(), &mut egl_ctx, &mut renderer)
+                {
+                    egl.width = window.width().max(1) as u32;
+                    egl.height = window.height().max(1) as u32;
+                    ren.aspect_ratio = egl.width as f32 / egl.height as f32;
+                    unsafe {
+                        ren.gl.viewport(0, 0, egl.width as i32, egl.height as i32);
+                    }
+                }
+            }
+            PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
+                if let Some(mut old_ren) = renderer.take() {
+                    unsafe {
+                        old_ren.destroy_all();
+                    }
+                }
+                egl_ctx = None;
+            }
+            PollEvent::Main(MainEvent::Destroy) => {
+                if let Some(mut old_ren) = renderer.take() {
+                    unsafe {
+                        old_ren.destroy_all();
+                    }
+                }
+                egl_ctx = None;
+                running = false;
+            }
+            _ => {}
+        });
+
+        // Tangani tombol Back Android secara aman tanpa meminjam `android_app` di dalam closure
+        let mut should_finish = false;
+        if let Ok(mut iter) = android_app.input_events_iter() {
+            while iter.next(|event| match event {
+                InputEvent::KeyEvent(key_event)
+                    if key_event.key_code() == Keycode::Back
+                        && key_event.action() == KeyAction::Up =>
+                {
+                    should_finish = true;
+                    InputStatus::Handled
+                }
+                _ => InputStatus::Unhandled,
+            }) {}
+        }
+        if should_finish {
+            Logger::info("Tombol Back ditekan; menutup NativeActivity Rust.");
+            running = false;
+        }
                                     for shader in engine.shaders.values() {
                                         if let Err(e) = ren.compile_shader(shader) {
                                             Logger::error(&format!("Shader compile gagal: {}", e));
