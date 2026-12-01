@@ -1427,31 +1427,31 @@ impl Application {
             render_queue: Vec::with_capacity(64),
             next_entity_id: 1,
             time: 0.0,
-        };
-
-        // Mobile PBR Shader (#version 300 es) dengan matrix_normal, highp specular (anti FP16 banding),
-        // ambient_light environment tint, dan omni distance attenuation.
+        // Mobile PBR Shader (#version 300 es) dengan matrix_normal, tekstur diffuse (ASTC/RGBA),
+        // highp specular (anti FP16 banding), ambient_light tint, omni attenuation, & dynamic scene fog.
         let vs = r#"#version 300 es
 layout(location = 0) in highp vec3 vertex_position;
 layout(location = 1) in mediump vec3 vertex_normal;
+layout(location = 2) in mediump vec2 vertex_uv;
 
 uniform highp mat4 matrix_mvp;
 uniform highp mat4 matrix_model;
 uniform mediump mat3 matrix_normal;
 out mediump vec3 v_normal;
 out highp vec3 v_worldPos;
+out mediump vec2 v_uv;
 
 void main() {
     v_normal = matrix_normal * vertex_normal;
+    v_uv = vertex_uv;
     highp vec4 wp = matrix_model * vec4(vertex_position, 1.0);
     v_worldPos = wp.xyz;
     gl_Position = matrix_mvp * vec4(vertex_position, 1.0);
 }"#;
 
         let fs = format!(
-            "#version 300 es\nprecision mediump float;\nin mediump vec3 v_normal;\nin highp vec3 v_worldPos;\nuniform mediump vec4 u_diffuseColor;\nuniform mediump float u_metalness;\nuniform mediump float u_gloss;\nuniform highp vec3 u_cameraPos;\nuniform mediump vec3 u_ambientColor;\nuniform highp vec3 u_lightPosOrDir;\nuniform mediump vec3 u_lightColor;\nuniform mediump float u_lightIsDir;\nuniform highp float u_lightRange;\nout mediump vec4 fragColor;\n{}\n{}\n{}\nvoid main() {{\n    mediump vec3 N = normalize(v_normal);\n    mediump vec3 V = normalize(u_cameraPos - v_worldPos);\n    highp vec3 toLight = u_lightPosOrDir - v_worldPos;\n    highp float lightDist = length(toLight);\n    mediump vec3 L = u_lightIsDir > 0.5 ? normalize(u_lightPosOrDir) : normalize(toLight);\n    mediump float atten = u_lightIsDir > 0.5 ? 1.0 : float(1.0 / (1.0 + (lightDist * lightDist) / max(u_lightRange * u_lightRange, 0.001)));\n    mediump vec3 H = normalize(L + V);\n    mediump float ndotl = max(dot(N, L), 0.0);\n    highp float ndoth = max(dot(N, H), 0.0);\n    mediump float vdoth = max(dot(V, H), 0.0);\n    mediump vec3 f0 = mix(vec3(0.04), u_diffuseColor.rgb, u_metalness);\n    mediump vec3 fresnel = getFresnel(vdoth, u_gloss, f0);\n    highp float shininess = mix(8.0, 128.0, u_gloss);\n    mediump vec3 radiance = u_lightColor * atten;\n    mediump vec3 specular = fresnel * float(pow(ndoth, shininess)) * radiance;\n    mediump vec3 baseDiffuse = u_diffuseColor.rgb * radiance * (1.0 - u_metalness * 0.85) * ndotl;\n    mediump vec3 ambientTerm = u_ambientColor * (u_diffuseColor.rgb * (1.0 - u_metalness * 0.7) + f0 * 0.65);\n    highp float dist = length(u_cameraPos - v_worldPos);\n    mediump vec3 lit = addFog(ambientTerm + baseDiffuse + specular, dist, vec3(0.0), 0.01);\n    fragColor = vec4(min(gammaCorrectOutput(lit), vec3(1.0)), u_diffuseColor.a);\n}}",
+            "#version 300 es\nprecision mediump float;\nin mediump vec3 v_normal;\nin highp vec3 v_worldPos;\nin mediump vec2 v_uv;\nuniform mediump vec4 u_diffuseColor;\nuniform sampler2D u_diffuseMap;\nuniform mediump float u_hasDiffuseMap;\nuniform mediump float u_metalness;\nuniform mediump float u_gloss;\nuniform highp vec3 u_cameraPos;\nuniform mediump vec3 u_ambientColor;\nuniform highp vec3 u_lightPosOrDir;\nuniform mediump vec3 u_lightColor;\nuniform mediump float u_lightIsDir;\nuniform highp float u_lightRange;\nuniform mediump vec3 u_fogColor;\nuniform mediump float u_fogDensity;\nuniform mediump float u_fogType;\nout mediump vec4 fragColor;\n{}\n{}\nvoid main() {{\n    mediump vec4 albedo = u_diffuseColor;\n    if (u_hasDiffuseMap > 0.5) {{\n        albedo *= texture(u_diffuseMap, v_uv);\n    }}\n    mediump vec3 N = normalize(v_normal);\n    mediump vec3 V = normalize(u_cameraPos - v_worldPos);\n    highp vec3 toLight = u_lightPosOrDir - v_worldPos;\n    highp float lightDist = length(toLight);\n    mediump vec3 L = u_lightIsDir > 0.5 ? normalize(u_lightPosOrDir) : normalize(toLight);\n    mediump float atten = u_lightIsDir > 0.5 ? 1.0 : float(1.0 / (1.0 + (lightDist * lightDist) / max(u_lightRange * u_lightRange, 0.001)));\n    mediump vec3 H = normalize(L + V);\n    mediump float ndotl = max(dot(N, L), 0.0);\n    highp float ndoth = max(dot(N, H), 0.0);\n    mediump float vdoth = max(dot(V, H), 0.0);\n    mediump vec3 f0 = mix(vec3(0.04), albedo.rgb, u_metalness);\n    mediump vec3 fresnel = getFresnel(vdoth, u_gloss, f0);\n    highp float shininess = mix(8.0, 128.0, u_gloss);\n    highp float specPow = pow(ndoth, shininess);\n    mediump vec3 radiance = u_lightColor * atten;\n    mediump vec3 specular = fresnel * specPow * radiance;\n    mediump vec3 baseDiffuse = albedo.rgb * radiance * (1.0 - u_metalness * 0.85) * ndotl;\n    mediump vec3 ambientTerm = u_ambientColor * (albedo.rgb * (1.0 - u_metalness * 0.7) + f0 * 0.65);\n    mediump vec3 lit = ambientTerm + baseDiffuse + specular;\n    if (u_fogType > 0.5) {{\n        highp float dist = length(u_cameraPos - v_worldPos);\n        mediump float fogFactor = 1.0;\n        if (u_fogType < 1.5) {{\n            fogFactor = clamp(1.0 - dist * u_fogDensity, 0.0, 1.0);\n        }} else if (u_fogType < 2.5) {{\n            fogFactor = clamp(exp(-dist * u_fogDensity), 0.0, 1.0);\n        }} else {{\n            mediump float d = dist * u_fogDensity;\n            fogFactor = clamp(exp2(-d * d * 1.442695), 0.0, 1.0);\n        }}\n        lit = mix(u_fogColor, lit, fogFactor);\n    }}\n    fragColor = vec4(min(gammaCorrectOutput(lit), vec3(1.0)), albedo.a);\n}}",
             ShaderChunks::get_chunk("fresnelSchlickPS"),
-            ShaderChunks::get_chunk("fogExp2PS"),
             ShaderChunks::get_chunk("gamma2_0ApproxPS")
         );
         let pbr_shader = Shader::new("StandardPBRMobile", vs, &fs);
@@ -1496,16 +1496,10 @@ void main() {
         self.time += dt;
         self.events.fire("update", &format!("dt={:.4}", dt));
 
-        let move_speed = if self.input.is_key_pressed(KeyCode::W) || self.input.is_pad_pressed(PadButton::RShoulder1) {
-            6.0
-        } else {
-            1.5
-        };
-
         let mut active_listener_pos = Vec3::ZERO;
         let mut listener_found = false;
 
-        for entity in &mut self.entities {
+        for entity in &self.entities {
             if !entity.enabled {
                 continue;
             }
@@ -1513,10 +1507,7 @@ void main() {
             if entity.camera.is_some() && !listener_found {
                 active_listener_pos = entity.position;
                 listener_found = true;
-            }
-
-            if entity.render.is_some() {
-                entity.translate(0.0, 0.0, move_speed * dt);
+                break;
             }
         }
 
