@@ -1,12 +1,11 @@
 //! Backend GLES 3.2 Native untuk ARM Mali-G73 MP3 (Valhall TBDR)
 //! Menggunakan `glow` + `khronos-egl` + `android-activity`.
 
-#[path = "playcanvas_core.rs"]
-pub mod pc_core;
+pub mod playcanvas_core;
 
 use glow::HasContext;
 use khronos_egl as egl;
-use pc_core::{
+use playcanvas_core::{
     Application, BlendType, CameraComponent, Color, CullMode, GraphicsBackend, IndexData,
     LightComponent, LightType, Logger, Mat4, Mesh, Quat, RenderBackend, RenderComponent, Scene,
     SceneLightUniform, Shader, StandardMaterial, Vec3, Vertex,
@@ -47,7 +46,7 @@ fn mat4_perspective_gl(fov_deg: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
 }
 
 // ============================================================================
-// 2. EGL CONTEXT MANAGER (Konfigurasi Optimal untuk Mali TBDR + MSAA 2x)
+// 2. EGL CONTEXT MANAGER (Konfigurasi Optimal untuk Mali TBDR + Fallback MSAA)
 // ============================================================================
 pub struct EglContext {
     egl_instance: egl::DynamicInstance<egl::EGL1_5>,
@@ -79,7 +78,7 @@ impl EglContext {
             .bind_api(egl::OPENGL_ES_API)
             .map_err(|e| format!("eglBindAPI(OPENGL_ES_API) gagal: {:?}", e))?;
 
-        let config_attribs = [
+        let config_attribs_msaa2x = [
             egl::RENDERABLE_TYPE, egl::OPENGL_ES3_BIT,
             egl::SURFACE_TYPE, egl::WINDOW_BIT,
             egl::RED_SIZE, 8,
@@ -92,10 +91,27 @@ impl EglContext {
             egl::NONE,
         ];
 
-        let config = egl_instance
-            .choose_first_config(display, &config_attribs)
-            .map_err(|e| format!("eglChooseConfig gagal: {:?}", e))?
-            .ok_or("Tidak ditemukan EGLConfig GLES3 yang cocok")?;
+        let config_attribs_no_msaa = [
+            egl::RENDERABLE_TYPE, egl::OPENGL_ES3_BIT,
+            egl::SURFACE_TYPE, egl::WINDOW_BIT,
+            egl::RED_SIZE, 8,
+            egl::GREEN_SIZE, 8,
+            egl::BLUE_SIZE, 8,
+            egl::ALPHA_SIZE, 8,
+            egl::DEPTH_SIZE, 24,
+            egl::NONE,
+        ];
+
+        let config = match egl_instance.choose_first_config(display, &config_attribs_msaa2x) {
+            Ok(Some(cfg)) => cfg,
+            _ => {
+                Logger::warn("EGLConfig MSAA 2x tidak tersedia; fallback ke konfigurasi tanpa MSAA");
+                egl_instance
+                    .choose_first_config(display, &config_attribs_no_msaa)
+                    .map_err(|e| format!("eglChooseConfig fallback gagal: {:?}", e))?
+                    .ok_or("Tidak ditemukan EGLConfig GLES3 yang cocok")?
+            }
+        };
 
         let context_attribs = [
             egl::CONTEXT_MAJOR_VERSION, 3,
@@ -552,7 +568,8 @@ impl RenderBackend for Gles3MaliRenderer {
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(android_app: android_activity::AndroidApp) {
-    use android_activity::{MainEvent, PollEvent};
+    use android_activity::input::{InputEvent, KeyAction, Keycode};
+    use android_activity::{InputStatus, MainEvent, PollEvent};
 
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
 
@@ -638,6 +655,25 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             }
             _ => {}
         });
+
+        // Tangani tombol Back Android tanpa meminjam `android_app` di dalam closure iterator
+        let mut should_finish = false;
+        if let Ok(mut iter) = android_app.input_events_iter() {
+            while iter.next(|event| match event {
+                InputEvent::KeyEvent(key_event)
+                    if key_event.key_code() == Keycode::Back
+                        && key_event.action() == KeyAction::Up =>
+                {
+                    should_finish = true;
+                    InputStatus::Handled
+                }
+                _ => InputStatus::Unhandled,
+            }) {}
+        }
+        if should_finish {
+            Logger::info("Tombol Back ditekan; menutup NativeActivity Rust.");
+            android_app.finish();
+        }
 
         let now = Instant::now();
         let dt = (now - last_frame).as_secs_f32().min(0.1);
