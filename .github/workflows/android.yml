@@ -1,6 +1,6 @@
 name: Build APK
 
-'on':
+on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -12,7 +12,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Node.js for JS Syntax Verification
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -20,14 +20,17 @@ jobs:
       - name: Verify JS Assets Syntax
         run: |
           if [ -d "app/src/main/assets/js" ]; then
-            echo "Memeriksa sintaks seluruh modul JavaScript di app/src/main/assets/js..."
+            echo "Memeriksa sintaks seluruh modul JS di app/src/main/assets/js..."
             find app/src/main/assets/js \
               -type f -name "*.js" \
               -not -name "*.min.js" \
               -not -name "playcanvas.js" \
               -not -name "face_mesh.js" \
               -not -name "kalidokit.umd.js" \
-              -print0 | xargs -0 -n1 node --check
+              -print0 | xargs -0 -r -n1 node --check
+            echo "Semua JS lolos syntax check."
+          else
+            echo "Folder app/src/main/assets/js tidak ditemukan, skip."
           fi
 
       - name: Run DDS Decoder Unit Tests
@@ -47,19 +50,49 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018'
 
       - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+        run: yes | sdkmanager --licenses > /dev/null
 
-      - name: Verify Android SDK
+      - name: Verify Android SDK & NDK
         run: |
           sdkmanager --list_installed
           test -d "$ANDROID_SDK_ROOT/platforms/android-35"
           test -d "$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          test -d "$ANDROID_SDK_ROOT/ndk/27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> $GITHUB_ENV
+
+      - name: Set up Rust & cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            native-engine -> target
+            . -> target
+
+      - name: Build Rust Native Engine to jniLibs
+        run: |
+          if [ -f "native-engine/Cargo.toml" ]; then
+            echo "Detected Cargo.toml di native-engine/"
+            cd native-engine
+            cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
+            ls -lh ../app/src/main/jniLibs/arm64-v8a/libplaycanvas_mali_gles3.so
+          elif [ -f "Cargo.toml" ]; then
+            echo "Detected Cargo.toml di root project"
+            cargo ndk -t arm64-v8a -o ./app/src/main/jniLibs build --release
+            ls -lh ./app/src/main/jniLibs/arm64-v8a/libplaycanvas_mali_gles3.so
+          else
+            echo "ERROR: Cargo.toml tidak ditemukan (root atau native-engine/)"
+            exit 1
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
