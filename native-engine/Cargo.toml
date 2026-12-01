@@ -7,15 +7,14 @@ rust-version = "1.77"
 [lib]
 name = "playcanvas_mali_gles3"
 crate-type = ["cdylib", "rlib"]
-path = "gles3_mali_backend.rs"
+path = "src/gles3_mali_backend.rs"
 
 [[bin]]
 name = "playcanvas_sim"
-path = "playcanvas_core.rs"
+path = "src/playcanvas_core.rs"
 
 [features]
 default = []
-# Aktifkan hanya saat profiling/debugging agar hot-path bebas alokasi format!()
 trace = []
 
 [dependencies]
@@ -32,3 +31,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[profile.dev]
+panic = "unwind"
