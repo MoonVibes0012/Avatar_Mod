@@ -1,0 +1,34 @@
+[package]
+name = "playcanvas_mali_gles3"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "playcanvas_mali_gles3"
+crate-type = ["cdylib", "rlib"]
+path = "gles3_mali_backend.rs"
+
+[[bin]]
+name = "playcanvas_sim"
+path = "playcanvas_core.rs"
+
+[features]
+default = []
+# Aktifkan hanya saat profiling/debugging agar hot-path bebas alokasi format!()
+trace = []
+
+[dependencies]
+glow = "0.16"
+khronos-egl = { version = "6.0", features = ["dynamic", "1_5"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+ndk = "0.9"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
