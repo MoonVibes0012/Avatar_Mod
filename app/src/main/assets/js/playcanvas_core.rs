@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 // ============================================================================
-// 1. LOGGING, TRACING & DIAGNOSTICS (Setara dengan pc.Tracing / console)
+// 1. LOGGING, TRACING & DIAGNOSTICS (Zero-Allocation di Hot Path tanpa feature "trace")
 // ============================================================================
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TraceChannel {
@@ -30,18 +31,43 @@ impl Logger {
         eprintln!("[ERROR] {}", msg);
     }
 
+    #[inline(always)]
     pub fn trace(channel: TraceChannel, msg: &str) {
+        #[cfg(feature = "trace")]
         println!("[TRACE::{:?}] {}", channel, msg);
+        #[cfg(not(feature = "trace"))]
+        {
+            let _ = (channel, msg);
+        }
     }
 }
 
+/// Macro zero-overhead lintas-crate (`$crate::Logger`).
+/// Catatan: Saat feature `trace` nonaktif, ekspresi argumen tidak akan dievaluasi (lazy),
+/// sehingga hindari menaruh side-effect di dalam argumen `trace_log!`.
+#[macro_export]
+macro_rules! trace_log {
+    ($channel:expr, $($arg:tt)*) => {{
+        #[cfg(feature = "trace")]
+        {
+            $crate::Logger::trace($channel, &format!($($arg)*));
+        }
+        #[cfg(not(feature = "trace"))]
+        {
+            let _ = $channel;
+        }
+    }};
+}
+
 // ============================================================================
-// 2. EVENT SYSTEM (Setara dengan pc.EventHandler)
+// 2. EVENT SYSTEM (Setara dengan pc.EventHandler dengan Listener Token)
 // ============================================================================
+pub type ListenerId = usize;
 type EventCallback = Box<dyn Fn(&str)>;
 
 pub struct EventHandler {
-    callbacks: HashMap<String, Vec<EventCallback>>,
+    callbacks: HashMap<String, Vec<(ListenerId, EventCallback)>>,
+    next_id: ListenerId,
 }
 
 impl Default for EventHandler {
@@ -54,26 +80,43 @@ impl EventHandler {
     pub fn new() -> Self {
         Self {
             callbacks: HashMap::new(),
+            next_id: 1,
         }
     }
 
-    pub fn on<F>(&mut self, event_name: &str, callback: F)
+    pub fn on<F>(&mut self, event_name: &str, callback: F) -> ListenerId
     where
         F: Fn(&str) + 'static,
     {
+        let id = self.next_id;
+        self.next_id += 1;
         self.callbacks
             .entry(event_name.to_string())
             .or_default()
-            .push(Box::new(callback));
+            .push((id, Box::new(callback)));
+        id
     }
 
-    pub fn off(&mut self, event_name: &str) {
+    pub fn off(&mut self, event_name: &str, id: ListenerId) -> bool {
+        if let Some(listeners) = self.callbacks.get_mut(event_name) {
+            let initial_len = listeners.len();
+            listeners.retain(|(listener_id, _)| *listener_id != id);
+            let removed = listeners.len() != initial_len;
+            if listeners.is_empty() {
+                self.callbacks.remove(event_name);
+            }
+            return removed;
+        }
+        false
+    }
+
+    pub fn off_all(&mut self, event_name: &str) {
         self.callbacks.remove(event_name);
     }
 
     pub fn fire(&self, event_name: &str, payload: &str) {
         if let Some(listeners) = self.callbacks.get(event_name) {
-            for callback in listeners {
+            for (_, callback) in listeners {
                 callback(payload);
             }
         }
@@ -134,29 +177,70 @@ impl Vec3 {
         Self { x, y, z }
     }
 
-    pub fn length(&self) -> f32 {
-        (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
+    #[inline]
+    pub fn sub(&self, other: &Self) -> Self {
+        Self {
+            x: self.x - other.x,
+            y: self.y - other.y,
+            z: self.z - other.z,
+        }
     }
 
-    pub fn distance(&self, other: &Self) -> f32 {
+    #[inline]
+    pub fn dot(&self, other: &Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    #[inline]
+    pub fn cross(&self, other: &Self) -> Self {
+        Self {
+            x: self.y * other.z - self.z * other.y,
+            y: self.z * other.x - self.x * other.z,
+            z: self.x * other.y - self.y * other.x,
+        }
+    }
+
+    #[inline]
+    pub fn length(&self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    #[inline]
+    pub fn distance_squared(&self, other: &Self) -> f32 {
         let dx = self.x - other.x;
         let dy = self.y - other.y;
         let dz = self.z - other.z;
-        (dx * dx + dy * dy + dz * dz).sqrt()
+        dx * dx + dy * dy + dz * dz
+    }
+
+    #[inline]
+    pub fn distance(&self, other: &Self) -> f32 {
+        self.distance_squared(other).sqrt()
     }
 
     pub fn normalize(&mut self) -> &mut Self {
         let len = self.length();
-        if len > 0.0 {
+        if len > f32::EPSILON {
             let inv_len = 1.0 / len;
             self.x *= inv_len;
             self.y *= inv_len;
             self.z *= inv_len;
+        } else {
+            #[cfg(debug_assertions)]
+            Logger::warn("Vec3::normalize() called on a near-zero vector; returning unchanged.");
         }
         self
     }
 
+    #[inline]
+    pub fn normalized(&self) -> Self {
+        let mut v = *self;
+        v.normalize();
+        v
+    }
+
     pub fn lerp(a: &Self, b: &Self, t: f32) -> Self {
+        // Catatan: Mengikuti perilaku PlayCanvas, nilai `t` tidak di-clamp ke [0, 1]
         Self {
             x: a.x + (b.x - a.x) * t,
             y: a.y + (b.y - a.y) * t,
@@ -177,20 +261,20 @@ impl BoundingBox {
         Self { center, half_extents }
     }
 
-    pub fn compute_from_vertices(positions: &[f32]) -> Self {
-        if positions.len() < 3 {
-            return Self::new(Vec3::ZERO, Vec3::ZERO);
+    pub fn compute_from_vertices(vertices: &[Vertex]) -> (Self, f32) {
+        if vertices.is_empty() {
+            return (Self::new(Vec3::ZERO, Vec3::ZERO), 0.0);
         }
         let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
         let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
 
-        for chunk in positions.chunks_exact(3) {
-            min.x = min.x.min(chunk[0]);
-            min.y = min.y.min(chunk[1]);
-            min.z = min.z.min(chunk[2]);
-            max.x = max.x.max(chunk[0]);
-            max.y = max.y.max(chunk[1]);
-            max.z = max.z.max(chunk[2]);
+        for v in vertices {
+            min.x = min.x.min(v.position[0]);
+            min.y = min.y.min(v.position[1]);
+            min.z = min.z.min(v.position[2]);
+            max.x = max.x.max(v.position[0]);
+            max.y = max.y.max(v.position[1]);
+            max.z = max.z.max(v.position[2]);
         }
 
         let center = Vec3::new(
@@ -203,7 +287,16 @@ impl BoundingBox {
             (max.y - min.y) * 0.5,
             (max.z - min.z) * 0.5,
         );
-        Self { center, half_extents }
+
+        let mut max_radius_sq = 0.0f32;
+        for v in vertices {
+            let dx = v.position[0] - center.x;
+            let dy = v.position[1] - center.y;
+            let dz = v.position[2] - center.z;
+            max_radius_sq = max_radius_sq.max(dx * dx + dy * dy + dz * dz);
+        }
+
+        (Self { center, half_extents }, max_radius_sq.sqrt())
     }
 }
 
@@ -234,6 +327,19 @@ impl Quat {
             z: cx * cy * sz - sx * sy * cz,
             w: cx * cy * cz + sx * sy * sz,
         }
+    }
+
+    pub fn transform_vector(&self, v: Vec3) -> Vec3 {
+        let qv = Vec3::new(self.x, self.y, self.z);
+        let tx = 2.0 * (qv.y * v.z - qv.z * v.y);
+        let ty = 2.0 * (qv.z * v.x - qv.x * v.z);
+        let tz = 2.0 * (qv.x * v.y - qv.y * v.x);
+
+        Vec3::new(
+            v.x + self.w * tx + (qv.y * tz - qv.z * ty),
+            v.y + self.w * ty + (qv.z * tx - qv.x * tz),
+            v.z + self.w * tz + (qv.x * ty - qv.y * tx),
+        )
     }
 }
 
@@ -288,10 +394,72 @@ impl Mat4 {
             ],
         }
     }
+
+    /// Menghitung matriks normal 3x3 column-major (transpose dari inverse upper-3x3)
+    /// sehingga pencahayaan tetap akurat meski entitas memiliki skala non-uniform.
+    pub fn normal_matrix_3x3(&self) -> [f32; 9] {
+        let a00 = self.data[0];
+        let a01 = self.data[1];
+        let a02 = self.data[2];
+        let a10 = self.data[4];
+        let a11 = self.data[5];
+        let a12 = self.data[6];
+        let a20 = self.data[8];
+        let a21 = self.data[9];
+        let a22 = self.data[10];
+
+        let b01 = a22 * a11 - a12 * a21;
+        let b11 = -a22 * a10 + a12 * a20;
+        let b21 = a21 * a10 - a11 * a20;
+
+        let det = a00 * b01 + a01 * b11 + a02 * b21;
+        if det.abs() < 1e-8 {
+            return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        }
+        let inv_det = 1.0 / det;
+
+        // Transpose dari inverse 3x3 (disimpan dalam urutan column-major)
+        [
+            b01 * inv_det,
+            b11 * inv_det,
+            b21 * inv_det,
+            (-a22 * a01 + a02 * a21) * inv_det,
+            (a22 * a00 - a02 * a20) * inv_det,
+            (-a21 * a00 + a01 * a20) * inv_det,
+            (a12 * a01 - a02 * a11) * inv_det,
+            (-a12 * a00 + a02 * a10) * inv_det,
+            (a11 * a00 - a01 * a10) * inv_det,
+        ]
+    }
+
+    /// Right-handed OpenGL View Matrix dengan fallback anti-degenerasi bila `f` sejajar `up`
+    pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {
+        let f = target.sub(&eye).normalized();
+        let safe_up = if f.cross(&up).length() < 1e-6 {
+            Vec3::new(0.0, 0.0, 1.0)
+        } else {
+            up
+        };
+        let s = f.cross(&safe_up).normalized();
+        let u = s.cross(&f);
+
+        Self {
+            data: [
+                s.x, u.x, -f.x, 0.0,
+                s.y, u.y, -f.y, 0.0,
+                s.z, u.z, -f.z, 0.0,
+                -s.dot(&eye), -u.dot(&eye), f.dot(&eye), 1.0,
+            ],
+        }
+    }
+
+    pub fn get_translation(&self) -> Vec3 {
+        Vec3::new(self.data[12], self.data[13], self.data[14])
+    }
 }
 
 // ============================================================================
-// 4. BUFFERS, TEXTURES & MESH PRIMITIVES (Setara VertexBuffer, IndexBuffer, Texture, Mesh)
+// 4. BUFFERS, TEXTURES & MESH PRIMITIVES (32B Interleaved Vertex + U16 Index untuk Mali-G73)
 // ============================================================================
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BufferUsage {
@@ -307,6 +475,43 @@ pub enum PixelFormat {
     RGBA16F,
     RGBA32F,
     Depth32F,
+    Astc4x4Rgba,
+    Astc6x6Rgba,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FilterMode {
+    Nearest,
+    Linear,
+    LinearMipmapLinear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AddressMode {
+    Repeat,
+    ClampToEdge,
+    MirroredRepeat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SamplerState {
+    pub min_filter: FilterMode,
+    pub mag_filter: FilterMode,
+    pub address_u: AddressMode,
+    pub address_v: AddressMode,
+    pub max_anisotropy: f32,
+}
+
+impl Default for SamplerState {
+    fn default() -> Self {
+        Self {
+            min_filter: FilterMode::LinearMipmapLinear,
+            mag_filter: FilterMode::Linear,
+            address_u: AddressMode::Repeat,
+            address_v: AddressMode::Repeat,
+            max_anisotropy: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -315,8 +520,10 @@ pub struct Texture {
     pub width: u32,
     pub height: u32,
     pub format: PixelFormat,
-    pub mipmaps: bool,
+    pub mip_count: u32,
     pub cubemap: bool,
+    pub sampler: SamplerState,
+    pub data: Vec<u8>,
 }
 
 impl Texture {
@@ -326,95 +533,188 @@ impl Texture {
             width,
             height,
             format,
-            mipmaps: true,
+            mip_count: 1,
             cubemap: false,
+            sampler: SamplerState::default(),
+            data: Vec::new(),
+        }
+    }
+
+    pub fn with_compressed_data(
+        name: &str,
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        mip_count: u32,
+        data: Vec<u8>,
+    ) -> Self {
+        let mips = mip_count.max(1);
+        #[cfg(debug_assertions)]
+        {
+            let expected_min = match format {
+                PixelFormat::Astc4x4Rgba | PixelFormat::Astc6x6Rgba => {
+                    let (bw, bh) = if format == PixelFormat::Astc4x4Rgba {
+                        (4usize, 4usize)
+                    } else {
+                        (6usize, 6usize)
+                    };
+                    let mut total_bytes = 0usize;
+                    for level in 0..mips {
+                        let mip_w = (width >> level).max(1) as usize;
+                        let mip_h = (height >> level).max(1) as usize;
+                        total_bytes += ((mip_w + bw - 1) / bw) * ((mip_h + bh - 1) / bh) * 16;
+                    }
+                    total_bytes
+                }
+                _ => 0,
+            };
+            debug_assert!(
+                data.len() >= expected_min,
+                "Texture '{}' ASTC mip-chain ({} mips) data too small: {} bytes < expected {} bytes",
+                name,
+                mips,
+                data.len(),
+                expected_min
+            );
+        }
+
+        Self {
+            name: name.to_string(),
+            width,
+            height,
+            format,
+            mip_count: mips,
+            cubemap: false,
+            sampler: SamplerState::default(),
+            data,
         }
     }
 }
 
+/// 32-Byte Interleaved Vertex Layout: pas 2 vertex dalam satu 64-byte cache line Mali-G73
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vertex {
+    pub position: [f32; 3], // 12 bytes
+    pub normal: [f32; 3],   // 12 bytes
+    pub uv: [f32; 2],       // 8 bytes
+}
+
 #[derive(Debug, Clone)]
 pub struct VertexBuffer {
-    pub num_vertices: usize,
     pub usage: BufferUsage,
-    pub positions: Vec<f32>,
-    pub normals: Vec<f32>,
-    pub uvs: Vec<f32>,
+    pub vertices: Vec<Vertex>,
+}
+
+impl VertexBuffer {
+    #[inline]
+    pub fn num_vertices(&self) -> usize {
+        self.vertices.len()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum IndexData {
+    U16(Vec<u16>),
+    U32(Vec<u32>),
+}
+
+impl IndexData {
+    #[inline]
+    pub fn len(&self) -> usize {
+        match self {
+            IndexData::U16(v) => v.len(),
+            IndexData::U32(v) => v.len(),
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct IndexBuffer {
-    pub indices: Vec<u32>,
+    pub data: IndexData,
     pub usage: BufferUsage,
 }
 
+/// Gunakan `Arc<Mesh>` untuk berbagi geometri antar entitas; `.clone()` menyalin seluruh buffer vertex & index.
 #[derive(Debug, Clone)]
 pub struct Mesh {
     pub name: String,
     pub vertex_buffer: VertexBuffer,
     pub index_buffer: IndexBuffer,
     pub aabb: BoundingBox,
+    /// Radius dihitung dari pusat AABB mesh. Diasumsikan mesh di-center pada origin entity;
+    /// untuk mesh dengan offset origin, tambahkan koreksi `aabb.center` yang dirotasi ke world.
+    pub bounding_radius: f32,
 }
 
 impl Mesh {
-    pub fn new(name: &str, positions: Vec<f32>, normals: Vec<f32>, uvs: Vec<f32>, indices: Vec<u32>) -> Self {
-        let aabb = BoundingBox::compute_from_vertices(&positions);
-        let num_vertices = positions.len() / 3;
+    pub fn new(name: &str, vertices: Vec<Vertex>, indices_u32: Vec<u32>) -> Self {
+        let (aabb, bounding_radius) = BoundingBox::compute_from_vertices(&vertices);
+        let max_idx = indices_u32.iter().copied().max().unwrap_or(0);
+        let index_data = if max_idx <= u16::MAX as u32 {
+            IndexData::U16(indices_u32.into_iter().map(|i| i as u16).collect())
+        } else {
+            IndexData::U32(indices_u32)
+        };
+
         Self {
             name: name.to_string(),
             vertex_buffer: VertexBuffer {
-                num_vertices,
                 usage: BufferUsage::Static,
-                positions,
-                normals,
-                uvs,
+                vertices,
             },
             index_buffer: IndexBuffer {
-                indices,
+                data: index_data,
                 usage: BufferUsage::Static,
             },
             aabb,
+            bounding_radius,
         }
     }
 
-    /// Procedural Box Generator (Setara dengan pc.createBox)
+    #[inline]
+    pub fn world_bounding_radius(&self, scale: Vec3) -> f32 {
+        let max_scale = scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
+        self.bounding_radius * max_scale
+    }
+
     pub fn create_box(half_extents: Vec3) -> Self {
         let x = half_extents.x;
         let y = half_extents.y;
         let z = half_extents.z;
 
-        // 24 vertex (4 per sisi untuk normal & UV yang tajam)
-        let positions = vec![
-            // Front
-            -x, -y,  z,   x, -y,  z,   x,  y,  z,  -x,  y,  z,
-            // Back
-             x, -y, -z,  -x, -y, -z,  -x,  y, -z,   x,  y, -z,
-            // Top
-            -x,  y,  z,   x,  y,  z,   x,  y, -z,  -x,  y, -z,
-            // Bottom
-            -x, -y, -z,   x, -y, -z,   x, -y,  z,  -x, -y,  z,
-            // Right
-             x, -y,  z,   x, -y, -z,   x,  y, -z,   x,  y,  z,
-            // Left
-            -x, -y, -z,  -x, -y,  z,  -x,  y,  z,  -x,  y, -z,
+        let raw_pos = [
+            [-x, -y,  z], [ x, -y,  z], [ x,  y,  z], [-x,  y,  z],
+            [ x, -y, -z], [-x, -y, -z], [-x,  y, -z], [ x,  y, -z],
+            [-x,  y,  z], [ x,  y,  z], [ x,  y, -z], [-x,  y, -z],
+            [-x, -y, -z], [ x, -y, -z], [ x, -y,  z], [-x, -y,  z],
+            [ x, -y,  z], [ x, -y, -z], [ x,  y, -z], [ x,  y,  z],
+            [-x, -y, -z], [-x, -y,  z], [-x,  y,  z], [-x,  y, -z],
         ];
 
-        let normals = vec![
-            0.0, 0.0, 1.0,  0.0, 0.0, 1.0,  0.0, 0.0, 1.0,  0.0, 0.0, 1.0,
-            0.0, 0.0,-1.0,  0.0, 0.0,-1.0,  0.0, 0.0,-1.0,  0.0, 0.0,-1.0,
-            0.0, 1.0, 0.0,  0.0, 1.0, 0.0,  0.0, 1.0, 0.0,  0.0, 1.0, 0.0,
-            0.0,-1.0, 0.0,  0.0,-1.0, 0.0,  0.0,-1.0, 0.0,  0.0,-1.0, 0.0,
-            1.0, 0.0, 0.0,  1.0, 0.0, 0.0,  1.0, 0.0, 0.0,  1.0, 0.0, 0.0,
-           -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0,
+        let face_normals = [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
         ];
+        let quad_uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
-        let uvs = vec![
-            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
-            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
-            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
-            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
-            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
-            0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
-        ];
+        let mut vertices = Vec::with_capacity(24);
+        for i in 0..24 {
+            vertices.push(Vertex {
+                position: raw_pos[i],
+                normal: face_normals[i / 4],
+                uv: quad_uvs[i % 4],
+            });
+        }
 
         let mut indices = Vec::with_capacity(36);
         for face in 0..6u32 {
@@ -422,65 +722,74 @@ impl Mesh {
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
 
-        Logger::trace(TraceChannel::Mesh, "Generated Procedural Box Mesh (24 vertices, 36 indices)");
-        Self::new("BoxPrimitive", positions, normals, uvs, indices)
+        trace_log!(TraceChannel::Mesh, "Generated Procedural Box Mesh (24 interleaved vertices, 36 u16 indices)");
+        Self::new("BoxPrimitive", vertices, indices)
     }
 
-    /// Procedural Sphere Generator (Setara dengan pc.createSphere)
     pub fn create_sphere(radius: f32, latitude_bands: u32, longitude_bands: u32) -> Self {
-        let mut positions = Vec::new();
-        let mut normals = Vec::new();
-        let mut uvs = Vec::new();
-        let mut indices = Vec::new();
+        let lat_bands = latitude_bands.max(2);
+        let lon_bands = longitude_bands.max(3);
+        if latitude_bands < 2 || longitude_bands < 3 {
+            Logger::warn(&format!(
+                "create_sphere clamped degenerate bands ({}, {}) to ({}, {})",
+                latitude_bands, longitude_bands, lat_bands, lon_bands
+            ));
+        }
 
-        for lat in 0..=latitude_bands {
-            let theta = (lat as f32) * PI / (latitude_bands as f32);
+        let vert_count = ((lat_bands + 1) * (lon_bands + 1)) as usize;
+        let index_count = (lat_bands * lon_bands * 6) as usize;
+
+        let mut vertices = Vec::with_capacity(vert_count);
+        let mut indices = Vec::with_capacity(index_count);
+
+        for lat in 0..=lat_bands {
+            let theta = (lat as f32) * PI / (lat_bands as f32);
             let (sin_theta, cos_theta) = theta.sin_cos();
 
-            for lon in 0..=longitude_bands {
-                let phi = (lon as f32) * 2.0 * PI / (longitude_bands as f32) - (PI * 0.5);
+            for lon in 0..=lon_bands {
+                let phi = (lon as f32) * 2.0 * PI / (lon_bands as f32);
                 let (sin_phi, cos_phi) = phi.sin_cos();
 
                 let nx = cos_phi * sin_theta;
                 let ny = cos_theta;
                 let nz = sin_phi * sin_theta;
 
-                positions.extend_from_slice(&[nx * radius, ny * radius, nz * radius]);
-                normals.extend_from_slice(&[nx, ny, nz]);
-                uvs.extend_from_slice(&[
-                    1.0 - (lon as f32 / longitude_bands as f32),
-                    lat as f32 / latitude_bands as f32,
-                ]);
+                vertices.push(Vertex {
+                    position: [nx * radius, ny * radius, nz * radius],
+                    normal: [nx, ny, nz],
+                    uv: [
+                        1.0 - (lon as f32 / lon_bands as f32),
+                        lat as f32 / lat_bands as f32,
+                    ],
+                });
             }
         }
 
-        for lat in 0..latitude_bands {
-            for lon in 0..longitude_bands {
-                let first = lat * (longitude_bands + 1) + lon;
-                let second = first + longitude_bands + 1;
+        for lat in 0..lat_bands {
+            for lon in 0..lon_bands {
+                let first = lat * (lon_bands + 1) + lon;
+                let second = first + lon_bands + 1;
                 indices.extend_from_slice(&[first + 1, second, first, first + 1, second + 1, second]);
             }
         }
 
-        Logger::trace(
+        trace_log!(
             TraceChannel::Mesh,
-            &format!(
-                "Generated Procedural Sphere Mesh ({} vertices, {} indices)",
-                positions.len() / 3,
-                indices.len()
-            ),
+            "Generated Procedural Sphere Mesh ({} interleaved vertices, {} indices)",
+            vertices.len(),
+            indices.len()
         );
-        Self::new("SpherePrimitive", positions, normals, uvs, indices)
+        Self::new("SpherePrimitive", vertices, indices)
     }
 }
 
 // ============================================================================
-// 5. GRAPHICS DEVICE, SHADER CHUNKS & MATERIAL (WebGL2 / WebGPU / Clustered PBR)
+// 5. GRAPHICS DEVICE, SHADER CHUNKS, MATERIAL & RENDER BACKEND TRAIT
 // ============================================================================
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GraphicsBackend {
-    WebGL2,
-    WebGPU,
+    GLES3,
+    Vulkan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -491,12 +800,12 @@ pub enum CullMode {
     FrontAndBack,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BlendType {
-    None,
-    Normal,
-    Additive,
-    Multiply,
+    None = 0,
+    Normal = 1,
+    Additive = 2,
+    Multiply = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -507,17 +816,17 @@ pub enum FogType {
     Exp2,
 }
 
-/// Library potongan shader bawaan (Setara dengan pc.shaderChunks)
+/// Potongan shader yang dioptimalkan untuk arsitektur ARM Mali Valhall (GLSL ES 3.00 mediump)
 pub struct ShaderChunks;
 
 impl ShaderChunks {
     pub fn get_chunk(name: &str) -> &'static str {
         match name {
-            "fresnelSchlickPS" => "vec3 getFresnel(float cosTheta, float gloss, vec3 specularity) { float fresnel = pow(1.0 - max(cosTheta, 0.0), 5.0); return specularity + (max(vec3(gloss * gloss), specularity) - specularity) * fresnel; }",
-            "fogExp2PS" => "vec3 addFog(vec3 color, float depth, vec3 fogColor, float density) { float f = clamp(exp(-depth * depth * density * density), 0.0, 1.0); return mix(fogColor, color, f); }",
-            "decodeRGBM" => "vec3 decodeRGBM(vec4 raw) { vec3 color = (8.0 * raw.a) * raw.rgb; return color * color; }",
-            "gamma2_2PS" => "vec3 gammaCorrectOutput(vec3 color) { return pow(color + 0.0000001, vec3(1.0 / 2.2)); }",
-            _ => "// Custom shader chunk",
+            "fresnelSchlickPS" => "mediump vec3 getFresnel(mediump float cosTheta, mediump float gloss, mediump vec3 specularity) { mediump float x = 1.0 - max(cosTheta, 0.0); mediump float x2 = x * x; mediump float fresnel = x2 * x2 * x; return specularity + (max(vec3(gloss * gloss), specularity) - specularity) * fresnel; }",
+            "fogExp2PS" => "mediump vec3 addFog(mediump vec3 color, highp float depth, mediump vec3 fogColor, mediump float density) { mediump float d = depth * density; mediump float f = clamp(exp2(-d * d * 1.442695), 0.0, 1.0); return mix(fogColor, color, f); }",
+            "decodeRGBM" => "mediump vec3 decodeRGBM(mediump vec4 raw) { mediump vec3 color = (8.0 * raw.a) * raw.rgb; return color * color; }",
+            "gamma2_0ApproxPS" => "mediump vec3 gammaCorrectOutput(mediump vec3 color) { return sqrt(max(color, vec3(0.0))); }",
+            _ => "// Custom mobile shader chunk",
         }
     }
 }
@@ -532,7 +841,7 @@ pub struct Shader {
 
 impl Shader {
     pub fn new(name: &str, vs: &str, fs: &str) -> Self {
-        Logger::trace(TraceChannel::Shader, &format!("Compiling PBR Shader '{}'", name));
+        trace_log!(TraceChannel::Shader, "Compiling Mobile Shader '{}'", name);
         Self {
             name: name.to_string(),
             vertex_code: vs.to_string(),
@@ -545,12 +854,15 @@ impl Shader {
 #[derive(Debug, Clone)]
 pub struct StandardMaterial {
     pub name: String,
+    pub shader_name: String,
     pub diffuse: Color,
     pub metalness: f32,
     pub gloss: f32,
     pub clear_coat: f32,
     pub sheen: Color,
     pub iridescence: f32,
+    pub diffuse_map: Option<Arc<Texture>>,
+    pub normal_map: Option<Arc<Texture>>,
     pub cull: CullMode,
     pub blend_type: BlendType,
 }
@@ -559,16 +871,63 @@ impl Default for StandardMaterial {
     fn default() -> Self {
         Self {
             name: "StandardMaterial".to_string(),
+            shader_name: "StandardPBRMobile".to_string(),
             diffuse: Color::WHITE,
             metalness: 0.0,
             gloss: 0.5,
             clear_coat: 0.0,
             sheen: Color::BLACK,
             iridescence: 0.0,
+            diffuse_map: None,
+            normal_map: None,
             cull: CullMode::Back,
             blend_type: BlendType::None,
         }
     }
+}
+
+/// Informasi sumber cahaya aktif pertama pada scene untuk dikirim sebagai uniform ke backend GPU
+#[derive(Debug, Clone, Copy)]
+pub struct SceneLightUniform {
+    pub direction_or_pos: Vec3,
+    pub is_directional: bool,
+    pub color: Color,
+    pub intensity: f32,
+    pub range: f32,
+}
+
+impl Default for SceneLightUniform {
+    fn default() -> Self {
+        Self {
+            direction_or_pos: Vec3::new(0.4, 0.8, 0.5).normalized(),
+            is_directional: true,
+            color: Color::WHITE,
+            intensity: 1.0,
+            range: 20.0,
+        }
+    }
+}
+
+/// Trait jembatan antara Core Engine (culling, sorting, stats) dan Backend GPU (GLES3 / Vulkan)
+pub trait RenderBackend {
+    fn begin_pass(
+        &mut self,
+        clear_color: Option<Color>,
+        cam_pos: Vec3,
+        fov: f32,
+        far_clip: f32,
+        ambient_light: Color,
+        primary_light: SceneLightUniform,
+    );
+    fn execute_draw(
+        &mut self,
+        mesh: &Mesh,
+        material: &StandardMaterial,
+        shader: &Shader,
+        scene: &Scene,
+        world_matrix: &Mat4,
+    );
+    fn end_pass(&mut self);
 }
 
 pub struct GraphicsDevice {
@@ -576,57 +935,121 @@ pub struct GraphicsDevice {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
+    pub afbc_enabled: bool,
+    pub astc_supported: bool,
     pub supports_clustered_lighting: bool,
-    pub supports_timestamp_query: bool,
     pub draw_calls: u32,
+    /// Menghitung transisi state dari sentinel awal (`None` -> `Some`) maupun antar draw call;
+    /// minimal bernilai 3 pada frame dengan >= 1 draw call karena sentinel di-reset di `begin_render_pass`.
+    pub state_changes: u32,
+    pub culled_entities: u32,
     pub triangles_rendered: usize,
+    active_shader: Option<String>,
+    active_blend: Option<BlendType>,
+    active_cull: Option<CullMode>,
 }
 
 impl GraphicsDevice {
     pub fn new(backend: GraphicsBackend, width: u32, height: u32) -> Self {
-        let is_webgpu = backend == GraphicsBackend::WebGPU;
+        let is_vulkan = backend == GraphicsBackend::Vulkan;
         Logger::info(&format!(
-            "GraphicsDevice [{:?}] ({}x{}) | ClusteredLighting: {} | GPUProfiler: {}",
-            backend, width, height, true, is_webgpu
+            "GraphicsDevice [{:?}] ({}x{}) | Mali-TBDR | AFBC: {} | ASTC: {} | MSAA: 2x",
+            backend, width, height, true, true
         ));
         Self {
             backend,
             width,
             height,
-            samples: 4,
-            supports_clustered_lighting: true,
-            supports_timestamp_query: is_webgpu,
+            samples: 2,
+            afbc_enabled: true,
+            astc_supported: true,
+            supports_clustered_lighting: is_vulkan,
             draw_calls: 0,
+            state_changes: 0,
+            culled_entities: 0,
             triangles_rendered: 0,
+            active_shader: None,
+            active_blend: None,
+            active_cull: None,
         }
     }
 
-    pub fn clear(&mut self, color: Color) {
+    pub fn begin_render_pass(&mut self, clear_color: Option<Color>) {
         self.draw_calls = 0;
+        self.state_changes = 0;
+        self.culled_entities = 0;
         self.triangles_rendered = 0;
-        Logger::trace(
-            TraceChannel::Graphics,
-            &format!("Clear RenderTarget RGBA({:.2}, {:.2}, {:.2}, {:.2})", color.r, color.g, color.b, color.a),
-        );
+        self.active_shader = None;
+        self.active_blend = None;
+        self.active_cull = None;
+
+        if let Some(color) = clear_color {
+            trace_log!(
+                TraceChannel::Graphics,
+                "TBDR LoadOp::Clear RGBA({:.2}, {:.2}, {:.2}, {:.2}) | Depth/Stencil Tile Discard",
+                color.r, color.g, color.b, color.a
+            );
+        } else {
+            trace_log!(
+                TraceChannel::Graphics,
+                "TBDR LoadOp::DontCare (Skip Fullscreen Clear to Save Tile Bandwidth)"
+            );
+        }
     }
 
-    pub fn draw_mesh(&mut self, mesh: &Mesh, material: &StandardMaterial, _world_matrix: &Mat4) {
+    pub fn record_draw_call(
+        &mut self,
+        mesh: &Mesh,
+        material: &StandardMaterial,
+        shader: &Shader,
+        scene: &Scene,
+        world_matrix: &Mat4,
+    ) {
         self.draw_calls += 1;
-        let tris = mesh.index_buffer.indices.len() / 3;
+        let tris = mesh.index_buffer.data.len() / 3;
         self.triangles_rendered += tris;
 
-        Logger::trace(
+        let shader_changed = self.active_shader.as_deref() != Some(shader.name.as_str());
+        if shader_changed {
+            self.active_shader = Some(shader.name.clone());
+            self.state_changes += 1;
+        }
+
+        let blend_changed = self.active_blend != Some(material.blend_type);
+        if blend_changed {
+            self.active_blend = Some(material.blend_type);
+            self.state_changes += 1;
+        }
+
+        let cull_changed = self.active_cull != Some(material.cull);
+        if cull_changed {
+            self.active_cull = Some(material.cull);
+            self.state_changes += 1;
+        }
+
+        let pos = world_matrix.get_translation();
+        let idx_type = match mesh.index_buffer.data {
+            IndexData::U16(_) => "U16",
+            IndexData::U32(_) => "U32",
+        };
+
+        trace_log!(
             TraceChannel::Graphics,
-            &format!(
-                "DrawCall #{}: Mesh='{}' ({} tris) | Mat='{}' (Metal:{:.1}, Gloss:{:.1}, ClearCoat:{:.1})",
-                self.draw_calls,
-                mesh.name,
-                tris,
-                material.name,
-                material.metalness,
-                material.gloss,
-                material.clear_coat
-            ),
+            "DrawCall #{}: Mesh='{}' ({} tris, idx={}) @ ({:.2}, {:.2}, {:.2}) | Shader='{}' (bind={}) | Cull={:?} (bind={}) | Blend={:?} (bind={}) | Fog={:?}",
+            self.draw_calls,
+            mesh.name,
+            tris,
+            idx_type,
+            pos.x,
+            pos.y,
+            pos.z,
+            shader.name,
+            shader_changed,
+            material.cull,
+            cull_changed,
+            material.blend_type,
+            blend_changed,
+            scene.fog_type
         );
     }
 }
@@ -654,19 +1077,19 @@ pub enum MouseButton {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PadButton {
-    Face1, // A / Cross
-    Face2, // B / Circle
+    Face1,
+    Face2,
     LShoulder1,
     RShoulder1,
 }
 
 pub struct InputSystem {
-    keys_down: HashMap<KeyCode, bool>,
-    mouse_buttons: HashMap<MouseButton, bool>,
+    keys_down: HashSet<KeyCode>,
+    mouse_buttons: HashSet<MouseButton>,
     pub mouse_pos: Vec2,
     pub mouse_delta: Vec2,
     pub wheel_delta: f32,
-    pad_buttons: HashMap<PadButton, bool>,
+    pad_buttons: HashSet<PadButton>,
     pub pad_left_stick: Vec2,
 }
 
@@ -679,38 +1102,55 @@ impl Default for InputSystem {
 impl InputSystem {
     pub fn new() -> Self {
         Self {
-            keys_down: HashMap::new(),
-            mouse_buttons: HashMap::new(),
+            keys_down: HashSet::new(),
+            mouse_buttons: HashSet::new(),
             mouse_pos: Vec2::ZERO,
             mouse_delta: Vec2::ZERO,
             wheel_delta: 0.0,
-            pad_buttons: HashMap::new(),
+            pad_buttons: HashSet::new(),
             pad_left_stick: Vec2::ZERO,
         }
     }
 
+    pub fn begin_frame(&mut self) {
+        self.mouse_delta = Vec2::ZERO;
+        self.wheel_delta = 0.0;
+    }
+
     pub fn set_key(&mut self, key: KeyCode, pressed: bool) {
-        self.keys_down.insert(key, pressed);
+        if pressed {
+            self.keys_down.insert(key);
+        } else {
+            self.keys_down.remove(&key);
+        }
     }
 
     pub fn is_key_pressed(&self, key: KeyCode) -> bool {
-        *self.keys_down.get(&key).unwrap_or(&false)
+        self.keys_down.contains(&key)
     }
 
     pub fn set_mouse_button(&mut self, btn: MouseButton, pressed: bool) {
-        self.mouse_buttons.insert(btn, pressed);
+        if pressed {
+            self.mouse_buttons.insert(btn);
+        } else {
+            self.mouse_buttons.remove(&btn);
+        }
     }
 
     pub fn is_mouse_pressed(&self, btn: MouseButton) -> bool {
-        *self.mouse_buttons.get(&btn).unwrap_or(&false)
+        self.mouse_buttons.contains(&btn)
     }
 
     pub fn set_pad_button(&mut self, btn: PadButton, pressed: bool) {
-        self.pad_buttons.insert(btn, pressed);
+        if pressed {
+            self.pad_buttons.insert(btn);
+        } else {
+            self.pad_buttons.remove(&btn);
+        }
     }
 
     pub fn is_pad_pressed(&self, btn: PadButton) -> bool {
-        *self.pad_buttons.get(&btn).unwrap_or(&false)
+        self.pad_buttons.contains(&btn)
     }
 }
 
@@ -741,6 +1181,7 @@ pub struct SoundInstance3D {
     pub max_distance: f32,
     pub roll_off_factor: f32,
     pub distance_model: DistanceModel,
+    pub elapsed_time: f32,
     pub is_playing: bool,
 }
 
@@ -756,30 +1197,33 @@ impl SoundInstance3D {
             max_distance: 100.0,
             roll_off_factor: 1.0,
             distance_model: DistanceModel::Inverse,
+            elapsed_time: 0.0,
             is_playing: true,
         }
     }
 
-    /// Menghitung attenuasi volume berdasarkan posisi Listener (setara PlayCanvas WebAudio fallback/panner)
     pub fn compute_attenuated_volume(&self, listener_pos: Vec3, master_volume: f32) -> f32 {
         if !self.is_playing {
             return 0.0;
         }
+        let safe_min = self.min_distance.max(f32::EPSILON);
+        let safe_max = self.max_distance.max(safe_min + f32::EPSILON);
         let dist = self.position.distance(&listener_pos);
-        let gain = if dist <= self.min_distance {
+
+        let gain = if dist <= safe_min {
             1.0
-        } else if dist >= self.max_distance {
+        } else if dist >= safe_max {
             0.0
         } else {
             match self.distance_model {
                 DistanceModel::Linear => {
-                    1.0 - self.roll_off_factor * (dist - self.min_distance) / (self.max_distance - self.min_distance)
+                    1.0 - self.roll_off_factor * (dist - safe_min) / (safe_max - safe_min)
                 }
                 DistanceModel::Inverse => {
-                    self.min_distance / (self.min_distance + self.roll_off_factor * (dist - self.min_distance))
+                    safe_min / (safe_min + self.roll_off_factor * (dist - safe_min))
                 }
                 DistanceModel::Exponential => {
-                    (dist / self.min_distance).powf(-self.roll_off_factor)
+                    (dist / safe_min).powf(-self.roll_off_factor)
                 }
             }
         };
@@ -808,22 +1252,43 @@ impl SoundManager {
         }
     }
 
-    pub fn play_sound_3d(&mut self, sound: SoundAsset, position: Vec3) {
-        Logger::trace(
+    pub fn play_sound_3d(&mut self, sound: SoundAsset, position: Vec3, loop_sound: bool) {
+        trace_log!(
             TraceChannel::Audio,
-            &format!("Playing 3D Sound '{}' at ({:.1}, {:.1}, {:.1})", sound.name, position.x, position.y, position.z),
+            "Playing 3D Sound '{}' at ({:.1}, {:.1}, {:.1}) [loop={}]",
+            sound.name, position.x, position.y, position.z, loop_sound
         );
-        self.active_sounds.push(SoundInstance3D::new(sound, position));
+        let mut inst = SoundInstance3D::new(sound, position);
+        inst.loop_sound = loop_sound;
+        self.active_sounds.push(inst);
     }
 
-    pub fn update(&self) {
-        for inst in &self.active_sounds {
+    pub fn update(&mut self, dt: f32) {
+        for inst in &mut self.active_sounds {
+            if !inst.is_playing {
+                continue;
+            }
+            if inst.pitch > 0.0 {
+                inst.elapsed_time += dt * inst.pitch;
+            }
+            if inst.sound.duration > 0.0 && inst.elapsed_time >= inst.sound.duration {
+                if inst.loop_sound {
+                    inst.elapsed_time %= inst.sound.duration;
+                } else {
+                    inst.is_playing = false;
+                    trace_log!(TraceChannel::Audio, "3D Audio '{}' finished", inst.sound.name);
+                    continue;
+                }
+            }
+
             let effective_vol = inst.compute_attenuated_volume(self.listener_position, self.master_volume);
-            Logger::trace(
+            trace_log!(
                 TraceChannel::Audio,
-                &format!("3D Audio '{}' | Effective Volume: {:.2}", inst.sound.name, effective_vol),
+                "3D Audio '{}' ({:.2}s/{:.2}s) | Effective Volume: {:.2}",
+                inst.sound.name, inst.elapsed_time, inst.sound.duration, effective_vol
             );
         }
+        self.active_sounds.retain(|s| s.is_playing);
     }
 }
 
@@ -833,21 +1298,23 @@ impl SoundManager {
 #[derive(Debug, Clone)]
 pub struct CameraComponent {
     pub fov: f32,
-    pub clear_color: Color,
+    pub far_clip: f32,
+    pub clear_color: Option<Color>,
 }
 
 impl Default for CameraComponent {
     fn default() -> Self {
         Self {
             fov: 45.0,
-            clear_color: Color::new(0.08, 0.1, 0.14, 1.0),
+            far_clip: 100.0,
+            clear_color: Some(Color::new(0.08, 0.1, 0.14, 1.0)),
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct RenderComponent {
-    pub mesh: Mesh,
+    pub mesh: Arc<Mesh>,
     pub material: StandardMaterial,
     pub cast_shadows: bool,
 }
@@ -916,6 +1383,14 @@ impl Entity {
     }
 
     pub fn translate(&mut self, dx: f32, dy: f32, dz: f32) {
+        let local_delta = Vec3::new(dx, dy, dz);
+        let world_delta = self.rotation.transform_vector(local_delta);
+        self.position.x += world_delta.x;
+        self.position.y += world_delta.y;
+        self.position.z += world_delta.z;
+    }
+
+    pub fn translate_world(&mut self, dx: f32, dy: f32, dz: f32) {
         self.position.x += dx;
         self.position.y += dy;
         self.position.z += dz;
@@ -934,6 +1409,7 @@ pub struct Application {
     pub events: EventHandler,
     pub shaders: HashMap<String, Shader>,
     pub entities: Vec<Entity>,
+    render_queue: Vec<(usize, f32)>,
     next_entity_id: u64,
     pub time: f32,
 }
@@ -948,19 +1424,54 @@ impl Application {
             events: EventHandler::new(),
             shaders: HashMap::new(),
             entities: Vec::new(),
+            render_queue: Vec::with_capacity(64),
             next_entity_id: 1,
             time: 0.0,
         };
 
-        // Bangun Standard PBR Shader menggunakan ShaderChunks
-        let vs = "attribute vec3 vertex_position; uniform mat4 matrix_viewProjection; void main() { gl_Position = matrix_viewProjection * vec4(vertex_position, 1.0); }";
+        // Mobile PBR Shader (#version 300 es) dengan matrix_normal, highp specular (anti FP16 banding),
+        // ambient_light environment tint, dan omni distance attenuation.
+        let vs = r#"#version 300 es
+layout(location = 0) in highp vec3 vertex_position;
+layout(location = 1) in mediump vec3 vertex_normal;
+
+uniform highp mat4 matrix_mvp;
+uniform highp mat4 matrix_model;
+uniform mediump mat3 matrix_normal;
+out mediump vec3 v_normal;
+out highp vec3 v_worldPos;
+
+void main() {
+    v_normal = matrix_normal * vertex_normal;
+    highp vec4 wp = matrix_model * vec4(vertex_position, 1.0);
+    v_worldPos = wp.xyz;
+    gl_Position = matrix_mvp * vec4(vertex_position, 1.0);
+}"#;
+
         let fs = format!(
-            "{}\n{}\nvoid main() {{ gl_FragColor = vec4(gammaCorrectOutput(vec3(1.0)), 1.0); }}",
+            "#version 300 es\nprecision mediump float;\nin mediump vec3 v_normal;\nin highp vec3 v_worldPos;\nuniform mediump vec4 u_diffuseColor;\nuniform mediump float u_metalness;\nuniform mediump float u_gloss;\nuniform highp vec3 u_cameraPos;\nuniform mediump vec3 u_ambientColor;\nuniform highp vec3 u_lightPosOrDir;\nuniform mediump vec3 u_lightColor;\nuniform mediump float u_lightIsDir;\nuniform highp float u_lightRange;\nout mediump vec4 fragColor;\n{}\n{}\n{}\nvoid main() {{\n    mediump vec3 N = normalize(v_normal);\n    mediump vec3 V = normalize(u_cameraPos - v_worldPos);\n    highp vec3 toLight = u_lightPosOrDir - v_worldPos;\n    highp float lightDist = length(toLight);\n    mediump vec3 L = u_lightIsDir > 0.5 ? normalize(u_lightPosOrDir) : normalize(toLight);\n    mediump float atten = u_lightIsDir > 0.5 ? 1.0 : float(1.0 / (1.0 + (lightDist * lightDist) / max(u_lightRange * u_lightRange, 0.001)));\n    mediump vec3 H = normalize(L + V);\n    mediump float ndotl = max(dot(N, L), 0.0);\n    highp float ndoth = max(dot(N, H), 0.0);\n    mediump float vdoth = max(dot(V, H), 0.0);\n    mediump vec3 f0 = mix(vec3(0.04), u_diffuseColor.rgb, u_metalness);\n    mediump vec3 fresnel = getFresnel(vdoth, u_gloss, f0);\n    highp float shininess = mix(8.0, 128.0, u_gloss);\n    mediump vec3 radiance = u_lightColor * atten;\n    mediump vec3 specular = fresnel * float(pow(ndoth, shininess)) * radiance;\n    mediump vec3 baseDiffuse = u_diffuseColor.rgb * radiance * (1.0 - u_metalness * 0.85) * ndotl;\n    mediump vec3 ambientTerm = u_ambientColor * (u_diffuseColor.rgb * (1.0 - u_metalness * 0.7) + f0 * 0.65);\n    highp float dist = length(u_cameraPos - v_worldPos);\n    mediump vec3 lit = addFog(ambientTerm + baseDiffuse + specular, dist, vec3(0.0), 0.01);\n    fragColor = vec4(min(gammaCorrectOutput(lit), vec3(1.0)), u_diffuseColor.a);\n}}",
             ShaderChunks::get_chunk("fresnelSchlickPS"),
-            ShaderChunks::get_chunk("gamma2_2PS")
+            ShaderChunks::get_chunk("fogExp2PS"),
+            ShaderChunks::get_chunk("gamma2_0ApproxPS")
         );
-        let pbr_shader = Shader::new("StandardPBRClustered", vs, &fs);
+        let pbr_shader = Shader::new("StandardPBRMobile", vs, &fs);
         app.shaders.insert(pbr_shader.name.clone(), pbr_shader);
+
+        // FallbackUnlit shader (magenta) dalam GLSL ES 3.00
+        let fallback_vs = r#"#version 300 es
+layout(location = 0) in highp vec3 vertex_position;
+uniform highp mat4 matrix_mvp;
+void main() {
+    gl_Position = matrix_mvp * vec4(vertex_position, 1.0);
+}"#;
+        let fallback_fs = r#"#version 300 es
+precision mediump float;
+out mediump vec4 fragColor;
+void main() {
+    fragColor = vec4(1.0, 0.0, 1.0, 1.0);
+}"#;
+        let fallback_shader = Shader::new("FallbackUnlit", fallback_vs, fallback_fs);
+        app.shaders.insert(fallback_shader.name.clone(), fallback_shader);
 
         app
     }
@@ -972,14 +1483,16 @@ impl Application {
     }
 
     pub fn add_entity(&mut self, entity: Entity) {
-        Logger::trace(
+        trace_log!(
             TraceChannel::Scene,
-            &format!("Entity '{}' (ID: {}) added to Scene", entity.name, entity.id),
+            "Entity '{}' (ID: {}) added to Scene",
+            entity.name, entity.id
         );
         self.entities.push(entity);
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.input.begin_frame();
         self.time += dt;
         self.events.fire("update", &format!("dt={:.4}", dt));
 
@@ -989,14 +1502,17 @@ impl Application {
             1.5
         };
 
+        let mut active_listener_pos = Vec3::ZERO;
+        let mut listener_found = false;
+
         for entity in &mut self.entities {
             if !entity.enabled {
                 continue;
             }
 
-            // Sinkronisasi posisi Audio Listener dengan Kamera Aktif
-            if entity.camera.is_some() {
-                self.sound_manager.listener_position = entity.position;
+            if entity.camera.is_some() && !listener_found {
+                active_listener_pos = entity.position;
+                listener_found = true;
             }
 
             if entity.render.is_some() {
@@ -1004,103 +1520,226 @@ impl Application {
             }
         }
 
-        self.sound_manager.update();
+        self.sound_manager.listener_position = active_listener_pos;
+        self.sound_manager.update(dt);
     }
 
-    pub fn render(&mut self) {
+    /// Menjalankan seluruh pipeline rendering (culling, sorting, stats) ke backend GPU mana pun
+    pub fn render_with<B: RenderBackend>(&mut self, backend: &mut B) {
         self.events.fire("prerender", "");
 
-        let clear_color = self
+        let active_cam = self
             .entities
             .iter()
             .find(|e| e.enabled && e.camera.is_some())
-            .and_then(|e| e.camera.as_ref())
-            .map(|c| c.clear_color)
-            .unwrap_or(Color::BLACK);
+            .map(|e| (e.position, e.camera.as_ref().unwrap()));
 
-        self.graphics_device.clear(clear_color);
+        let (cam_pos, fov, far_clip, clear_color) = match active_cam {
+            Some((pos, cam)) => (pos, cam.fov, cam.far_clip, cam.clear_color),
+            None => (Vec3::new(0.0, 0.0, 5.0), 45.0, 100.0, Some(Color::BLACK)),
+        };
 
-        for entity in &self.entities {
+        let primary_light = self
+            .entities
+            .iter()
+            .find(|e| e.enabled && e.light.is_some())
+            .map(|e| {
+                let l = e.light.as_ref().unwrap();
+                let is_dir = l.light_type == LightType::Directional;
+                let dir_or_pos = if is_dir {
+                    e.rotation.transform_vector(Vec3::new(0.4, 0.8, 0.5)).normalized()
+                } else {
+                    e.position
+                };
+                SceneLightUniform {
+                    direction_or_pos: dir_or_pos,
+                    is_directional: is_dir,
+                    color: l.color,
+                    intensity: l.intensity,
+                    range: l.range.max(0.01),
+                }
+            })
+            .unwrap_or_default();
+
+        self.graphics_device.begin_render_pass(clear_color);
+        backend.begin_pass(
+            clear_color,
+            cam_pos,
+            fov,
+            far_clip,
+            self.scene.ambient_light,
+            primary_light,
+        );
+
+        self.render_queue.clear();
+        for (idx, entity) in self.entities.iter().enumerate() {
             if !entity.enabled {
                 continue;
             }
+            if let Some(render_comp) = &entity.render {
+                if render_comp.material.cull == CullMode::FrontAndBack {
+                    self.graphics_device.culled_entities += 1;
+                    continue;
+                }
+                let world_radius = render_comp.mesh.world_bounding_radius(entity.scale);
+                let dist_sq = entity.position.distance_squared(&cam_pos);
+                let max_dist = far_clip + world_radius;
+                if dist_sq <= max_dist * max_dist {
+                    self.render_queue.push((idx, dist_sq));
+                } else {
+                    self.graphics_device.culled_entities += 1;
+                }
+            }
+        }
 
+        let entities_ref = &self.entities;
+        self.render_queue.sort_by(|&(idx_a, dist_sq_a), &(idx_b, dist_sq_b)| {
+            let mat_a = &entities_ref[idx_a].render.as_ref().unwrap().material;
+            let mat_b = &entities_ref[idx_b].render.as_ref().unwrap().material;
+            mat_a
+                .blend_type
+                .cmp(&mat_b.blend_type)
+                .then_with(|| mat_a.shader_name.cmp(&mat_b.shader_name))
+                .then_with(|| {
+                    if mat_a.blend_type != BlendType::None {
+                        dist_sq_b
+                            .partial_cmp(&dist_sq_a)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+        });
+
+        let fallback_shader = self
+            .shaders
+            .get("FallbackUnlit")
+            .expect("FallbackUnlit shader must exist");
+
+        for &(idx, _) in &self.render_queue {
+            let entity = &self.entities[idx];
             if let Some(render_comp) = &entity.render {
                 let world_mat = entity.get_world_transform();
-                self.graphics_device.draw_mesh(
+                let shader = self
+                    .shaders
+                    .get(&render_comp.material.shader_name)
+                    .unwrap_or(fallback_shader);
+                self.graphics_device.record_draw_call(
                     &render_comp.mesh,
                     &render_comp.material,
+                    shader,
+                    &self.scene,
+                    &world_mat,
+                );
+                backend.execute_draw(
+                    &render_comp.mesh,
+                    &render_comp.material,
+                    shader,
+                    &self.scene,
                     &world_mat,
                 );
             }
         }
 
+        backend.end_pass();
+
         self.events.fire(
             "postrender",
             &format!(
-                "draw_calls={}, triangles={}",
-                self.graphics_device.draw_calls, self.graphics_device.triangles_rendered
+                "draw_calls={}, state_changes={}, culled={}, triangles={}",
+                self.graphics_device.draw_calls,
+                self.graphics_device.state_changes,
+                self.graphics_device.culled_entities,
+                self.graphics_device.triangles_rendered
             ),
         );
+    }
+
+    pub fn render(&mut self) {
+        struct NullBackend;
+        impl RenderBackend for NullBackend {
+            fn begin_pass(&mut self, _: Option<Color>, _: Vec3, _: f32, _: f32, _: Color, _: SceneLightUniform) {}
+            fn execute_draw(&mut self, _: &Mesh, _: &StandardMaterial, _: &Shader, _: &Scene, _: &Mat4) {}
+            fn end_pass(&mut self) {}
+        }
+        let mut null_backend = NullBackend;
+        self.render_with(&mut null_backend);
     }
 }
 
 // ============================================================================
 // 9. ENGINE SIMULATION ENTRY POINT
 // ============================================================================
+#[allow(dead_code)]
 fn main() {
-    let mut app = Application::new(GraphicsBackend::WebGPU, 1920, 1080);
+    let mut app = Application::new(GraphicsBackend::Vulkan, 1920, 1080);
     app.scene.fog_type = FogType::Exp2;
 
-    app.events.on("postrender", |stats| {
+    let token = app.events.on("postrender", |stats| {
         Logger::info(&format!("Render Pass Complete -> {}", stats));
     });
 
-    // 1. Kamera Utama (sekaligus Audio Listener)
+    // Kamera ditempatkan di +Z menghadap ke origin (0, 0, 0)
     let mut camera = app.create_entity("MainCamera");
-    camera.position = Vec3::new(0.0, 2.0, -5.0);
+    camera.position = Vec3::new(0.0, 2.0, 5.0);
     camera.camera = Some(CameraComponent::default());
     app.add_entity(camera);
 
-    // 2. Clustered Omni Light
     let mut point_light = app.create_entity("ClusteredOmniLight");
-    point_light.position = Vec3::new(2.0, 4.0, 0.0);
+    point_light.position = Vec3::new(2.0, 4.0, 3.0);
     point_light.light = Some(LightComponent {
         light_type: LightType::Omni,
         color: Color::new(1.0, 0.9, 0.7, 1.0),
-        intensity: 2.5,
+        intensity: 1.5,
         range: 15.0,
         cast_shadows: true,
     });
     app.add_entity(point_light);
 
-    // 3. Entitas dengan Procedural Sphere & ClearCoat PBR Material
+    let shared_car_albedo = Arc::new(Texture::new(
+        "CarAlbedo_ASTC",
+        1024,
+        1024,
+        PixelFormat::Astc4x4Rgba,
+    ));
+
+    let shared_sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 16, 16));
     let mut sphere_entity = app.create_entity("CarPaintSphere");
     sphere_entity.position = Vec3::new(0.0, 0.0, 0.0);
+    sphere_entity.rotation = Quat::from_euler_angles(0.0, 90.0, 0.0);
     sphere_entity.render = Some(RenderComponent {
-        mesh: Mesh::create_sphere(1.0, 16, 16),
+        mesh: Arc::clone(&shared_sphere_mesh),
         material: StandardMaterial {
             name: "ClearCoatRed".to_string(),
             diffuse: Color::RED,
             metalness: 0.9,
             gloss: 0.95,
             clear_coat: 1.0,
+            diffuse_map: Some(Arc::clone(&shared_car_albedo)),
             ..Default::default()
         },
         cast_shadows: true,
     });
     app.add_entity(sphere_entity);
 
-    // 4. Spatial 3D Audio Emitter
+    let mut distant_box = app.create_entity("FarCulledBox");
+    distant_box.position = Vec3::new(0.0, 0.0, 500.0);
+    distant_box.render = Some(RenderComponent {
+        mesh: Arc::new(Mesh::create_box(Vec3::ONE)),
+        material: StandardMaterial::default(),
+        cast_shadows: false,
+    });
+    app.add_entity(distant_box);
+
     app.sound_manager.play_sound_3d(
         SoundAsset {
             name: "EngineHum.ogg".to_string(),
             duration: 12.0,
         },
         Vec3::new(0.0, 0.0, 0.0),
+        true,
     );
 
-    // 5. Simulasi Input Keyboard/Gamepad & Game Loop
     app.input.set_key(KeyCode::W, true);
 
     let dt = 1.0 / 60.0;
@@ -1109,4 +1748,6 @@ fn main() {
         app.update(dt);
         app.render();
     }
+
+    app.events.off("postrender", token);
 }
