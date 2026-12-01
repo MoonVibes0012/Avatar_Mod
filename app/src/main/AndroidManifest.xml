@@ -10,13 +10,12 @@
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
 
     <application
-        android:name="android.app.Application"
         android:theme="@style/AppTheme"
         android:label="@string/app_name"
         android:resizeableActivity="true"
         android:largeHeap="true"
         android:hardwareAccelerated="true"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:supportsRtl="false">
 
         <activity
@@ -31,7 +30,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Intent Filters untuk membuka model & aset via VIEW (content & file URI) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -43,10 +41,10 @@
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="image/vnd-ms.dds" />
                 <data android:mimeType="image/x-dds" />
+                <data android:mimeType="application/x-dds" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
-            <!-- Intent Filter berdasarkan ekstensi file (.glb, .vrm, .dds, .obj) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -64,7 +62,6 @@
                 <data android:pathPattern=".*\\.OBJ" />
             </intent-filter>
 
-            <!-- Intent Filter untuk berbagi file lewat menu Share (SEND) -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -73,9 +70,26 @@
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="image/vnd-ms.dds" />
                 <data android:mimeType="image/x-dds" />
+                <data android:mimeType="application/x-dds" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
         </activity>
+
+        <!-- NativeActivity Rust GLES 3.2 Backend -->
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density"
+            android:screenOrientation="fullSensor"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:label="@string/app_name">
+
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="playcanvas_mali_gles3" />
+
+        </activity>
+
     </application>
 </manifest>
