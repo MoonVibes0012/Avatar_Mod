@@ -6,9 +6,9 @@
     'use strict';
 
     /**
-     * Merender isi Panel Kiri (#leftBody) dengan kontrol primitif, file/scene,
-     * animasi, preset ekspresi + slider morph + ekspresi kustom, face tracking, dan hierarki scene.
-     */
+    * Merender isi Panel Kiri (#leftBody) dengan kontrol primitif, file/scene,
+    * animasi, preset ekspresi + slider morph + ekspresi kustom, face tracking, dan hierarki scene.
+    */
     function renderLeftPanel(leftBody) {
         if (!leftBody) return;
         try {
@@ -86,9 +86,9 @@
     }
 
     /**
-     * Merender isi Panel Kanan (#rightBody) termasuk Mode Switcher, Transform & Fokus Kamera,
-     * Material, Edit Mesh & Bone, Character Driver, Anatomi, dan Aksi Objek.
-     */
+    * Merender isi Panel Kanan (#rightBody) termasuk Mode Switcher, Transform & Fokus Kamera,
+    * Material, Edit Mesh & Bone, Character Driver, Anatomi, dan Aksi Objek.
+    */
     function renderRightPanel(rightBody) {
         if (!rightBody) return;
         try {
@@ -181,8 +181,8 @@
     }
 
     /**
-     * Merender kedua template panel utama jika elemen target tersedia di DOM.
-     */
+    * Merender kedua template panel utama jika elemen target tersedia di DOM.
+    */
     function renderPanelsTemplates() {
         try {
             const leftBody = document.getElementById('leftBody');
@@ -198,9 +198,8 @@
 
     window.renderPanelsTemplates = renderPanelsTemplates;
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', renderPanelsTemplates);
-    } else {
-        renderPanelsTemplates();
-    }
+    // Render awal panel DIMILIKI oleh boot.js (yang di-load paling akhir).
+    // Auto-render di sini menyebabkan duplikasi render + duplikasi binding
+    // karena boot.js juga memanggil renderPanelsTemplates().
+    // panels_template.js hanya menyediakan fungsi; tidak menjalankannya.
 })();
