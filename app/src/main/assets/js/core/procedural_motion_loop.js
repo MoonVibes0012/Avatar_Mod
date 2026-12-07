@@ -8,7 +8,9 @@
 
     function logMotion(msg) {
         if (typeof window.dbg === 'function') {
-            try { window.dbg(msg); } catch (e) {}
+            try {
+                window.dbg(msg);
+            } catch (e) {}
         } else if (typeof console !== 'undefined') {
             console.log(msg);
         }
@@ -29,14 +31,30 @@
 
         function pushQuadBox(cx, cy, cz, hx, hy, hz) {
             const corners = [
-                [cx - hx, cy - hy, cz - hz],
-                [cx + hx, cy - hy, cz - hz],
-                [cx + hx, cy + hy, cz - hz],
-                [cx - hx, cy + hy, cz - hz],
-                [cx - hx, cy - hy, cz + hz],
-                [cx + hx, cy - hy, cz + hz],
-                [cx + hx, cy + hy, cz + hz],
-                [cx - hx, cy + hy, cz + hz]
+                [cx - hx,
+                    cy - hy,
+                    cz - hz],
+                [cx + hx,
+                    cy - hy,
+                    cz - hz],
+                [cx + hx,
+                    cy + hy,
+                    cz - hz],
+                [cx - hx,
+                    cy + hy,
+                    cz - hz],
+                [cx - hx,
+                    cy - hy,
+                    cz + hz],
+                [cx + hx,
+                    cy - hy,
+                    cz + hz],
+                [cx + hx,
+                    cy + hy,
+                    cz + hz],
+                [cx - hx,
+                    cy + hy,
+                    cz + hz]
             ];
             for (let i = 0; i < corners.length; i++) {
                 positions.push(corners[i][0], corners[i][1], corners[i][2]);
@@ -45,12 +63,42 @@
 
             const base = vtxCount;
             const tris = [
-                0, 2, 1, 0, 3, 2,
-                4, 5, 6, 4, 6, 7,
-                0, 1, 5, 0, 5, 4,
-                2, 3, 7, 2, 7, 6,
-                0, 4, 7, 0, 7, 3,
-                1, 2, 6, 1, 6, 5
+                0,
+                2,
+                1,
+                0,
+                3,
+                2,
+                4,
+                5,
+                6,
+                4,
+                6,
+                7,
+                0,
+                1,
+                5,
+                0,
+                5,
+                4,
+                2,
+                3,
+                7,
+                2,
+                7,
+                6,
+                0,
+                4,
+                7,
+                0,
+                7,
+                3,
+                1,
+                2,
+                6,
+                1,
+                6,
+                5
             ];
             for (let t = 0; t < tris.length; t++) {
                 indices.push(base + tris[t]);
@@ -68,8 +116,8 @@
         mesh.setPositions(new Float32Array(positions));
         mesh.setNormals(new Float32Array(normals));
         if (indices.length >= 3) {
-            const maxIdx = indices.reduce((m, v) => (v > m ? v : m), 0);
-            mesh.setIndices(maxIdx > 65535 ? new Uint32Array(indices) : new Uint16Array(indices));
+            const maxIdx = indices.reduce((m, v) => (v > m ? v: m), 0);
+            mesh.setIndices(maxIdx > 65535 ? new Uint32Array(indices): new Uint16Array(indices));
         }
         if (typeof mesh.update === 'function') {
             mesh.update(pc.PRIMITIVE_TRIANGLES);
@@ -147,13 +195,14 @@
         pcApp._vtfProceduralMotionBound = true;
 
         pcApp.on('update', function (dt) {
-            const safeDt = (typeof dt === 'number' && isFinite(dt) && dt > 0) ? Math.min(dt, 0.1) : 0.016;
+            const __perfStart = (typeof window.__vtfPerfEnabled === 'boolean' && window.__vtfPerfEnabled)
+            ? performance.now(): 0;
+            const safeDt = (typeof dt === 'number' && isFinite(dt) && dt > 0) ? Math.min(dt, 0.1): 0.016;
             animTime += safeDt;
 
-            const stateObj = (typeof window.S !== 'undefined' && window.S) ? window.S : null;
+            const stateObj = (typeof window.S !== 'undefined' && window.S) ? window.S: null;
             const objs = (stateObj && Array.isArray(stateObj.objects))
-                ? stateObj.objects
-                : ((stateObj && Array.isArray(stateObj.objs)) ? stateObj.objs : []);
+            ? stateObj.objects: ((stateObj && Array.isArray(stateObj.objs)) ? stateObj.objs: []);
 
             for (let i = 0; i < objs.length; i++) {
                 const obj = objs[i];
@@ -168,7 +217,11 @@
                         obj._baseScale = obj.getLocalScale().clone();
                     }
                     const s = 1 + 0.08 * Math.sin(animTime * 4);
-                    const base = obj._baseScale || { x: 1, y: 1, z: 1 };
+                    const base = obj._baseScale || {
+                        x: 1,
+                        y: 1,
+                        z: 1
+                    };
                     obj.setLocalScale(base.x * s, base.y * s, base.z * s);
                 }
 
@@ -176,10 +229,19 @@
                     if (!obj._baseRot && typeof obj.getEulerAngles === 'function') {
                         obj._baseRot = obj.getEulerAngles().clone();
                     }
-                    const baseR = obj._baseRot || { x: 0, y: 0, z: 0 };
+                    const baseR = obj._baseRot || {
+                        x: 0,
+                        y: 0,
+                        z: 0
+                    };
                     const w = 8 * Math.sin(animTime * 6);
                     obj.setEulerAngles(baseR.x, baseR.y, baseR.z + w);
                 }
+            }
+            if (__perfStart > 0 && typeof window.__vtfPerfPush === 'function') {
+                window.__vtfPerfPush({
+                    k: 'procedural_update', v: performance.now() - __perfStart
+                });
             }
         });
     }
