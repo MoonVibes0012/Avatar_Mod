@@ -222,19 +222,31 @@ const dev = (window.VtfGpuContextRecovery
         return true;
     }
 
-if (!trySyncInitial()) {
-    let tries = 0;
-    const t = setInterval(function () {
-        tries++;
-        let ok = false;
-        try {
-            ok = trySyncInitial();
-        } catch (e) {
-            // Jangan biarkan interval berjalan selamanya saat init gagal
-            console.warn('gpu_stability init failed:', e);
-            ok = true;
+    // Tunda sinkronisasi awal sampai DOM siap. Saat file ini dievaluasi,
+    // canvas #gl mungkin sudah ada di DOM, tetapi kita sengaja menunda
+    // pembuatan pc.Application agar parser tidak terblokir oleh init WebGL
+    // di tengah urutan 50 <script>.
+    function scheduleInitialSync() {
+        if (!trySyncInitial()) {
+            let tries = 0;
+            const t = setInterval(function () {
+                tries++;
+                let ok = false;
+                try {
+                    ok = trySyncInitial();
+                } catch (e) {
+                    // Jangan biarkan interval berjalan selamanya saat init gagal
+                    console.warn('gpu_stability init failed:', e);
+                    ok = true;
+                }
+                if (ok || tries > 120) clearInterval(t);
+            }, 100);
         }
-        if (ok || tries > 120) clearInterval(t);
-    }, 100);
-}
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', scheduleInitialSync);
+    } else {
+        scheduleInitialSync();
+    }
 })();
