@@ -10,9 +10,9 @@
     let activeClipTracks = null;
     let loopHooked = false;
 
-    const tmpQuatA = (typeof pc !== 'undefined' && pc.Quat) ? new pc.Quat() : null;
-    const tmpQuatB = (typeof pc !== 'undefined' && pc.Quat) ? new pc.Quat() : null;
-    const tmpQuatOut = (typeof pc !== 'undefined' && pc.Quat) ? new pc.Quat() : null;
+    const tmpQuatA = (typeof pc !== 'undefined' && pc.Quat) ? new pc.Quat(): null;
+    const tmpQuatB = (typeof pc !== 'undefined' && pc.Quat) ? new pc.Quat(): null;
+    const tmpQuatOut = (typeof pc !== 'undefined' && pc.Quat) ? new pc.Quat(): null;
 
     function byId(id) {
         try {
@@ -36,7 +36,7 @@
                 if (a) return a;
             } catch (e) {}
         }
-        return (typeof window.app !== 'undefined' && window.app) ? window.app : null;
+        return (typeof window.app !== 'undefined' && window.app) ? window.app: null;
     }
 
     function getSelectedTarget() {
@@ -49,7 +49,9 @@
 
     function commitHistorySafe() {
         if (typeof window.saveState === 'function') {
-            try { window.saveState(); } catch (e) {}
+            try {
+                window.saveState();
+            } catch (e) {}
             return;
         }
         try {
@@ -72,8 +74,7 @@
             const opt = document.createElement('option');
             opt.value = String(idx);
             const label = (Array.isArray(target._animNames) && target._animNames[idx])
-                ? target._animNames[idx]
-                : ((asset && asset.name) ? asset.name : `Clip_${idx + 1}`);
+            ? target._animNames[idx]: ((asset && asset.name) ? asset.name: `Clip_${idx + 1}`);
             opt.textContent = label;
             animSel.appendChild(opt);
         });
@@ -84,7 +85,7 @@
     }
 
     function syncMotionButtons(entity) {
-        const target = entity !== undefined ? entity : getSelectedTarget();
+        const target = entity !== undefined ? entity: getSelectedTarget();
         const spinBtn = byId('animSpin');
         const pulseBtn = byId('animPulse');
         const wobbleBtn = byId('animWobble');
@@ -102,11 +103,21 @@
     function findKeyframeInterval(times, t) {
         const n = times.length;
         if (n <= 1 || t <= Number(times[0])) {
-            return { i0: 0, i1: 0, alpha: 0, dt: 0 };
+            return {
+                i0: 0,
+                i1: 0,
+                alpha: 0,
+                dt: 0
+            };
         }
         const lastIdx = n - 1;
         if (t >= Number(times[lastIdx])) {
-            return { i0: lastIdx, i1: lastIdx, alpha: 0, dt: 0 };
+            return {
+                i0: lastIdx,
+                i1: lastIdx,
+                alpha: 0,
+                dt: 0
+            };
         }
         // Binary search untuk efisiensi pada klip panjang
         let lo = 0;
@@ -119,8 +130,13 @@
         const t0 = Number(times[lo]) || 0;
         const t1 = Number(times[hi]) || t0;
         const span = t1 - t0;
-        const alpha = span > 1e-6 ? Math.max(0, Math.min(1, (t - t0) / span)) : 0;
-        return { i0: lo, i1: hi, alpha: alpha, dt: span };
+        const alpha = span > 1e-6 ? Math.max(0, Math.min(1, (t - t0) / span)): 0;
+        return {
+            i0: lo,
+            i1: hi,
+            alpha: alpha,
+            dt: span
+        };
     }
 
     function sampleVec3Track(values, stride, i0, i1, alpha, dt, interp, defX, defY, defZ) {
@@ -135,7 +151,9 @@
             const h01 = -2 * s3 + 3 * s2;
             const h11 = s3 - s2;
 
-            const out = [defX, defY, defZ];
+            const out = [defX,
+                defY,
+                defZ];
             for (let c = 0; c < 3; c++) {
                 const v0 = Number(values[b0 + stride + c]) || 0;
                 const outTan0 = Number(values[b0 + 2 * stride + c]) || 0;
@@ -154,9 +172,9 @@
 
         if (interp === 'STEP' || idx0 === idx1 || alpha <= 0) {
             return [
-                isFinite(x0) ? x0 : defX,
-                isFinite(y0) ? y0 : defY,
-                isFinite(z0) ? z0 : defZ
+                isFinite(x0) ? x0: defX,
+                isFinite(y0) ? y0: defY,
+                isFinite(z0) ? z0: defZ
             ];
         }
 
@@ -164,9 +182,9 @@
         const y1 = Number(values[idx1 + 1]);
         const z1 = Number(values[idx1 + 2]);
         return [
-            (isFinite(x0) ? x0 : defX) * (1 - alpha) + (isFinite(x1) ? x1 : defX) * alpha,
-            (isFinite(y0) ? y0 : defY) * (1 - alpha) + (isFinite(y1) ? y1 : defY) * alpha,
-            (isFinite(z0) ? z0 : defZ) * (1 - alpha) + (isFinite(z1) ? z1 : defZ) * alpha
+            (isFinite(x0) ? x0: defX) * (1 - alpha) + (isFinite(x1) ? x1: defX) * alpha,
+            (isFinite(y0) ? y0: defY) * (1 - alpha) + (isFinite(y1) ? y1: defY) * alpha,
+            (isFinite(z0) ? z0: defZ) * (1 - alpha) + (isFinite(z1) ? z1: defZ) * alpha
         ];
     }
 
@@ -186,7 +204,10 @@
             const h01 = -2 * s3 + 3 * s2;
             const h11 = s3 - s2;
 
-            const c = [0, 0, 0, 1];
+            const c = [0,
+                0,
+                0,
+                1];
             for (let k = 0; k < 4; k++) {
                 const v0 = Number(values[b0 + 4 + k]) || 0;
                 const outTan0 = Number(values[b0 + 8 + k]) || 0;
@@ -204,7 +225,7 @@
             Number(values[idx0]) || 0,
             Number(values[idx0 + 1]) || 0,
             Number(values[idx0 + 2]) || 0,
-            Number.isFinite(Number(values[idx0 + 3])) ? Number(values[idx0 + 3]) : 1
+            Number.isFinite(Number(values[idx0 + 3])) ? Number(values[idx0 + 3]): 1
         );
         if (typeof qA.normalize === 'function') qA.normalize();
 
@@ -217,7 +238,7 @@
             Number(values[idx1]) || 0,
             Number(values[idx1 + 1]) || 0,
             Number(values[idx1 + 2]) || 0,
-            Number.isFinite(Number(values[idx1 + 3])) ? Number(values[idx1 + 3]) : 1
+            Number.isFinite(Number(values[idx1 + 3])) ? Number(values[idx1 + 3]): 1
         );
         if (typeof qB.normalize === 'function') qB.normalize();
 
@@ -236,8 +257,8 @@
     }
 
     /**
-     * Mengevaluasi track animasi glTF pada waktu tertentu dengan interpolasi STEP/LINEAR/CUBICSPLINE.
-     */
+    * Mengevaluasi track animasi glTF pada waktu tertentu dengan interpolasi STEP/LINEAR/CUBICSPLINE.
+    */
     function applyManualTrackSample(tracks, timeSec, durationSec) {
         if (!Array.isArray(tracks) || tracks.length === 0) return;
         const dur = Math.max(0.01, Number(durationSec) || 1.0);
@@ -264,8 +285,8 @@
     }
 
     /**
-     * Memastikan loop evaluasi clip animasi terikat ke siklus frame PlayCanvas (`app.on('update', dt)`).
-     */
+    * Memastikan loop evaluasi clip animasi terikat ke siklus frame PlayCanvas (`app.on('update', dt)`).
+    */
     function ensureAppUpdateHook() {
         if (loopHooked) return true;
         const pcApp = getAppSafe();
@@ -274,7 +295,7 @@
 
         pcApp.on('update', (dt) => {
             if (!activeClipPlaying || !activeClipTracks) return;
-            const safeDt = (typeof dt === 'number' && isFinite(dt) && dt > 0) ? Math.min(dt, 0.1) : 0.016;
+            const safeDt = (typeof dt === 'number' && isFinite(dt) && dt > 0) ? Math.min(dt, 0.1): 0.016;
             activeClipElapsed += safeDt;
             applyManualTrackSample(activeClipTracks, activeClipElapsed, activeClipDuration);
         });
@@ -309,32 +330,34 @@
             }
             syncMotionButtons(target);
             commitHistorySafe();
-            setMotionStatus('Auto-Spin: ' + (target._animSpin ? 'ON' : 'OFF'));
+            setMotionStatus('Auto-Spin: ' + (target._animSpin ? 'ON': 'OFF'));
         });
 
-        bindOnce(byId('animPulse'), () => {
-            const target = getSelectedTarget();
-            if (!target) return setMotionStatus('⚠ Pilih objek dulu untuk Idle Pulse.');
-            target._animPulse = !target._animPulse;
-            if (target._animPulse && !target._baseScale && typeof target.getLocalScale === 'function') {
-                target._baseScale = target.getLocalScale().clone();
-            }
-            syncMotionButtons(target);
-            commitHistorySafe();
-            setMotionStatus('Idle Pulse: ' + (target._animPulse ? 'ON' : 'OFF'));
-        });
+        bindOnce(byId('animPulse'),
+            () => {
+                const target = getSelectedTarget();
+                if (!target) return setMotionStatus('⚠ Pilih objek dulu untuk Idle Pulse.');
+                target._animPulse = !target._animPulse;
+                if (target._animPulse && !target._baseScale && typeof target.getLocalScale === 'function') {
+                    target._baseScale = target.getLocalScale().clone();
+                }
+                syncMotionButtons(target);
+                commitHistorySafe();
+                setMotionStatus('Idle Pulse: ' + (target._animPulse ? 'ON': 'OFF'));
+            });
 
-        bindOnce(byId('animWobble'), () => {
-            const target = getSelectedTarget();
-            if (!target) return setMotionStatus('⚠ Pilih objek dulu untuk Spring Wobble.');
-            target._animWobble = !target._animWobble;
-            if (target._animWobble && !target._baseRot && typeof target.getEulerAngles === 'function') {
-                target._baseRot = target.getEulerAngles().clone();
-            }
-            syncMotionButtons(target);
-            commitHistorySafe();
-            setMotionStatus('Spring Wobble: ' + (target._animWobble ? 'ON' : 'OFF'));
-        });
+        bindOnce(byId('animWobble'),
+            () => {
+                const target = getSelectedTarget();
+                if (!target) return setMotionStatus('⚠ Pilih objek dulu untuk Spring Wobble.');
+                target._animWobble = !target._animWobble;
+                if (target._animWobble && !target._baseRot && typeof target.getEulerAngles === 'function') {
+                    target._baseRot = target.getEulerAngles().clone();
+                }
+                syncMotionButtons(target);
+                commitHistorySafe();
+                setMotionStatus('Spring Wobble: ' + (target._animWobble ? 'ON': 'OFF'));
+            });
 
         const animSel = byId('animSelect');
         if (animSel && animSel.dataset.vtfMotionBound !== '1') {
@@ -349,19 +372,20 @@
 
                 const chosenAsset = target._animAssets[idx];
                 if (!target.animation && typeof target.addComponent === 'function') {
-                    try { target.addComponent('animation'); } catch (err) {}
+                    try {
+                        target.addComponent('animation');
+                    } catch (err) {}
                 }
                 if (target.animation) {
                     target.animation.asset = chosenAsset;
                     target.animation.loop = true;
                 }
                 activeClipElapsed = 0;
-                activeClipTracks = chosenAsset && Array.isArray(chosenAsset._gltfTracks) ? chosenAsset._gltfTracks : null;
+                activeClipTracks = chosenAsset && Array.isArray(chosenAsset._gltfTracks) ? chosenAsset._gltfTracks: null;
                 activeClipDuration = (chosenAsset && Number(chosenAsset.duration)) || 1.0;
 
                 const animName = (Array.isArray(target._animNames) && target._animNames[idx])
-                    ? target._animNames[idx]
-                    : ((chosenAsset && chosenAsset.name) ? chosenAsset.name : `Anim_${idx}`);
+                ? target._animNames[idx]: ((chosenAsset && chosenAsset.name) ? chosenAsset.name: `Anim_${idx}`);
                 setMotionStatus('Animasi siap: ' + animName);
             };
         }
@@ -373,7 +397,7 @@
             }
 
             const animSelNow = byId('animSelect');
-            let idx = animSelNow ? parseInt(animSelNow.value, 10) : NaN;
+            let idx = animSelNow ? parseInt(animSelNow.value, 10): NaN;
             if (isNaN(idx) || idx < 0 || idx >= target._animAssets.length) {
                 idx = 0;
                 if (animSelNow) animSelNow.value = '0';
@@ -381,7 +405,9 @@
 
             const asset = target._animAssets[idx];
             if (!target.animation && typeof target.addComponent === 'function') {
-                try { target.addComponent('animation'); } catch (err) {}
+                try {
+                    target.addComponent('animation');
+                } catch (err) {}
             }
             if (target.animation) {
                 target.animation.asset = asset;
@@ -390,7 +416,9 @@
                     try {
                         target.animation.play(asset.name || ('Clip_' + idx), 0.1);
                     } catch (err) {
-                        try { target.animation.play(); } catch (e2) {}
+                        try {
+                            target.animation.play();
+                        } catch (e2) {}
                     }
                 }
             }
@@ -398,33 +426,43 @@
             if (!asset || !asset.resource) {
                 startManualTrackLoop(asset);
             } else {
-                activeClipPlaying = true;
+                // PlayCanvas resource valid — biarkan PlayCanvas yang mainkan.
+                // Matikan manual track loop agar tidak dobel evaluasi bone per frame.
+                activeClipPlaying = false;
+                activeClipTracks = null;
+                activeClipElapsed = 0;
             }
 
-            setMotionStatus('▶ Playing: ' + ((asset && asset.name) ? asset.name : `Clip_${idx + 1}`));
+            setMotionStatus('▶ Playing: ' + ((asset && asset.name) ? asset.name: `Clip_${idx + 1}`));
         });
 
-        bindOnce(byId('animPause'), () => {
-            const target = getSelectedTarget();
-            activeClipPlaying = false;
-            if (target && target.animation && typeof target.animation.pause === 'function') {
-                try { target.animation.pause(); } catch (err) {}
-            }
-            setMotionStatus('⏸ Paused');
-        });
+        bindOnce(byId('animPause'),
+            () => {
+                const target = getSelectedTarget();
+                activeClipPlaying = false;
+                if (target && target.animation && typeof target.animation.pause === 'function') {
+                    try {
+                        target.animation.pause();
+                    } catch (err) {}
+                }
+                setMotionStatus('⏸ Paused');
+            });
 
-        bindOnce(byId('animStop'), () => {
-            const target = getSelectedTarget();
-            activeClipElapsed = 0;
-            stopManualTrackLoop();
-            if (target && target.animation && typeof target.animation.stop === 'function') {
-                try { target.animation.stop(); } catch (err) {}
-            }
-            if (activeClipTracks) {
-                applyManualTrackSample(activeClipTracks, 0, activeClipDuration);
-            }
-            setMotionStatus('⏹ Stopped');
-        });
+        bindOnce(byId('animStop'),
+            () => {
+                const target = getSelectedTarget();
+                activeClipElapsed = 0;
+                stopManualTrackLoop();
+                if (target && target.animation && typeof target.animation.stop === 'function') {
+                    try {
+                        target.animation.stop();
+                    } catch (err) {}
+                }
+                if (activeClipTracks) {
+                    applyManualTrackSample(activeClipTracks, 0, activeClipDuration);
+                }
+                setMotionStatus('⏹ Stopped');
+            });
 
         syncMotionButtons(getSelectedTarget());
     }
