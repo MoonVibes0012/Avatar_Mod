@@ -8,7 +8,9 @@
 
     function logInit(msg) {
         if (typeof window.dbg === 'function') {
-            try { window.dbg(msg); } catch (e) {}
+            try {
+                window.dbg(msg);
+            } catch (e) {}
         } else if (typeof console !== 'undefined') {
             console.log(msg);
         }
@@ -29,12 +31,15 @@
         }
 
         const preOpts = (window.GpuStability && typeof window.GpuStability.getPreInitContextOptions === 'function')
-            ? window.GpuStability.getPreInitContextOptions()
-            : { antialias: true, maxPixelRatio: 1.25 };
+        ? window.GpuStability.getPreInitContextOptions(): {
+            antialias: true,
+            maxPixelRatio: 1.25
+        };
 
         // Catatan: preserveDrawingBuffer dipertahankan true agar canvas.toDataURL() untuk screenshot Android WebView tetap berfungsi.
         const gfxOptions = {
-            deviceTypes: ['webgl2', 'webgl1'],
+            deviceTypes: ['webgl2',
+                'webgl1'],
             powerPreference: 'default',
             antialias: preOpts.antialias !== false,
             preserveDrawingBuffer: true
@@ -60,6 +65,24 @@
         });
 
         pcApp.start();
+
+        // Ukur waktu render per frame (aktif hanya saat __vtfPerfEnabled = true)
+        let __perfRenderStart = 0;
+        pcApp.on('prerender',
+            function () {
+                if (typeof window.__vtfPerfEnabled === 'boolean' && window.__vtfPerfEnabled) {
+                    __perfRenderStart = performance.now();
+                }
+            });
+        pcApp.on('postrender',
+            function () {
+                if (__perfRenderStart > 0 && typeof window.__vtfPerfPush === 'function') {
+                    window.__vtfPerfPush({
+                        k: 'render', v: performance.now() - __perfRenderStart
+                    });
+                    __perfRenderStart = 0;
+                }
+            });
 
         if (pcApp.scene) {
             pcApp.scene.ambientLight = new pc.Color(0.65, 0.65, 0.65);
@@ -119,7 +142,7 @@
             window.GpuStability.applyToScene();
         }
 
-        logInit('✅ VTuber Forge PlayCanvas initialized (AA=' + (gfxOptions.antialias ? 'ON' : 'OFF') + ')');
+        logInit('✅ VTuber Forge PlayCanvas initialized (AA=' + (gfxOptions.antialias ? 'ON': 'OFF') + ')');
         return pcApp;
     }
 
