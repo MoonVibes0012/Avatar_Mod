@@ -524,7 +524,14 @@
 
         pcApp.on('update', (dt) => {
             if (!driverEnabled) return;
+            const __perfStart = (typeof window.__vtfPerfEnabled === 'boolean' && window.__vtfPerfEnabled)
+            ? performance.now(): 0;
             updateProceduralAnimation(dt);
+            if (__perfStart > 0 && typeof window.__vtfPerfPush === 'function') {
+                window.__vtfPerfPush({
+                    k: 'driver_update', v: performance.now() - __perfStart
+                });
+            }
         });
         return true;
     }
