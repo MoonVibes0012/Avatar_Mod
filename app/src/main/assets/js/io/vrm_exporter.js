@@ -11,7 +11,9 @@
 
     function logVrmExport(msg) {
         if (typeof window.dbg === 'function') {
-            try { window.dbg(msg); } catch (e) {}
+            try {
+                window.dbg(msg);
+            } catch (e) {}
         } else if (typeof console !== 'undefined') {
             console.log(msg);
         }
@@ -45,7 +47,9 @@
             if (typeof entity.getLocalPosition === 'function') {
                 const p = entity.getLocalPosition();
                 if (p && isFinite(p.x) && isFinite(p.y) && isFinite(p.z)) {
-                    nodeTransform.translation = [Number(p.x), Number(p.y), Number(p.z)];
+                    nodeTransform.translation = [Number(p.x),
+                        Number(p.y),
+                        Number(p.z)];
                 }
             }
         } catch (e) {}
@@ -54,7 +58,10 @@
             if (typeof entity.getLocalRotation === 'function') {
                 const q = entity.getLocalRotation();
                 if (q && isFinite(q.x) && isFinite(q.y) && isFinite(q.z) && isFinite(q.w)) {
-                    nodeTransform.rotation = [Number(q.x), Number(q.y), Number(q.z), Number(q.w)];
+                    nodeTransform.rotation = [Number(q.x),
+                        Number(q.y),
+                        Number(q.z),
+                        Number(q.w)];
                 }
             }
         } catch (e) {}
@@ -63,7 +70,9 @@
             if (typeof entity.getLocalScale === 'function') {
                 const s = entity.getLocalScale();
                 if (s && isFinite(s.x) && isFinite(s.y) && isFinite(s.z)) {
-                    nodeTransform.scale = [Number(s.x), Number(s.y), Number(s.z)];
+                    nodeTransform.scale = [Number(s.x),
+                        Number(s.y),
+                        Number(s.z)];
                 }
             }
         } catch (e) {}
@@ -81,7 +90,9 @@
             if (String(nodeEnt.name || '').indexOf('vtf_anatomy_') === 0) return;
             rc.meshInstances.forEach((mi) => {
                 if (mi && mi.mesh) {
-                    list.push({ meshInstance: mi, entity: nodeEnt });
+                    list.push({
+                        meshInstance: mi, entity: nodeEnt
+                    });
                 }
             });
         };
@@ -97,9 +108,9 @@
     }
 
     /**
-     * Menghitung matriks transformasi relatif dari node anak ke ruang lokal rootEntity,
-     * serta normal matrix (inverse-transpose 3x3) agar normal tetap tegak lurus pada skala non-seragam.
-     */
+    * Menghitung matriks transformasi relatif dari node anak ke ruang lokal rootEntity,
+    * serta normal matrix (inverse-transpose 3x3) agar normal tetap tegak lurus pada skala non-seragam.
+    */
     function computeRelativeTransforms(rootEntity, nodeEntity) {
         const relMat = new pc.Mat4();
         const normalMat = new pc.Mat4();
@@ -113,7 +124,10 @@
         }
 
         normalMat.copy(relMat).invert().transpose();
-        return { relMat: relMat, normalMat: normalMat };
+        return {
+            relMat: relMat,
+            normalMat: normalMat
+        };
     }
 
     function buildGlbMeshBuffer(entity) {
@@ -157,11 +171,18 @@
             const indices = mi.mesh.getIndices();
             if (!pos || !indices || pos.length < 3 || indices.length < 3) return;
 
-            const { relMat, normalMat } = computeRelativeTransforms(entity, nodeEnt);
+            const {
+                relMat,
+                normalMat
+            } = computeRelativeTransforms(entity, nodeEnt);
             const posArr = new Float32Array(pos.length);
             const vCount = Math.floor(posArr.length / 3);
-            let minX = Infinity, minY = Infinity, minZ = Infinity;
-            let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+            let minX = Infinity,
+            minY = Infinity,
+            minZ = Infinity;
+            let maxX = -Infinity,
+            maxY = -Infinity,
+            maxZ = -Infinity;
 
             for (let i = 0; i < vCount; i++) {
                 tmpPos.set(pos[i * 3] || 0, pos[i * 3 + 1] || 0, pos[i * 3 + 2] || 0);
@@ -185,7 +206,9 @@
                 max: [maxX, maxY, maxZ]
             });
 
-            const attributes = { POSITION: posAcc };
+            const attributes = {
+                POSITION: posAcc
+            };
 
             if (typeof mi.mesh.getNormals === 'function') {
                 const nrm = mi.mesh.getNormals();
@@ -242,7 +265,7 @@
             });
 
             meshesGltf.push({
-                name: (nodeEnt && nodeEnt.name) ? nodeEnt.name : undefined,
+                name: (nodeEnt && nodeEnt.name) ? nodeEnt.name: undefined,
                 primitives: [{
                     attributes: attributes,
                     indices: idxAcc
@@ -270,7 +293,8 @@
             mesh: i
         }));
 
-        const nodes = [rootNode, ...meshNodes];
+        const nodes = [rootNode,
+            ...meshNodes];
 
         const gltfJson = {
             asset: {
@@ -278,10 +302,14 @@
                 generator: 'VTuber Forge GLB Static Mesh Exporter'
             },
             scene: 0,
-            scenes: [{ nodes: [0] }],
+            scenes: [{
+                nodes: [0]
+            }],
             nodes: nodes,
             meshes: meshesGltf,
-            buffers: [{ byteLength: byteOffset }],
+            buffers: [{
+                byteLength: byteOffset
+            }],
             bufferViews: bufferViews,
             accessors: accessors
         };
@@ -298,7 +326,7 @@
         }
 
         const binLength = byteOffset;
-        const totalLength = 12 + 8 + jsonBytes.length + (binLength > 0 ? (8 + binLength) : 0);
+        const totalLength = 12 + 8 + jsonBytes.length + (binLength > 0 ? (8 + binLength): 0);
         const out = new Uint8Array(totalLength);
         const view = new DataView(out.buffer);
 
@@ -341,8 +369,15 @@
             const outFile = `${cleanName}_mesh.glb`;
             if (typeof window.downloadBinary === 'function') {
                 const ok = window.downloadBinary(outFile, glbData, 'model/gltf-binary');
-                if (ok && hasRigOrMorph) {
-                    setExportStatus("⏳ Menyimpan GLB statis (catatan: tulang/morph VRM tidak disertakan)...");
+                if (!ok) {
+                    setExportStatus("⚠ Gagal memulai download GLB: " + outFile);
+                    logVrmExport("downloadBinary returned false untuk " + outFile);
+                    return;
+                }
+                if (hasRigOrMorph) {
+                    setExportStatus("⏳ Menyimpan GLB statis (tanpa tulang/morph/material/texture)...");
+                } else {
+                    setExportStatus("⏳ Menyimpan GLB statis...");
                 }
             } else {
                 throw new Error("Helper downloadBinary belum siap.");
@@ -353,8 +388,16 @@
         }
     }
 
-    window.exportGLB = exportGLB;
-    window.exportVRM = exportGLB;
+window.exportGLB = exportGLB;
+
+// Alias lama: fungsi ini mengekspor GLB statis, BUKAN VRM.
+// Pertahankan untuk kompatibilitas, tapi beri peringatan jelas
+// agar pemanggil tidak salah paham.
+window.exportVRM = function () {
+    logVrmExport("⚠ exportVRM dipanggil — fungsi ini mengekspor GLB statis, bukan VRM.");
+    setExportStatus("ℹ Ekspor GLB statis (bukan VRM). Material & texture tidak disertakan.");
+    return exportGLB();
+};
 
     logVrmExport("✅ vrm_exporter.js (GLB static mesh exporter) loaded");
 })();
