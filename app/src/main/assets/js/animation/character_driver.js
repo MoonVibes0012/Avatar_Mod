@@ -541,15 +541,15 @@
             100);
     }
 
-window.CharacterDriver = {
-    attach: attachDriverToSelected,
-    detach: detachDriver,
-    resetPose: resetDriverPose,
-    bindUI: bindDriverUI,
-    // Internal, diekspos untuk unit test (lihat tests/test_character_driver_cache.js)
-    _getRigForDriver: getRigForDriver,
-    _updateProceduralAnimation: updateProceduralAnimation
-};
+    window.CharacterDriver = {
+        attach: attachDriverToSelected,
+        detach: detachDriver,
+        resetPose: resetDriverPose,
+        bindUI: bindDriverUI,
+        // Internal, diekspos untuk unit test (lihat tests/test_character_driver_cache.js)
+        _getRigForDriver: getRigForDriver,
+        _updateProceduralAnimation: updateProceduralAnimation
+    };
 
     logDriver("✅ character_driver.js loaded");
 })();
