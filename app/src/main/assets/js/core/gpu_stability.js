@@ -92,10 +92,12 @@
         } catch (e) {}
     }
 
-    function applyToScene() {
-        const pcApp = getAppSafe();
-        const recovery = window.VtfGpuContextRecovery;
-        const dev = recovery ? recovery.getDeviceState() : null;
+function applyToScene() {
+    const pcApp = getAppSafe();
+    const recovery = window.VtfGpuContextRecovery;
+    const dev = (recovery && typeof recovery.getDeviceState === 'function')
+        ? recovery.getDeviceState()
+        : null;
 
         if (pcApp && pcApp.graphicsDevice) {
             const gd = pcApp.graphicsDevice;
@@ -135,13 +137,17 @@
             applyGridVisibility(pcApp, currentSettings.gridVisible !== false);
         }
 
-        if (recovery) {
-            recovery.detectDeviceInfo(currentSettings);
-            recovery.bindContextEvents(
-                function () { return currentSettings; },
-                function () { applyToScene(); }
-            );
-        }
+if (recovery) {
+    if (typeof recovery.detectDeviceInfo === 'function') {
+        recovery.detectDeviceInfo(currentSettings);
+    }
+    if (typeof recovery.bindContextEvents === 'function') {
+        recovery.bindContextEvents(
+            function () { return currentSettings; },
+            function () { applyToScene(); }
+        );
+    }
+}
 
         if (typeof window.__vtfOnGpuSettingsUpdated === 'function') {
             try { window.__vtfOnGpuSettingsUpdated(); } catch (e) {}
@@ -182,9 +188,10 @@
 
     function getInfo() {
         const pcApp = getAppSafe();
-        const dev = window.VtfGpuContextRecovery
-            ? window.VtfGpuContextRecovery.detectDeviceInfo(currentSettings)
-            : { renderer: 'WebGL', contextLostCount: 0, lastGpuEvent: 'Normal', fps: 0, frameTimeMs: 0 };
+const dev = (window.VtfGpuContextRecovery
+        && typeof window.VtfGpuContextRecovery.detectDeviceInfo === 'function')
+    ? window.VtfGpuContextRecovery.detectDeviceInfo(currentSettings)
+    : { renderer: 'WebGL', contextLostCount: 0, lastGpuEvent: 'Normal', fps: 0, frameTimeMs: 0 };
         if (pcApp && pcApp.graphicsDevice) {
             const actualPrec = detectActualPrecision(pcApp.graphicsDevice);
             dev.precision = actualPrec;
@@ -215,11 +222,19 @@
         return true;
     }
 
-    if (!trySyncInitial()) {
-        let tries = 0;
-        const t = setInterval(function () {
-            tries++;
-            if (trySyncInitial() || tries > 120) clearInterval(t);
-        }, 100);
-    }
+if (!trySyncInitial()) {
+    let tries = 0;
+    const t = setInterval(function () {
+        tries++;
+        let ok = false;
+        try {
+            ok = trySyncInitial();
+        } catch (e) {
+            // Jangan biarkan interval berjalan selamanya saat init gagal
+            console.warn('gpu_stability init failed:', e);
+            ok = true;
+        }
+        if (ok || tries > 120) clearInterval(t);
+    }, 100);
+}
 })();
