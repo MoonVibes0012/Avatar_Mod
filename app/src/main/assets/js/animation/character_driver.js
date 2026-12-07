@@ -66,11 +66,27 @@
         return null;
     }
 
-    function getRigForDriver(entity) {
-        if (!entity) return { hasSkinned: false, bones: [], bindPose: [] };
-        if (typeof window.collectRigFromEntity === 'function') {
-            return window.collectRigFromEntity(entity, false);
+function getRigForDriver(entity) {
+    if (!entity) return { hasSkinned: false, bones: [], bindPose: [] };
+
+    // Cache validasi: untuk model skinned, _rigBones di-set oleh
+    // collectRigFromEntity. Bandingkan bone pertama untuk mendeteksi re-import.
+    const cached = entity._driverRigCache;
+    if (cached && cached.rig) {
+        if (!cached.rig.hasSkinned) return cached.rig;
+        const rigBones = entity._rigBones;
+        if (Array.isArray(rigBones)
+            && rigBones.length === cached.rig.bones.length
+            && rigBones[0] === cached.rig.bones[0]) {
+            return cached.rig;
         }
+    }
+
+    let rig;
+    if (typeof window.collectRigFromEntity === 'function') {
+        rig = window.collectRigFromEntity(entity, false);
+    } else {
+        // Fallback (hanya jika pc_compat.js tidak ter-load)
         const renders = typeof entity.findComponents === 'function'
             ? (entity.findComponents('render') || [])
             : (entity.render ? [entity.render] : []);
@@ -97,12 +113,29 @@
             });
         }
 
-        return {
+        rig = {
             hasSkinned: bones.length > 0,
             bones: bones,
             bindPose: entity._bindPose || []
         };
     }
+
+    // Indeks bone: dihitung sekali per rig, bukan 7× per frame
+    if (rig && rig.hasSkinned && Array.isArray(rig.bones) && rig.bones.length > 0) {
+        rig._idx = {
+            chest: findBoneIndexByKeywords(rig.bones, ['chest', 'spine', 'upperchest']),
+            spine: findBoneIndexByKeywords(rig.bones, ['spine', 'hips', 'pelvis']),
+            head:  findBoneIndexByKeywords(rig.bones, ['head', 'neck']),
+            legL:  findBoneIndexByKeywords(rig.bones, ['leftupleg', 'left_leg', 'leg_l', 'thigh_l', 'l_upleg']),
+            legR:  findBoneIndexByKeywords(rig.bones, ['rightupleg', 'right_leg', 'leg_r', 'thigh_r', 'r_upleg']),
+            armL:  findBoneIndexByKeywords(rig.bones, ['leftupperarm', 'left_arm', 'arm_l', 'shoulder_l', 'l_upperarm']),
+            armR:  findBoneIndexByKeywords(rig.bones, ['rightupperarm', 'right_arm', 'arm_r', 'shoulder_r', 'r_upperarm'])
+        };
+    }
+
+    entity._driverRigCache = { rig: rig };
+    return rig;
+}
 
     function setActiveDriverFlag(entity, active) {
         if (entity && typeof entity === 'object') {
@@ -130,13 +163,14 @@
         }
     }
 
-    function attachDriverToSelected() {
-        const selected = getSelectedObj();
-        if (!selected) {
-            setDriverStatus("⚠ Pilih model VRM/GLB dulu!");
-            return false;
-        }
-        const rig = getRigForDriver(selected);
+function attachDriverToSelected() {
+    const selected = getSelectedObj();
+    if (!selected) {
+        setDriverStatus("⚠ Pilih model VRM/GLB dulu!");
+        return false;
+    }
+    selected._driverRigCache = null; // paksa scan segar saat attach
+    const rig = getRigForDriver(selected);
         driverEnabled = true;
         setActiveDriverFlag(selected, true);
         updateDriverButtonState();
@@ -170,10 +204,14 @@
         updateDriverButtonState();
         const panel = byId('charDriverPanel');
         if (panel) panel.style.display = 'none';
-        resetDriverPose();
-        setDriverStatus("🎭 Character Driver dilepas");
-        logDriver("⏹ Character driver detached");
+    resetDriverPose();
+    // Bersihkan cache rig dari semua objek setelah detach
+    if (typeof window.S !== 'undefined' && window.S && Array.isArray(window.S.objects)) {
+        window.S.objects.forEach(function (o) { if (o) o._driverRigCache = null; });
     }
+    setDriverStatus("🎭 Character Driver dilepas");
+    logDriver("⏹ Character driver detached");
+}
 
     function resetDriverPose() {
         const selected = getSelectedObj();
@@ -297,9 +335,9 @@
         if (breathEnabled) {
             const phase = driverTime * breathSpeed * Math.PI * 2;
             const breathVal = Math.sin(phase) * 0.015;
-            if (bones) {
-                const chestIdx = findBoneIndexByKeywords(bones, ['chest', 'spine', 'upperchest']);
-                const chestBone = chestIdx >= 0 ? bones[chestIdx] : null;
+if (bones && rig._idx) {
+    const chestIdx = rig._idx.chest;
+    const chestBone = chestIdx >= 0 ? bones[chestIdx] : null;
                 if (chestBone && typeof chestBone.setLocalScale === 'function') {
                     const bp = bindPose[chestIdx] || { sx: 1, sy: 1, sz: 1 };
                     chestBone.setLocalScale(
@@ -320,9 +358,9 @@
         // 3. Idle Sway
         if (swayEnabled) {
             const swayVal = Math.sin(driverTime * 1.4) * swayAmount;
-            if (bones) {
-                const spineIdx = findBoneIndexByKeywords(bones, ['spine', 'hips', 'pelvis']);
-                const spineBone = spineIdx >= 0 ? bones[spineIdx] : null;
+if (bones && rig._idx) {
+    const spineIdx = rig._idx.spine;
+    const spineBone = spineIdx >= 0 ? bones[spineIdx] : null;
                 if (spineBone && typeof spineBone.setLocalEulerAngles === 'function') {
                     const baseR = getBindRot(bindPose, spineIdx, spineBone.getLocalEulerAngles ? spineBone.getLocalEulerAngles() : null);
                     spineBone.setLocalEulerAngles(baseR.x, baseR.y, baseR.z + swayVal);
@@ -333,9 +371,9 @@
         }
 
         // 4. Head Bob
-        if (headBobEnabled && bones) {
-            const headIdx = findBoneIndexByKeywords(bones, ['head', 'neck']);
-            const headBone = headIdx >= 0 ? bones[headIdx] : null;
+if (headBobEnabled && bones && rig._idx) {
+    const headIdx = rig._idx.head;
+    const headBone = headIdx >= 0 ? bones[headIdx] : null;
             if (headBone && typeof headBone.setLocalEulerAngles === 'function') {
                 const baseR = getBindRot(bindPose, headIdx, headBone.getLocalEulerAngles ? headBone.getLocalEulerAngles() : null);
                 const bobX = Math.sin(driverTime * 2.5) * 4.0;
@@ -345,22 +383,21 @@
         }
 
         // 5. Walk Cycle
-        if (walkEnabled && bones) {
-            const cycle = driverTime * walkSpeed * Math.PI * 2;
-            const swing = Math.sin(cycle) * 28;
-            const applyLegOrArm = (keywords, sign) => {
-                const bIdx = findBoneIndexByKeywords(bones, keywords);
-                const b = bIdx >= 0 ? bones[bIdx] : null;
-                if (b && typeof b.setLocalEulerAngles === 'function') {
-                    const baseR = getBindRot(bindPose, bIdx, b.getLocalEulerAngles ? b.getLocalEulerAngles() : null);
-                    b.setLocalEulerAngles(baseR.x + swing * sign, baseR.y, baseR.z);
-                }
-            };
-            applyLegOrArm(['leftupleg', 'left_leg', 'leg_l', 'thigh_l', 'l_upleg'], 1);
-            applyLegOrArm(['rightupleg', 'right_leg', 'leg_r', 'thigh_r', 'r_upleg'], -1);
-            applyLegOrArm(['leftupperarm', 'left_arm', 'arm_l', 'shoulder_l', 'l_upperarm'], -0.7);
-            applyLegOrArm(['rightupperarm', 'right_arm', 'arm_r', 'shoulder_r', 'r_upperarm'], 0.7);
+if (walkEnabled && bones && rig._idx) {
+    const cycle = driverTime * walkSpeed * Math.PI * 2;
+    const swing = Math.sin(cycle) * 28;
+    const applyBoneByIndex = (bIdx, sign) => {
+        const b = bIdx >= 0 ? bones[bIdx] : null;
+        if (b && typeof b.setLocalEulerAngles === 'function') {
+            const baseR = getBindRot(bindPose, bIdx, b.getLocalEulerAngles ? b.getLocalEulerAngles() : null);
+            b.setLocalEulerAngles(baseR.x + swing * sign, baseR.y, baseR.z);
         }
+    };
+    applyBoneByIndex(rig._idx.legL, 1);
+    applyBoneByIndex(rig._idx.legR, -1);
+    applyBoneByIndex(rig._idx.armL, -0.7);
+    applyBoneByIndex(rig._idx.armR, 0.7);
+}
     }
 
     function bindDriverUI() {
