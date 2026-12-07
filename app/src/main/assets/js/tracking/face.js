@@ -260,7 +260,9 @@
                     applyFaceExpressionWeight(selected, 'ee', m.E || 0, ['ee', 'e'], ['ee', 'e']);
                     applyFaceExpressionWeight(selected, 'oh', m.O || 0, ['oh', 'o'], ['oh', 'o']);
                 }
-            } catch (e) {}
+            } catch (e) {
+                logFaceErrorThrottled('Kalidokit.solve', e);
+            }
         } else {
             const noseTip = landmarks[1] || landmarks[4];
             if (noseTip) {
@@ -296,7 +298,9 @@
                 await faceMeshInstance.send({
                     image: videoElement
                 });
-            } catch (e) {} finally {
+            } catch (e) {
+                logFaceErrorThrottled('FaceMesh.send', e);
+            } finally {
                 isProcessingFrame = false;
             }
         }
