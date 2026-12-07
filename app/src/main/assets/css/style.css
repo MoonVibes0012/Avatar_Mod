@@ -243,7 +243,7 @@ canvas {
   font-size: 14px;
   background: #3b3b46;
   touch-action: manipulation;
-}
+}}
 
 /* ===== SECTIONS ===== */
 
@@ -431,9 +431,9 @@ select {
   width: 100%;
   text-align: left;
   margin-bottom: 3px;
-  font-size: 11px;
-  padding: 6px 8px;
-  min-height: 32px;
+  font-size: 12px;
+  padding: 8px 10px;
+  min-height: 44px;
 }
 
 /* ===== NOSCRIPT ===== */
@@ -461,10 +461,11 @@ select {
   }
 
   .top button {
-    min-width: 32px;
-    padding: 4px 5px;
+    /* Tetap penuhi tap target 44px; kompres hanya padding horizontal */
+    min-width: 44px;
+    padding: 8px 4px;
     font-size: 13px;
-    min-height: 32px;
+    min-height: 44px;
   }
 
   .brand {
