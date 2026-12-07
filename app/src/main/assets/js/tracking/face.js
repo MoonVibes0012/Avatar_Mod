@@ -213,6 +213,8 @@
         ? window.Kalidokit: ((typeof window.KalidoKit !== 'undefined') ? window.KalidoKit: null);
 
         if (KalidoKitRef && KalidoKitRef.Face && typeof KalidoKitRef.Face.solve === 'function') {
+            const __solveStart = (typeof window.__vtfPerfEnabled === 'boolean' && window.__vtfPerfEnabled)
+            ? performance.now(): 0;
             try {
                 const solved = KalidoKitRef.Face.solve(landmarks, {
                     runtime: 'mediapipe',
@@ -263,6 +265,11 @@
             } catch (e) {
                 logFaceErrorThrottled('Kalidokit.solve', e);
             }
+            if (__solveStart > 0 && typeof window.__vtfPerfPush === 'function') {
+                window.__vtfPerfPush({
+                    k: 'kalidokit_solve', v: performance.now() - __solveStart
+                });
+            }
         } else {
             const noseTip = landmarks[1] || landmarks[4];
             if (noseTip) {
@@ -294,6 +301,8 @@
         ) {
             isProcessingFrame = true;
             lastInferenceSendMs = now;
+            const __sendStart = (typeof window.__vtfPerfEnabled === 'boolean' && window.__vtfPerfEnabled)
+            ? performance.now(): 0;
             try {
                 await faceMeshInstance.send({
                     image: videoElement
@@ -302,6 +311,11 @@
                 logFaceErrorThrottled('FaceMesh.send', e);
             } finally {
                 isProcessingFrame = false;
+                if (__sendStart > 0 && typeof window.__vtfPerfPush === 'function') {
+                    window.__vtfPerfPush({
+                        k: 'face_send', v: performance.now() - __sendStart
+                    });
+                }
             }
         }
 
