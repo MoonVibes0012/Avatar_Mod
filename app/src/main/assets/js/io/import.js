@@ -9,7 +9,7 @@
             const a = window.getPcApp();
             if (a) return a;
         }
-        return (typeof window.app !== 'undefined' && window.app) ? window.app : null;
+        return (typeof window.app !== 'undefined' && window.app) ? window.app: null;
     }
 
     function getStateSafe() {
@@ -20,12 +20,19 @@
         return null;
     }
 
-    function setImportStatus(msg) {
-        const el = document.getElementById('status');
-        if (el) el.textContent = msg;
-        if (typeof window.dbg === 'function') {
-            try { window.dbg(msg); } catch (e) {}
+    function checkFileSize(file) {
+        if (!file) return false;
+        const limit = (window.CONFIG && Number(window.CONFIG.MAX_IMPORT_SIZE)) || (20 * 1024 * 1024);
+        if (Number(file.size) > limit) {
+            const limitMB = Math.round(limit / (1024 * 1024));
+            const actualMB = (Number(file.size) / (1024 * 1024)).toFixed(1);
+            notifyImportError(
+                'File terlalu besar: ' + actualMB + ' MB (maksimal ' + limitMB +
+                ' MB). Perkecil atau kompres file sebelum import.'
+            );
+            return false;
         }
+        return true;
     }
 
     function notifyImportError(msg) {
@@ -36,7 +43,7 @@
     function isTextureStillReferencedInScene(tex, ignoreMaterial) {
         if (!tex) return false;
         const st = getStateSafe();
-        const objects = (st && Array.isArray(st.objects)) ? st.objects : [];
+        const objects = (st && Array.isArray(st.objects)) ? st.objects: [];
         for (let i = 0; i < objects.length; i++) {
             const obj = objects[i];
             if (!obj || typeof obj.findComponents !== 'function') continue;
@@ -46,7 +53,7 @@
                 for (let m = 0; m < mis.length; m++) {
                     const mi = mis[m];
                     if (!mi || !mi.material) continue;
-                    const mats = Array.isArray(mi.material) ? mi.material : [mi.material];
+                    const mats = Array.isArray(mi.material) ? mi.material: [mi.material];
                     for (let k = 0; k < mats.length; k++) {
                         const mat = mats[k];
                         if (!mat || mat === ignoreMaterial) continue;
@@ -81,7 +88,7 @@
                             oldTexturesToCheck.add(origMat.diffuseMap);
                         }
                         // Clone material agar perubahan tidak mencemari entitas lain yang berbagi material sama
-                        const nextMat = (typeof origMat.clone === 'function') ? origMat.clone() : origMat;
+                        const nextMat = (typeof origMat.clone === 'function') ? origMat.clone(): origMat;
                         nextMat.diffuseMap = ddsTex;
                         nextMat.diffuse = new pc.Color(1, 1, 1);
                         if (typeof nextMat.update === 'function') nextMat.update();
@@ -103,7 +110,9 @@
         oldTexturesToCheck.forEach((oldTex) => {
             if (oldTex && oldTex !== ddsTex && !isTextureStillReferencedInScene(oldTex, null)) {
                 if (typeof oldTex.destroy === 'function') {
-                    try { oldTex.destroy(); } catch (e) {}
+                    try {
+                        oldTex.destroy();
+                    } catch (e) {}
                 }
             }
         });
@@ -112,11 +121,12 @@
         return appliedCount;
     }
 
-    function resolveObjIndex(rawToken, currentCount) {
+    function resolveObjIndex(rawToken,
+        currentCount) {
         if (!rawToken) return -1;
         const parsed = parseInt(rawToken, 10);
         if (!Number.isFinite(parsed) || parsed === 0) return -1;
-        return parsed < 0 ? (currentCount + parsed) : (parsed - 1);
+        return parsed < 0 ? (currentCount + parsed): (parsed - 1);
     }
 
     function importOBJ(file) {
@@ -132,7 +142,10 @@
         r.onload = function (e) {
             try {
                 const lines = String(e.target.result || '').split('\n');
-                const v = [], n = [], u = [], f = [];
+                const v = [],
+                n = [],
+                u = [],
+                f = [];
                 lines.forEach((l) => {
                     const trimmed = l.trim();
                     if (!trimmed || trimmed.startsWith('#')) return;
@@ -162,13 +175,16 @@
                     throw new Error('File OBJ kosong atau format tidak valid.');
                 }
 
-                const pos = [], norm = [], uv = [], idx = [];
+                const pos = [],
+                norm = [],
+                uv = [],
+                idx = [];
                 let c = 0;
                 f.forEach((pt) => {
                     if (pt.v >= 0 && pt.v < v.length && v[pt.v]) {
                         pos.push(...v[pt.v]);
-                        norm.push(...((pt.n >= 0 && pt.n < n.length && n[pt.n]) ? n[pt.n] : [0, 1, 0]));
-                        uv.push(...((pt.u >= 0 && pt.u < u.length && u[pt.u]) ? u[pt.u] : [0, 0]));
+                        norm.push(...((pt.n >= 0 && pt.n < n.length && n[pt.n]) ? n[pt.n]: [0, 1, 0]));
+                        uv.push(...((pt.u >= 0 && pt.u < u.length && u[pt.u]) ? u[pt.u]: [0, 0]));
                         idx.push(c++);
                     }
                 });
@@ -192,7 +208,9 @@
                 mat.gloss = 0.5;
                 mat.update();
 
-                ent.addComponent('render', { type: 'asset' });
+                ent.addComponent('render', {
+                    type: 'asset'
+                });
                 ent.render.meshInstances = [new pc.MeshInstance(m, mat)];
                 ent.setPosition(0, 1, 0);
 
@@ -221,7 +239,7 @@
 
                 setImportStatus('✓ OBJ Imported: ' + file.name);
             } catch (err) {
-                notifyImportError('Gagal import OBJ: ' + (err && err.message ? err.message : err));
+                notifyImportError('Gagal import OBJ: ' + (err && err.message ? err.message: err));
             }
         };
         r.onerror = function () {
@@ -232,6 +250,7 @@
 
     function handleSelectedFile(f) {
         if (!f) return;
+        if (!checkFileSize(f)) return;
         const name = String(f.name || '').toLowerCase();
         if (name.endsWith('.dds')) {
             importDdsFile(f);
@@ -253,8 +272,7 @@
         if (!fileUrl) return;
         const fallbackName = String(fileUrl).split('/').pop().replace(/^intent_\d+_/, '') || 'intent_model.glb';
         const finalName = (explicitFileName && String(explicitFileName).trim())
-            ? String(explicitFileName).trim()
-            : fallbackName;
+        ? String(explicitFileName).trim(): fallbackName;
 
         setImportStatus('⏳ Membuka file dari intent: ' + finalName + '...');
         try {
@@ -268,7 +286,7 @@
             });
             handleSelectedFile(fileObj);
         } catch (err) {
-            notifyImportError('Gagal memuat file dari intent Android: ' + (err && err.message ? err.message : err));
+            notifyImportError('Gagal memuat file dari intent Android: ' + (err && err.message ? err.message: err));
         }
     }
 
@@ -279,8 +297,8 @@
         fileInput.dataset.vtfImportBound = '1';
 
         fileInput.addEventListener('change', function (e) {
-            const files = e && e.target ? e.target.files : null;
-            const f = files && files[0] ? files[0] : null;
+            const files = e && e.target ? e.target.files: null;
+            const f = files && files[0] ? files[0]: null;
             handleSelectedFile(f);
             try {
                 e.target.value = '';
