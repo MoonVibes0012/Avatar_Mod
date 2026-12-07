@@ -15,12 +15,34 @@
     let isProcessingFrame = false;
     let lastInferenceSendMs = 0;
 
+    // Throttled error log — hindari spam tapi tetap terlihat saat debug
+    let _lastLoggedError = '';
+    let _lastLoggedErrorTime = 0;
+    function logFaceErrorThrottled(prefix, err) {
+        const msg = prefix + ': ' + (err && err.message ? err.message: String(err));
+        const now = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now(): Date.now();
+        if (msg !== _lastLoggedError || (now - _lastLoggedErrorTime) > 5000) {
+            _lastLoggedError = msg;
+            _lastLoggedErrorTime = now;
+            logFace('⚠ ' + msg);
+        }
+    }
+
     let headBone = null;
     let neckBone = null;
     let headBindEuler = null;
     let neckBindEuler = null;
-    let targetHeadRot = { x: 0, y: 0, z: 0 };
-    let currentHeadRot = { x: 0, y: 0, z: 0 };
+    let targetHeadRot = {
+        x: 0,
+        y: 0,
+        z: 0
+    };
+    let currentHeadRot = {
+        x: 0,
+        y: 0,
+        z: 0
+    };
 
     function byId(id) {
         try {
@@ -39,7 +61,9 @@
 
     function logFace(msg) {
         if (typeof window.dbg === 'function') {
-            try { window.dbg(msg); } catch (e) {}
+            try {
+                window.dbg(msg);
+            } catch (e) {}
         } else if (typeof console !== 'undefined') {
             console.log(msg);
         }
@@ -70,7 +94,7 @@
         let bones = [];
         if (typeof window.collectRigFromEntity === 'function') {
             const rig = window.collectRigFromEntity(entity, false);
-            bones = Array.isArray(rig.bones) ? rig.bones : [];
+            bones = Array.isArray(rig.bones) ? rig.bones: [];
         } else if (typeof entity.findComponents === 'function') {
             const renders = entity.findComponents('render') || [];
             const seen = new Set();
@@ -98,16 +122,22 @@
                 if (typeof b.getLocalEulerAngles === 'function') {
                     const r = b.getLocalEulerAngles();
                     headBindEuler = (r && typeof r.clone === 'function')
-                        ? r.clone()
-                        : { x: r.x || 0, y: r.y || 0, z: r.z || 0 };
+                    ? r.clone(): {
+                        x: r.x || 0,
+                        y: r.y || 0,
+                        z: r.z || 0
+                    };
                 }
             } else if (!neckBone && (lower.includes('neck') || lower.includes('leher'))) {
                 neckBone = b;
                 if (typeof b.getLocalEulerAngles === 'function') {
                     const r = b.getLocalEulerAngles();
                     neckBindEuler = (r && typeof r.clone === 'function')
-                        ? r.clone()
-                        : { x: r.x || 0, y: r.y || 0, z: r.z || 0 };
+                    ? r.clone(): {
+                        x: r.x || 0,
+                        y: r.y || 0,
+                        z: r.z || 0
+                    };
                 }
             }
             if (headBone && neckBone) break;
@@ -137,14 +167,22 @@
         currentHeadRot.z += (targetHeadRot.z - currentHeadRot.z) * smooth;
 
         if (headBone && typeof headBone.setLocalEulerAngles === 'function') {
-            const base = headBindEuler || { x: 0, y: 0, z: 0 };
+            const base = headBindEuler || {
+                x: 0,
+                y: 0,
+                z: 0
+            };
             headBone.setLocalEulerAngles(
                 base.x + currentHeadRot.x,
                 base.y + currentHeadRot.y,
                 base.z + currentHeadRot.z
             );
             if (neckBone && typeof neckBone.setLocalEulerAngles === 'function') {
-                const nBase = neckBindEuler || { x: 0, y: 0, z: 0 };
+                const nBase = neckBindEuler || {
+                    x: 0,
+                    y: 0,
+                    z: 0
+                };
                 neckBone.setLocalEulerAngles(
                     nBase.x + currentHeadRot.x * 0.35,
                     nBase.y + currentHeadRot.y * 0.35,
@@ -152,7 +190,11 @@
                 );
             }
         } else if (typeof selected.setEulerAngles === 'function') {
-            const base = selected._baseRot || { x: 0, y: 0, z: 0 };
+            const base = selected._baseRot || {
+                x: 0,
+                y: 0,
+                z: 0
+            };
             selected.setEulerAngles(
                 base.x + currentHeadRot.x * 0.5,
                 base.y + currentHeadRot.y * 0.5,
@@ -168,8 +210,7 @@
         if (!landmarks) return;
 
         const KalidoKitRef = (typeof window.Kalidokit !== 'undefined')
-            ? window.Kalidokit
-            : ((typeof window.KalidoKit !== 'undefined') ? window.KalidoKit : null);
+        ? window.Kalidokit: ((typeof window.KalidoKit !== 'undefined') ? window.KalidoKit: null);
 
         if (KalidoKitRef && KalidoKitRef.Face && typeof KalidoKitRef.Face.solve === 'function') {
             try {
@@ -202,7 +243,7 @@
                     const avgBlink = (blinkL + blinkR) * 0.5;
 
                     const api = window.VtfModelExpressionApi;
-                    const exprMap = api ? api.getExpressionsMap(selected) : {};
+                    const exprMap = api ? api.getExpressionsMap(selected): {};
                     if (exprMap.blinkLeft || exprMap.blinkRight) {
                         applyFaceExpressionWeight(selected, 'blinkLeft', blinkL, ['blinkLeft', 'blink_l'], ['blink_l', 'blinkleft']);
                         applyFaceExpressionWeight(selected, 'blinkRight', blinkR, ['blinkRight', 'blink_r'], ['blink_r', 'blinkright']);
@@ -240,8 +281,7 @@
         if (!faceTrackingActive) return;
 
         const now = (typeof performance !== 'undefined' && typeof performance.now === 'function')
-            ? performance.now()
-            : Date.now();
+        ? performance.now(): Date.now();
 
         if (
             videoElement &&
@@ -253,9 +293,10 @@
             isProcessingFrame = true;
             lastInferenceSendMs = now;
             try {
-                await faceMeshInstance.send({ image: videoElement });
-            } catch (e) {
-            } finally {
+                await faceMeshInstance.send({
+                    image: videoElement
+                });
+            } catch (e) {} finally {
                 isProcessingFrame = false;
             }
         }
@@ -290,8 +331,12 @@
             cameraStream = await navigator.mediaDevices.getUserMedia({
                 video: {
                     facingMode: 'user',
-                    width: { ideal: 320 },
-                    height: { ideal: 240 }
+                    width: {
+                        ideal: 320
+                    },
+                    height: {
+                        ideal: 240
+                    }
                 },
                 audio: false
             });
@@ -347,7 +392,9 @@
         if (cameraStream) {
             try {
                 cameraStream.getTracks().forEach(track => {
-                    try { track.stop(); } catch (e) {}
+                    try {
+                        track.stop();
+                    } catch (e) {}
                 });
             } catch (e) {}
             cameraStream = null;
@@ -364,17 +411,31 @@
 
         const selected = getFaceSelected();
         if (selected && window.VtfModelExpressionApi && typeof window.VtfModelExpressionApi.resetToNeutral === 'function') {
-            try { window.VtfModelExpressionApi.resetToNeutral(selected); } catch (e) {}
+            try {
+                window.VtfModelExpressionApi.resetToNeutral(selected);
+            } catch (e) {}
         }
 
-        targetHeadRot = { x: 0, y: 0, z: 0 };
-        currentHeadRot = { x: 0, y: 0, z: 0 };
+        targetHeadRot = {
+            x: 0,
+            y: 0,
+            z: 0
+        };
+        currentHeadRot = {
+            x: 0,
+            y: 0,
+            z: 0
+        };
 
         if (headBone && headBindEuler && typeof headBone.setLocalEulerAngles === 'function') {
-            try { headBone.setLocalEulerAngles(headBindEuler.x, headBindEuler.y, headBindEuler.z); } catch (e) {}
+            try {
+                headBone.setLocalEulerAngles(headBindEuler.x, headBindEuler.y, headBindEuler.z);
+            } catch (e) {}
         }
         if (neckBone && neckBindEuler && typeof neckBone.setLocalEulerAngles === 'function') {
-            try { neckBone.setLocalEulerAngles(neckBindEuler.x, neckBindEuler.y, neckBindEuler.z); } catch (e) {}
+            try {
+                neckBone.setLocalEulerAngles(neckBindEuler.x, neckBindEuler.y, neckBindEuler.z);
+            } catch (e) {}
         }
 
         headBone = null;
