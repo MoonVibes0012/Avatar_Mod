@@ -104,10 +104,10 @@ button:disabled {
 }
 
 .top button {
-  min-height: 34px;
-  padding: 5px 7px;
+  min-height: 44px;
+  padding: 8px 10px;
   font-size: 16px;
-  min-width: 38px;
+  min-width: 44px;
 }
 
 .top button[title] {
@@ -237,9 +237,10 @@ canvas {
 }
 
 .panel-header button {
-  min-height: 28px;
-  padding: 4px 8px;
-  font-size: 11px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 10px;
+  font-size: 14px;
   background: #3b3b46;
   touch-action: manipulation;
 }
