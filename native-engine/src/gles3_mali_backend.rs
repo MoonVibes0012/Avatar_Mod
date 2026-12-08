@@ -10,7 +10,7 @@ pub mod animation;
 pub mod camera;
 pub mod input_manager;
 pub mod gltf_parser;
-pub mod physics; // <-- Modul Baru
+pub mod physics;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
@@ -304,7 +304,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     // === LOAD MODEL VRM/GLB ===
     let file_path = "/data/data/com.onisonge.vtuberforge/files/model.vrm"; 
     let mut model_loaded = false;
-    let mut loaded_skeleton: Option<skinning::Skeleton> = None; // Simpan skeleton untuk fisika
+    let mut loaded_skeleton: Option<skinning::Skeleton> = None; 
 
     if let Ok(loaded) = gltf_parser::load_gltf(file_path) {
         println!("[GLTF] Berhasil memuat model, {} mesh ditemukan.", loaded.meshes.len());
@@ -323,7 +323,6 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             model_loaded = true;
         }
 
-        // Simpan skeleton untuk diproses oleh fisika
         loaded_skeleton = loaded.skeleton;
     }
 
@@ -364,8 +363,6 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut perf_guard = PerformanceGuard::new(60.0); 
     let mut camera_rig = camera::OrbitCamera::new(1920.0 / 1080.0);
     let mut input_mgr = input_manager::InputManager::new();
-    
-    // Inisialisasi Fisika
     let mut physics_sys = physics::PhysicsSystem::new();
 
     while running {
@@ -435,10 +432,16 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                         MotionAction::Cancel => input_manager::TouchAction::Cancel,
                         _ => input_manager::TouchAction::Move,
                     };
-                    let x = motion.raw_x(0);
-                    let y = motion.raw_y(0);
-                    
-                    input_mgr.handle_touch(input_manager::TouchInput { action, pointer_id: 0, x, y });
+                    // PERBAIKAN: android-activity 0.6 pakai pointer_index() bukan raw_x()
+                    let ptr_idx = motion.pointer_index();
+                    if let Some(pointer) = motion.pointer_at_index(ptr_idx) {
+                        input_mgr.handle_touch(input_manager::TouchInput {
+                            action,
+                            pointer_id: 0,
+                            x: pointer.x(),
+                            y: pointer.y(),
+                        });
+                    }
                     InputStatus::Handled
                 }
                 _ => InputStatus::Unhandled,
@@ -451,16 +454,12 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         last_frame = now;
         
         let safe_dt = perf_guard.update(raw_dt);
-        
-        // Update Engine Core
         engine.update(safe_dt);
 
-        // Update Fisika (jika model memiliki skeleton)
         if let Some(ref mut skel) = loaded_skeleton {
             physics_sys.update(safe_dt, skel);
         }
 
-        // Kontrol Kamera
         if input_mgr.is_dragging {
             camera_rig.rotate(input_mgr.drag_delta.x, input_mgr.drag_delta.y);
         }
@@ -468,13 +467,11 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             camera_rig.zoom(input_mgr.pinch_delta);
         }
         
-        // Animasi prosedural untuk sphere fallback
         if let Some(e) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") { 
             e.position = Vec3::ZERO; 
             e.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0); 
         }
         
-        // Terapkan posisi kamera baru
         let new_cam_pos = camera_rig.get_position();
         if let Some(main_cam) = engine.entities.iter_mut().find(|c| c.name == "MainCamera") {
             main_cam.position = new_cam_pos;
