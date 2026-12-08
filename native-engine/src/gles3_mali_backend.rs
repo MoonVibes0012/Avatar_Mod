@@ -2,7 +2,6 @@
 pub mod playcanvas_core;
 
 use glow::HasContext;
-use khronos_egl as egl;
 use playcanvas_core::{
     AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
     GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
@@ -15,9 +14,6 @@ use std::mem::{offset_of, size_of};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-// ============================================================================
-// 3. GPU RESOURCE HANDLES
-// ============================================================================
 struct GpuMesh { vao: glow::VertexArray, vbo: glow::Buffer, ibo: glow::Buffer, index_count: i32, index_type: u32 }
 struct GpuTexture { texture: glow::Texture }
 struct GpuShaderProgram {
@@ -32,9 +28,7 @@ struct GpuShaderProgram {
     u_fog_type: Option<glow::UniformLocation>,
 }
 
-// ============================================================================
-// EGL CONTEXT WRAPPER
-// ============================================================================
+// Menggunakan fitur "static" dari khronos-egl
 pub struct EglContext {
     instance: khronos_egl::Instance<khronos_egl::Static>,
     display: khronos_egl::Display,
@@ -75,9 +69,6 @@ impl EglContext {
     }
 }
 
-// ============================================================================
-// 4. GLES3 MALI RENDERER
-// ============================================================================
 pub struct Gles3MaliRenderer {
     gl: glow::Context, meshes: HashMap<String, GpuMesh>, textures: HashMap<String, GpuTexture>, programs: HashMap<String, GpuShaderProgram>,
     has_astc: bool, active_program: Option<glow::Program>, active_cull: Option<CullMode>, active_blend: Option<BlendType>,
@@ -89,7 +80,6 @@ impl Gles3MaliRenderer {
         let gl = glow::Context::from_loader_function(|s| egl.get_proc_address(s));
         let extensions = gl.supported_extensions();
         let has_astc = extensions.iter().any(|e| e.contains("ASTC"));
-        
         gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LEQUAL); gl.viewport(0, 0, egl.width as i32, egl.height as i32);
 
         Ok(Self {
@@ -107,14 +97,21 @@ impl Gles3MaliRenderer {
         let mag_filter = match tex.sampler.mag_filter { FilterMode::Nearest => glow::NEAREST, _ => glow::LINEAR };
         let wrap_s = match tex.sampler.address_u { AddressMode::Repeat => glow::REPEAT, AddressMode::ClampToEdge => glow::CLAMP_TO_EDGE, AddressMode::MirroredRepeat => glow::MIRRORED_REPEAT };
         let wrap_t = match tex.sampler.address_v { AddressMode::Repeat => glow::REPEAT, AddressMode::ClampToEdge => glow::CLAMP_TO_EDGE, AddressMode::MirroredRepeat => glow::MIRRORED_REPEAT };
+        
         self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, min_filter as i32);
         self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, mag_filter as i32);
         self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap_s as i32);
         self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, wrap_t as i32);
 
         match tex.format {
-            PixelFormat::R8G8B8A8 => { self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, tex.width as i32, tex.height as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&tex.data))); if tex.mip_count > 1 { self.gl.generate_mipmap(glow::TEXTURE_2D); } }
-            PixelFormat::R8G8B8 => { self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB8 as i32, tex.width as i32, tex.height as i32, 0, glow::RGB, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&tex.data))); if tex.mip_count > 1 { self.gl.generate_mipmap(glow::TEXTURE_2D); } }
+            PixelFormat::R8G8B8A8 => { 
+                self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, tex.width as i32, tex.height as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&tex.data))); 
+                if tex.mip_count > 1 { self.gl.generate_mipmap(glow::TEXTURE_2D); } 
+            }
+            PixelFormat::R8G8B8 => { 
+                self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB8 as i32, tex.width as i32, tex.height as i32, 0, glow::RGB, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&tex.data))); 
+                if tex.mip_count > 1 { self.gl.generate_mipmap(glow::TEXTURE_2D); } 
+            }
             PixelFormat::Astc4x4Rgba | PixelFormat::Astc6x6Rgba => {
                 if !self.has_astc { self.gl.delete_texture(gl_tex); return Err(format!("No ASTC for {}", tex.name)); }
                 let (fmt, bw, bh) = if tex.format == PixelFormat::Astc4x4Rgba { (glow::COMPRESSED_RGBA_ASTC_4x4_KHR, 4usize, 4usize) } else { (glow::COMPRESSED_RGBA_ASTC_6x6_KHR, 6usize, 6usize) };
@@ -123,7 +120,8 @@ impl Gles3MaliRenderer {
                     let mw = (tex.width >> level).max(1) as usize; let mh = (tex.height >> level).max(1) as usize;
                     let size = ((mw + bw - 1) / bw) * ((mh + bh - 1) / bh) * 16;
                     if offset + size > tex.data.len() { break; }
-                    self.gl.compressed_tex_image_2d(glow::TEXTURE_2D, level as i32, fmt as i32, mw as i32, mh as i32, 0, size as i32, glow::CompressedPixelUnpackData::Slice(Some(&tex.data[offset..offset + size])));
+                    // PERBAIKAN: API glow 0.16 meminta &[u8] secara langsung, bukan Option
+                    self.gl.compressed_tex_image_2d(glow::TEXTURE_2D, level as i32, fmt as i32, mw as i32, mh as i32, 0, size as i32, glow::CompressedPixelUnpackData::Slice(&tex.data[offset..offset + size]));
                     offset += size;
                 }
             }
@@ -151,6 +149,7 @@ impl Gles3MaliRenderer {
         self.gl.enable_vertex_attrib_array(0); self.gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, offset_of!(Vertex, position) as i32);
         self.gl.enable_vertex_attrib_array(1); self.gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, offset_of!(Vertex, normal) as i32);
         self.gl.enable_vertex_attrib_array(2); self.gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, stride, offset_of!(Vertex, uv) as i32);
+        
         self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
         let (count, ty) = match &mesh.index_buffer.data {
             IndexData::U16(i) => { self.gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, std::slice::from_raw_parts(i.as_ptr() as *const u8, i.len() * 2), glow::STATIC_DRAW); (i.len() as i32, glow::UNSIGNED_SHORT) }
@@ -237,9 +236,6 @@ impl RenderBackend for Gles3MaliRenderer {
     fn end_pass(&mut self) { unsafe { self.gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]); } }
 }
 
-// ============================================================================
-// 5. ANDROID ENTRYPOINT
-// ============================================================================
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(android_app: android_activity::AndroidApp) {
