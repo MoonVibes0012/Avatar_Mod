@@ -56,7 +56,7 @@ impl EglContext {
         let instance = khronos_egl::Instance::new(khronos_egl::Static);
         let display = instance.get_display(khronos_egl::DEFAULT_DISPLAY).ok_or("Failed to get EGL display")?;
         instance.initialize(display).map_err(|e| format!("EGL initialize failed: {:?}", e))?;
-        
+
         let config_attribs = [
             khronos_egl::SURFACE_TYPE, khronos_egl::WINDOW_BIT,
             khronos_egl::RENDERABLE_TYPE, khronos_egl::OPENGL_ES3_BIT,
@@ -64,7 +64,7 @@ impl EglContext {
             khronos_egl::BLUE_SIZE, 8, khronos_egl::ALPHA_SIZE, 8,
             khronos_egl::DEPTH_SIZE, 24, khronos_egl::NONE
         ];
-        
+
         let config = instance.choose_first_config(display, &config_attribs).map_err(|e| format!("EGL choose config failed: {:?}", e))?.ok_or("No matching EGL config found")?;
         let surface = instance.create_window_surface(display, config, window as khronos_egl::NativeWindowType, Some(&[khronos_egl::NONE])).map_err(|e| format!("EGL create window surface failed: {:?}", e))?;
         let context = instance.create_context(display, config, None, &[khronos_egl::CONTEXT_CLIENT_VERSION, 3, khronos_egl::NONE]).map_err(|e| format!("EGL create context failed: {:?}", e))?;
@@ -97,7 +97,7 @@ impl Gles3MaliRenderer {
         let gl = glow::Context::from_loader_function(|s| egl.get_proc_address(s));
         let extensions = gl.supported_extensions();
         let has_astc = extensions.iter().any(|e| e.contains("ASTC"));
-        
+
         let renderer_str = gl.get_parameter_string(glow::RENDERER);
         let tuning_profile = MaliTuningProfile::detect(&renderer_str);
 
@@ -119,20 +119,20 @@ impl Gles3MaliRenderer {
         let mag_filter = match tex.sampler.mag_filter { FilterMode::Nearest => glow::NEAREST, _ => glow::LINEAR };
         let wrap_s = match tex.sampler.address_u { AddressMode::Repeat => glow::REPEAT, AddressMode::ClampToEdge => glow::CLAMP_TO_EDGE, AddressMode::MirroredRepeat => glow::MIRRORED_REPEAT };
         let wrap_t = match tex.sampler.address_v { AddressMode::Repeat => glow::REPEAT, AddressMode::ClampToEdge => glow::CLAMP_TO_EDGE, AddressMode::MirroredRepeat => glow::MIRRORED_REPEAT };
-        
+
         self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, min_filter as i32);
         self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, mag_filter as i32);
         self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap_s as i32);
         self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, wrap_t as i32);
 
         match tex.format {
-            PixelFormat::R8G8B8A8 => { 
-                self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, tex.width as i32, tex.height as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&tex.data))); 
-                if tex.mip_count > 1 { self.gl.generate_mipmap(glow::TEXTURE_2D); } 
+            PixelFormat::R8G8B8A8 => {
+                self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, tex.width as i32, tex.height as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&tex.data)));
+                if tex.mip_count > 1 { self.gl.generate_mipmap(glow::TEXTURE_2D); }
             }
-            PixelFormat::R8G8B8 => { 
-                self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB8 as i32, tex.width as i32, tex.height as i32, 0, glow::RGB, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&tex.data))); 
-                if tex.mip_count > 1 { self.gl.generate_mipmap(glow::TEXTURE_2D); } 
+            PixelFormat::R8G8B8 => {
+                self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB8 as i32, tex.width as i32, tex.height as i32, 0, glow::RGB, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&tex.data)));
+                if tex.mip_count > 1 { self.gl.generate_mipmap(glow::TEXTURE_2D); }
             }
             PixelFormat::Astc4x4Rgba | PixelFormat::Astc6x6Rgba => {
                 if !self.has_astc { self.gl.delete_texture(gl_tex); return Err(format!("No ASTC for {}", tex.name)); }
@@ -170,16 +170,16 @@ impl Gles3MaliRenderer {
         let bytes = std::slice::from_raw_parts(verts.as_ptr() as *const u8, verts.len() * size_of::<Vertex>());
         self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
         let stride = size_of::<Vertex>() as i32;
-        
+
         self.gl.enable_vertex_attrib_array(0); self.gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, offset_of!(Vertex, position) as i32);
         self.gl.enable_vertex_attrib_array(1); self.gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, offset_of!(Vertex, normal) as i32);
         self.gl.enable_vertex_attrib_array(2); self.gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, stride, offset_of!(Vertex, uv) as i32);
-        
+
         self.gl.enable_vertex_attrib_array(3);
         self.gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_SHORT, false, stride, offset_of!(Vertex, joints) as i32);
         self.gl.enable_vertex_attrib_array(4);
         self.gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, offset_of!(Vertex, weights) as i32);
-        
+
         self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
         let (count, ty) = match &mesh.index_buffer.data {
             IndexData::U16(i) => { self.gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, std::slice::from_raw_parts(i.as_ptr() as *const u8, i.len() * 2), glow::STATIC_DRAW); (i.len() as i32, glow::UNSIGNED_SHORT) }
@@ -200,7 +200,7 @@ impl Gles3MaliRenderer {
         if !self.gl.get_shader_compile_status(fs) { let e = self.gl.get_shader_info_log(fs); self.gl.delete_shader(fs); return Err(e); }
         self.gl.attach_shader(p, vs); self.gl.attach_shader(p, fs); self.gl.link_program(p); self.gl.delete_shader(vs); self.gl.delete_shader(fs);
         if !self.gl.get_program_link_status(p) { return Err(self.gl.get_program_info_log(p)); }
-        
+
         let get = |n: &str| self.gl.get_uniform_location(p, n);
         self.programs.insert(s.name.clone(), GpuShaderProgram {
             program: p, u_mvp: get("matrix_mvp"), u_model: get("matrix_model"), u_normal_mat: get("matrix_normal"),
@@ -261,7 +261,7 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(l) = &gp.u_fog_color { self.gl.uniform_3_f32(Some(l), scene.fog_color.r, scene.fog_color.g, scene.fog_color.b); }
             if let Some(l) = &gp.u_fog_density { self.gl.uniform_1_f32(Some(l), scene.fog_density); }
             if let Some(l) = &gp.u_fog_type { let id = match scene.fog_type { FogType::None => 0.0, FogType::Linear => 1.0, FogType::Exp => 2.0, FogType::Exp2 => 3.0 }; self.gl.uniform_1_f32(Some(l), id); }
-            
+
             if let Some(loc) = &gp.u_skin_matrices {
                 let mut flat_data = Vec::with_capacity(128 * 16);
                 for m in skin_matrices.iter().take(128) {
@@ -272,14 +272,14 @@ impl RenderBackend for Gles3MaliRenderer {
                 }
                 self.gl.uniform_matrix_4_f32_slice(Some(loc), false, &flat_data);
             }
-            
+
             self.gl.bind_vertex_array(Some(gm.vao)); self.gl.draw_elements(glow::TRIANGLES, gm.index_count, gm.index_type, 0);
         }
     }
-    fn end_pass(&mut self) { 
-        unsafe { 
-            MaliTuningProfile::apply_tbdr_optimizations(&self.gl); 
-        } 
+    fn end_pass(&mut self) {
+        unsafe {
+            MaliTuningProfile::apply_tbdr_optimizations(&self.gl);
+        }
     }
 }
 
@@ -289,29 +289,26 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
     use android_activity::{InputStatus, MainEvent, PollEvent};
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
-    
-    // Setup Kamera & Cahaya
-    let mut cam = engine.create_entity("MainCamera"); 
-    cam.position = Vec3::new(0.0, 0.5, 4.0); 
-    cam.camera = Some(CameraComponent::default()); 
+
+    let mut cam = engine.create_entity("MainCamera");
+    cam.position = Vec3::new(0.0, 0.5, 4.0);
+    cam.camera = Some(CameraComponent::default());
     engine.add_entity(cam);
-    
-    let mut light = engine.create_entity("KeyLight"); 
-    light.position = Vec3::new(2.0, 3.5, 3.0); 
-    light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false }); 
+
+    let mut light = engine.create_entity("KeyLight");
+    light.position = Vec3::new(2.0, 3.5, 3.0);
+    light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false });
     engine.add_entity(light);
-    
-    // === LOAD MODEL VRM/GLB ===
-    let file_path = "/data/data/com.onisonge.vtuberforge/files/model.vrm"; 
+
+    let file_path = "/data/data/com.onisonge.vtuberforge/files/model.vrm";
     let mut model_loaded = false;
-    let mut loaded_skeleton: Option<skinning::Skeleton> = None; 
+    let mut loaded_skeleton: Option<skinning::Skeleton> = None;
 
     if let Ok(loaded) = gltf_parser::load_gltf(file_path) {
         println!("[GLTF] Berhasil memuat model, {} mesh ditemukan.", loaded.meshes.len());
-        
         let mut model_entity = engine.create_entity("LoadedVRM");
         model_entity.position = Vec3::ZERO;
-        
+
         if let Some(first_mesh) = loaded.meshes.first() {
             model_entity.render = Some(RenderComponent {
                 mesh: Arc::clone(first_mesh),
@@ -322,55 +319,55 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             engine.add_entity(model_entity);
             model_loaded = true;
         }
-
         loaded_skeleton = loaded.skeleton;
     }
 
-    // === FALLBACK SPHERE JIKA MODEL GAGAL DIMUAT ===
     if !model_loaded {
         println!("[GLTF] Gagal memuat model, menggunakan Sphere fallback.");
         let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
-        let mut sphere = engine.create_entity("MaliSphere"); 
-        sphere.render = Some(RenderComponent { 
-            mesh: Arc::clone(&sphere_mesh), 
-            material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() }, 
+        let mut sphere = engine.create_entity("MaliSphere");
+        sphere.render = Some(RenderComponent {
+            mesh: Arc::clone(&sphere_mesh),
+            material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() },
             cast_shadows: false,
             skin_matrices: Vec::new(),
-        }); 
+        });
         engine.add_entity(sphere);
-        
+
         let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
         match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
-            Ok(_) => println!("[FAST IO TEST] ✅ Export BERHASIL"),
-            Err(e) => println!("[FAST IO TEST] ❌ Export GAGAL: {}", e),
+            Ok(_) => println!("[FAST IO TEST] Export BERHASIL"),
+            Err(e) => println!("[FAST IO TEST] Export GAGAL: {}", e),
         }
         match fast_asset_io::import_mesh_fast(test_path) {
             Ok(loaded_mesh) => {
-                println!("[FAST IO TEST] ✅ Import BERHASIL ({} vertices)", loaded_mesh.vertex_buffer.vertices.len());
+                println!("[FAST IO TEST] Import BERHASIL ({} vertices)", loaded_mesh.vertex_buffer.vertices.len());
                 let mut test_sphere = engine.create_entity("LoadedSphere");
                 test_sphere.position = Vec3::new(2.0, 0.0, 0.0);
                 test_sphere.render = Some(RenderComponent { mesh: Arc::new(loaded_mesh), material: StandardMaterial::default(), cast_shadows: true, skin_matrices: Vec::new() });
                 engine.add_entity(test_sphere);
             },
-            Err(e) => println!("[FAST IO TEST] ❌ Import GAGAL: {}", e),
+            Err(e) => println!("[FAST IO TEST] Import GAGAL: {}", e),
         }
     }
-    
-    let mut egl_ctx: Option<EglContext> = None; 
-    let mut renderer: Option<Gles3MaliRenderer> = None; 
-    let mut running = true; 
+
+    let mut egl_ctx: Option<EglContext> = None;
+    let mut renderer: Option<Gles3MaliRenderer> = None;
+    let mut running = true;
     let mut last_frame = Instant::now();
-    let mut perf_guard = PerformanceGuard::new(60.0); 
+    let mut perf_guard = PerformanceGuard::new(60.0);
     let mut camera_rig = camera::OrbitCamera::new(1920.0 / 1080.0);
     let mut input_mgr = input_manager::InputManager::new();
     let mut physics_sys = physics::PhysicsSystem::new();
 
     while running {
         let timeout = if renderer.is_some() { Duration::from_millis(0) } else { Duration::from_secs(1) };
+
         android_app.poll_events(Some(timeout), |event| match event {
             PollEvent::Main(MainEvent::InitWindow { .. }) => {
                 if let Some(win) = android_app.native_window() {
-                    let w = win.width().max(1) as u32; let h = win.height().max(1) as u32;
+                    let w = win.width().max(1) as u32;
+                    let h = win.height().max(1) as u32;
                     unsafe {
                         if let Some(mut old) = renderer.take() { old.destroy_all(); }
                         egl_ctx = None;
@@ -390,9 +387,12 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                                             if let Err(e) = ren.upload_mesh(&render.mesh) { Logger::error(&format!("Mesh err: {}", e)); }
                                         }
                                     }
-                                    
-                                    for sh in engine.shaders.values() { if let Err(e) = ren.compile_shader(sh) { Logger::error(&format!("Shader err: {}", e)); } }
-                                    renderer = Some(ren); egl_ctx = Some(egl);
+
+                                    for sh in engine.shaders.values() {
+                                        if let Err(e) = ren.compile_shader(sh) { Logger::error(&format!("Shader err: {}", e)); }
+                                    }
+                                    renderer = Some(ren);
+                                    egl_ctx = Some(egl);
                                 }
                                 Err(e) => Logger::error(&format!("Renderer err: {}", e)),
                             },
@@ -403,26 +403,35 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             }
             PollEvent::Main(MainEvent::WindowResized { .. }) => {
                 if let (Some(win), Some(egl), Some(ren)) = (android_app.native_window(), &mut egl_ctx, &mut renderer) {
-                    egl.width = win.width().max(1) as u32; egl.height = win.height().max(1) as u32; ren.aspect_ratio = egl.width as f32 / egl.height as f32;
+                    egl.width = win.width().max(1) as u32;
+                    egl.height = win.height().max(1) as u32;
+                    ren.aspect_ratio = egl.width as f32 / egl.height as f32;
                     camera_rig.resize(egl.width as f32, egl.height as f32);
                     let nw = if ren.tuning.is_mp3_series { (egl.width as f32 * ren.tuning.max_pixel_ratio) as u32 } else { egl.width };
                     let nh = if ren.tuning.is_mp3_series { (egl.height as f32 * ren.tuning.max_pixel_ratio) as u32 } else { egl.height };
                     unsafe { ren.gl.viewport(0, 0, nw as i32, nh as i32); }
                 }
             }
-            PollEvent::Main(MainEvent::TerminateWindow { .. }) => { if let Some(mut old) = renderer.take() { unsafe { old.destroy_all(); } } egl_ctx = None; }
-            PollEvent::Main(MainEvent::Destroy) => { if let Some(mut old) = renderer.take() { unsafe { old.destroy_all(); } } egl_ctx = None; running = false; }
+            PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
+                if let Some(mut old) = renderer.take() { unsafe { old.destroy_all(); } }
+                egl_ctx = None;
+            }
+            PollEvent::Main(MainEvent::Destroy) => {
+                if let Some(mut old) = renderer.take() { unsafe { old.destroy_all(); } }
+                egl_ctx = None;
+                running = false;
+            }
             _ => {}
         });
 
         let mut should_finish = false;
         input_mgr.begin_frame();
-        
+
         if let Ok(mut iter) = android_app.input_events_iter() {
             while iter.next(|event| match event {
-                InputEvent::KeyEvent(k) if k.key_code() == Keycode::Back && k.action() == KeyAction::Up => { 
-                    should_finish = true; 
-                    InputStatus::Handled 
+                InputEvent::KeyEvent(k) if k.key_code() == Keycode::Back && k.action() == KeyAction::Up => {
+                    should_finish = true;
+                    InputStatus::Handled
                 }
                 InputEvent::MotionEvent(motion) => {
                     let action = match motion.action() {
@@ -432,33 +441,28 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                         MotionAction::Cancel => input_manager::TouchAction::Cancel,
                         _ => input_manager::TouchAction::Move,
                     };
-// PERBAIKAN: pointer_at_index mengembalikan Pointer langsung, bukan Option
-let ptr_idx = motion.pointer_index();
-let pointer = motion.pointer_at_index(ptr_idx);
-input_mgr.handle_touch(input_manager::TouchInput {
-    action,
-    pointer_id: 0,
-    x: pointer.x(),
-    y: pointer.y(),
-});
-InputStatus::Handled(input_manager::TouchInput {
-                            action,
-                            pointer_id: 0,
-                            x: pointer.x(),
-                            y: pointer.y(),
-                        });
-                    }
+                    let ptr_idx = motion.pointer_index();
+                    let pointer = motion.pointer_at_index(ptr_idx);
+                    input_mgr.handle_touch(input_manager::TouchInput {
+                        action,
+                        pointer_id: 0,
+                        x: pointer.x(),
+                        y: pointer.y(),
+                    });
                     InputStatus::Handled
                 }
                 _ => InputStatus::Unhandled,
             }) {}
         }
-        if should_finish { Logger::info("Back pressed; exiting."); running = false; }
+        if should_finish {
+            Logger::info("Back pressed; exiting.");
+            running = false;
+        }
 
-        let now = Instant::now(); 
-        let raw_dt = (now - last_frame).as_secs_f32(); 
+        let now = Instant::now();
+        let raw_dt = (now - last_frame).as_secs_f32();
         last_frame = now;
-        
+
         let safe_dt = perf_guard.update(raw_dt);
         engine.update(safe_dt);
 
@@ -472,17 +476,17 @@ InputStatus::Handled(input_manager::TouchInput {
         if input_mgr.is_pinching {
             camera_rig.zoom(input_mgr.pinch_delta);
         }
-        
-        if let Some(e) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") { 
-            e.position = Vec3::ZERO; 
-            e.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0); 
+
+        if let Some(e) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") {
+            e.position = Vec3::ZERO;
+            e.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0);
         }
-        
+
         let new_cam_pos = camera_rig.get_position();
         if let Some(main_cam) = engine.entities.iter_mut().find(|c| c.name == "MainCamera") {
             main_cam.position = new_cam_pos;
         }
-        
+
         if let (Some(egl), Some(ren)) = (&egl_ctx, &mut renderer) {
             ren.aspect_ratio = egl.width as f32 / egl.height.max(1) as f32;
             engine.render_with(ren);
