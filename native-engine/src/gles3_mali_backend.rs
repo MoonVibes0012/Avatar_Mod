@@ -10,6 +10,7 @@ pub mod animation;
 pub mod camera;
 pub mod input_manager;
 pub mod gltf_parser;
+pub mod physics; // <-- Modul Baru
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
@@ -289,13 +290,12 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     use android_activity::{InputStatus, MainEvent, PollEvent};
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
     
-    // Setup Kamera
+    // Setup Kamera & Cahaya
     let mut cam = engine.create_entity("MainCamera"); 
     cam.position = Vec3::new(0.0, 0.5, 4.0); 
     cam.camera = Some(CameraComponent::default()); 
     engine.add_entity(cam);
     
-    // Setup Cahaya
     let mut light = engine.create_entity("KeyLight"); 
     light.position = Vec3::new(2.0, 3.5, 3.0); 
     light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false }); 
@@ -304,6 +304,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     // === LOAD MODEL VRM/GLB ===
     let file_path = "/data/data/com.onisonge.vtuberforge/files/model.vrm"; 
     let mut model_loaded = false;
+    let mut loaded_skeleton: Option<skinning::Skeleton> = None; // Simpan skeleton untuk fisika
 
     if let Ok(loaded) = gltf_parser::load_gltf(file_path) {
         println!("[GLTF] Berhasil memuat model, {} mesh ditemukan.", loaded.meshes.len());
@@ -311,17 +312,19 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         let mut model_entity = engine.create_entity("LoadedVRM");
         model_entity.position = Vec3::ZERO;
         
-        // Render mesh pertama (kita asumsikan 1 primitive untuk percobaan)
         if let Some(first_mesh) = loaded.meshes.first() {
             model_entity.render = Some(RenderComponent {
                 mesh: Arc::clone(first_mesh),
                 material: StandardMaterial { name: "VRM_Mat".into(), ..Default::default() },
                 cast_shadows: true,
-                skin_matrices: Vec::new(), // Nanti diisi oleh animasi
+                skin_matrices: Vec::new(),
             });
             engine.add_entity(model_entity);
             model_loaded = true;
         }
+
+        // Simpan skeleton untuk diproses oleh fisika
+        loaded_skeleton = loaded.skeleton;
     }
 
     // === FALLBACK SPHERE JIKA MODEL GAGAL DIMUAT ===
@@ -337,7 +340,6 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         }); 
         engine.add_entity(sphere);
         
-        // Fast IO Test (hanya dijalankan jika model gagal dimuat)
         let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
         match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
             Ok(_) => println!("[FAST IO TEST] ✅ Export BERHASIL"),
@@ -362,6 +364,9 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut perf_guard = PerformanceGuard::new(60.0); 
     let mut camera_rig = camera::OrbitCamera::new(1920.0 / 1080.0);
     let mut input_mgr = input_manager::InputManager::new();
+    
+    // Inisialisasi Fisika
+    let mut physics_sys = physics::PhysicsSystem::new();
 
     while running {
         let timeout = if renderer.is_some() { Duration::from_millis(0) } else { Duration::from_secs(1) };
@@ -383,7 +388,6 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                                         println!("[MALI TUNING] Resolusi di-set ke {}x{}", nw, nh);
                                     }
 
-                                    // Upload semua mesh dari semua entity ke GPU
                                     for entity in &engine.entities {
                                         if let Some(render) = &entity.render {
                                             if let Err(e) = ren.upload_mesh(&render.mesh) { Logger::error(&format!("Mesh err: {}", e)); }
@@ -447,7 +451,14 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         last_frame = now;
         
         let safe_dt = perf_guard.update(raw_dt);
+        
+        // Update Engine Core
         engine.update(safe_dt);
+
+        // Update Fisika (jika model memiliki skeleton)
+        if let Some(ref mut skel) = loaded_skeleton {
+            physics_sys.update(safe_dt, skel);
+        }
 
         // Kontrol Kamera
         if input_mgr.is_dragging {
