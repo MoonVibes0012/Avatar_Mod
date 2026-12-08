@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections:: {
+    HashMap,
+    HashSet
+};
 use std::f32::consts::PI;
 use std::sync::Arc;
 
@@ -47,7 +50,7 @@ impl Logger {
 /// sehingga hindari menaruh side-effect di dalam argumen `trace_log!`.
 #[macro_export]
 macro_rules! trace_log {
-    ($channel:expr, $($arg:tt)*) => {{
+    ($channel: expr, $($arg: tt)*) => {{
         #[cfg(feature = "trace")]
         {
             $crate::Logger::trace($channel, &format!($($arg)*));
@@ -66,7 +69,8 @@ pub type ListenerId = usize;
 type EventCallback = Box<dyn Fn(&str)>;
 
 pub struct EventHandler {
-    callbacks: HashMap<String, Vec<(ListenerId, EventCallback)>>,
+    callbacks: HashMap<String,
+    Vec<(ListenerId, EventCallback)>>,
     next_id: ListenerId,
 }
 
@@ -86,14 +90,14 @@ impl EventHandler {
 
     pub fn on<F>(&mut self, event_name: &str, callback: F) -> ListenerId
     where
-        F: Fn(&str) + 'static,
+    F: Fn(&str) + 'static,
     {
         let id = self.next_id;
         self.next_id += 1;
         self.callbacks
-            .entry(event_name.to_string())
-            .or_default()
-            .push((id, Box::new(callback)));
+        .entry(event_name.to_string())
+        .or_default()
+        .push((id, Box::new(callback)));
         id
     }
 
@@ -135,14 +139,44 @@ pub struct Color {
 }
 
 impl Color {
-    pub const WHITE: Self = Self { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    pub const BLACK: Self = Self { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-    pub const RED: Self = Self { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
-    pub const GREEN: Self = Self { r: 0.0, g: 1.0, b: 0.0, a: 1.0 };
-    pub const BLUE: Self = Self { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+    pub const WHITE: Self = Self {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0
+    };
+    pub const BLACK: Self = Self {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0
+    };
+    pub const RED: Self = Self {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0
+    };
+    pub const GREEN: Self = Self {
+        r: 0.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0
+    };
+    pub const BLUE: Self = Self {
+        r: 0.0,
+        g: 0.0,
+        b: 1.0,
+        a: 1.0
+    };
 
     pub fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
-        Self { r, g, b, a }
+        Self {
+            r,
+            g,
+            b,
+            a
+        }
     }
 }
 
@@ -153,9 +187,15 @@ pub struct Vec2 {
 }
 
 impl Vec2 {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0
+    };
     pub fn new(x: f32, y: f32) -> Self {
-        Self { x, y }
+        Self {
+            x,
+            y
+        }
     }
 }
 
@@ -167,14 +207,38 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
-    pub const ONE: Self = Self { x: 1.0, y: 1.0, z: 1.0 };
-    pub const UP: Self = Self { x: 0.0, y: 1.0, z: 0.0 };
-    pub const FORWARD: Self = Self { x: 0.0, y: 0.0, z: -1.0 };
-    pub const RIGHT: Self = Self { x: 1.0, y: 0.0, z: 0.0 };
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0
+    };
+    pub const ONE: Self = Self {
+        x: 1.0,
+        y: 1.0,
+        z: 1.0
+    };
+    pub const UP: Self = Self {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0
+    };
+    pub const FORWARD: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: -1.0
+    };
+    pub const RIGHT: Self = Self {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0
+    };
 
     pub fn new(x: f32, y: f32, z: f32) -> Self {
-        Self { x, y, z }
+        Self {
+            x,
+            y,
+            z
+        }
     }
 
     #[inline]
@@ -258,7 +322,10 @@ pub struct BoundingBox {
 
 impl BoundingBox {
     pub fn new(center: Vec3, half_extents: Vec3) -> Self {
-        Self { center, half_extents }
+        Self {
+            center,
+            half_extents
+        }
     }
 
     pub fn compute_from_vertices(vertices: &[Vertex]) -> (Self, f32) {
@@ -296,7 +363,9 @@ impl BoundingBox {
             max_radius_sq = max_radius_sq.max(dx * dx + dy * dy + dz * dz);
         }
 
-        (Self { center, half_extents }, max_radius_sq.sqrt())
+        (Self {
+            center, half_extents
+        }, max_radius_sq.sqrt())
     }
 }
 
@@ -309,7 +378,12 @@ pub struct Quat {
 }
 
 impl Quat {
-    pub const IDENTITY: Self = Self { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+    pub const IDENTITY: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0
+    };
 
     pub fn from_euler_angles(ex: f32, ey: f32, ez: f32) -> Self {
         let deg_to_rad = PI / 180.0;
@@ -351,10 +425,22 @@ pub struct Mat4 {
 impl Mat4 {
     pub const IDENTITY: Self = Self {
         data: [
-            1.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            0.0, 0.0, 0.0, 1.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
         ],
     };
 
@@ -414,7 +500,15 @@ impl Mat4 {
 
         let det = a00 * b01 + a01 * b11 + a02 * b21;
         if det.abs() < 1e-8 {
-            return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+            return [1.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0];
         }
         let inv_det = 1.0 / det;
 
@@ -445,10 +539,22 @@ impl Mat4 {
 
         Self {
             data: [
-                s.x, u.x, -f.x, 0.0,
-                s.y, u.y, -f.y, 0.0,
-                s.z, u.z, -f.z, 0.0,
-                -s.dot(&eye), -u.dot(&eye), f.dot(&eye), 1.0,
+                s.x,
+                u.x,
+                -f.x,
+                0.0,
+                s.y,
+                u.y,
+                -f.y,
+                0.0,
+                s.z,
+                u.z,
+                -f.z,
+                0.0,
+                -s.dot(&eye),
+                -u.dot(&eye),
+                f.dot(&eye),
+                1.0,
             ],
         }
     }
@@ -595,9 +701,12 @@ impl Texture {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
-    pub position: [f32; 3], // 12 bytes
-    pub normal: [f32; 3],   // 12 bytes
-    pub uv: [f32; 2],       // 8 bytes
+    pub position: [f32; 3],
+    // 12 bytes
+    pub normal: [f32; 3],
+    // 12 bytes
+    pub uv: [f32; 2],
+    // 8 bytes
 }
 
 #[derive(Debug, Clone)]
@@ -689,23 +798,108 @@ impl Mesh {
         let z = half_extents.z;
 
         let raw_pos = [
-            [-x, -y,  z], [ x, -y,  z], [ x,  y,  z], [-x,  y,  z],
-            [ x, -y, -z], [-x, -y, -z], [-x,  y, -z], [ x,  y, -z],
-            [-x,  y,  z], [ x,  y,  z], [ x,  y, -z], [-x,  y, -z],
-            [-x, -y, -z], [ x, -y, -z], [ x, -y,  z], [-x, -y,  z],
-            [ x, -y,  z], [ x, -y, -z], [ x,  y, -z], [ x,  y,  z],
-            [-x, -y, -z], [-x, -y,  z], [-x,  y,  z], [-x,  y, -z],
+            [-x,
+                -y,
+                z],
+            [x,
+                -y,
+                z],
+            [x,
+                y,
+                z],
+            [-x,
+                y,
+                z],
+            [x,
+                -y,
+                -z],
+            [-x,
+                -y,
+                -z],
+            [-x,
+                y,
+                -z],
+            [x,
+                y,
+                -z],
+            [-x,
+                y,
+                z],
+            [x,
+                y,
+                z],
+            [x,
+                y,
+                -z],
+            [-x,
+                y,
+                -z],
+            [-x,
+                -y,
+                -z],
+            [x,
+                -y,
+                -z],
+            [x,
+                -y,
+                z],
+            [-x,
+                -y,
+                z],
+            [x,
+                -y,
+                z],
+            [x,
+                -y,
+                -z],
+            [x,
+                y,
+                -z],
+            [x,
+                y,
+                z],
+            [-x,
+                -y,
+                -z],
+            [-x,
+                -y,
+                z],
+            [-x,
+                y,
+                z],
+            [-x,
+                y,
+                -z],
         ];
 
         let face_normals = [
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, -1.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [-1.0, 0.0, 0.0],
+            [0.0,
+                0.0,
+                1.0],
+            [0.0,
+                0.0,
+                -1.0],
+            [0.0,
+                1.0,
+                0.0],
+            [0.0,
+                -1.0,
+                0.0],
+            [1.0,
+                0.0,
+                0.0],
+            [-1.0,
+                0.0,
+                0.0],
         ];
-        let quad_uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let quad_uvs = [[0.0,
+            0.0],
+            [1.0,
+                0.0],
+            [1.0,
+                1.0],
+            [0.0,
+                1.0]];
 
         let mut vertices = Vec::with_capacity(24);
         for i in 0..24 {
@@ -742,11 +936,11 @@ impl Mesh {
         let mut vertices = Vec::with_capacity(vert_count);
         let mut indices = Vec::with_capacity(index_count);
 
-        for lat in 0..=lat_bands {
+        for lat in 0.. = lat_bands {
             let theta = (lat as f32) * PI / (lat_bands as f32);
             let (sin_theta, cos_theta) = theta.sin_cos();
 
-            for lon in 0..=lon_bands {
+            for lon in 0.. = lon_bands {
                 let phi = (lon as f32) * 2.0 * PI / (lon_bands as f32);
                 let (sin_phi, cos_phi) = phi.sin_cos();
 
@@ -1407,7 +1601,8 @@ pub struct Application {
     pub sound_manager: SoundManager,
     pub scene: Scene,
     pub events: EventHandler,
-    pub shaders: HashMap<String, Shader>,
+    pub shaders: HashMap<String,
+    Shader>,
     pub entities: Vec<Entity>,
     render_queue: Vec<(usize, f32)>,
     next_entity_id: u64,
@@ -1427,27 +1622,28 @@ impl Application {
             render_queue: Vec::with_capacity(64),
             next_entity_id: 1,
             time: 0.0,
+        };
         // Mobile PBR Shader (#version 300 es) dengan matrix_normal, tekstur diffuse (ASTC/RGBA),
         // highp specular (anti FP16 banding), ambient_light tint, omni attenuation, & dynamic scene fog.
         let vs = r#"#version 300 es
-layout(location = 0) in highp vec3 vertex_position;
-layout(location = 1) in mediump vec3 vertex_normal;
-layout(location = 2) in mediump vec2 vertex_uv;
+        layout(location = 0) in highp vec3 vertex_position;
+        layout(location = 1) in mediump vec3 vertex_normal;
+        layout(location = 2) in mediump vec2 vertex_uv;
 
-uniform highp mat4 matrix_mvp;
-uniform highp mat4 matrix_model;
-uniform mediump mat3 matrix_normal;
-out mediump vec3 v_normal;
-out highp vec3 v_worldPos;
-out mediump vec2 v_uv;
+        uniform highp mat4 matrix_mvp;
+        uniform highp mat4 matrix_model;
+        uniform mediump mat3 matrix_normal;
+        out mediump vec3 v_normal;
+        out highp vec3 v_worldPos;
+        out mediump vec2 v_uv;
 
-void main() {
-    v_normal = matrix_normal * vertex_normal;
-    v_uv = vertex_uv;
-    highp vec4 wp = matrix_model * vec4(vertex_position, 1.0);
-    v_worldPos = wp.xyz;
-    gl_Position = matrix_mvp * vec4(vertex_position, 1.0);
-}"#;
+        void main() {
+        v_normal = matrix_normal * vertex_normal;
+        v_uv = vertex_uv;
+        highp vec4 wp = matrix_model * vec4(vertex_position, 1.0);
+        v_worldPos = wp.xyz;
+        gl_Position = matrix_mvp * vec4(vertex_position, 1.0);
+        }"#;
 
         let fs = format!(
             "#version 300 es\nprecision mediump float;\nin mediump vec3 v_normal;\nin highp vec3 v_worldPos;\nin mediump vec2 v_uv;\nuniform mediump vec4 u_diffuseColor;\nuniform sampler2D u_diffuseMap;\nuniform mediump float u_hasDiffuseMap;\nuniform mediump float u_metalness;\nuniform mediump float u_gloss;\nuniform highp vec3 u_cameraPos;\nuniform mediump vec3 u_ambientColor;\nuniform highp vec3 u_lightPosOrDir;\nuniform mediump vec3 u_lightColor;\nuniform mediump float u_lightIsDir;\nuniform highp float u_lightRange;\nuniform mediump vec3 u_fogColor;\nuniform mediump float u_fogDensity;\nuniform mediump float u_fogType;\nout mediump vec4 fragColor;\n{}\n{}\nvoid main() {{\n    mediump vec4 albedo = u_diffuseColor;\n    if (u_hasDiffuseMap > 0.5) {{\n        albedo *= texture(u_diffuseMap, v_uv);\n    }}\n    mediump vec3 N = normalize(v_normal);\n    mediump vec3 V = normalize(u_cameraPos - v_worldPos);\n    highp vec3 toLight = u_lightPosOrDir - v_worldPos;\n    highp float lightDist = length(toLight);\n    mediump vec3 L = u_lightIsDir > 0.5 ? normalize(u_lightPosOrDir) : normalize(toLight);\n    mediump float atten = u_lightIsDir > 0.5 ? 1.0 : float(1.0 / (1.0 + (lightDist * lightDist) / max(u_lightRange * u_lightRange, 0.001)));\n    mediump vec3 H = normalize(L + V);\n    mediump float ndotl = max(dot(N, L), 0.0);\n    highp float ndoth = max(dot(N, H), 0.0);\n    mediump float vdoth = max(dot(V, H), 0.0);\n    mediump vec3 f0 = mix(vec3(0.04), albedo.rgb, u_metalness);\n    mediump vec3 fresnel = getFresnel(vdoth, u_gloss, f0);\n    highp float shininess = mix(8.0, 128.0, u_gloss);\n    highp float specPow = pow(ndoth, shininess);\n    mediump vec3 radiance = u_lightColor * atten;\n    mediump vec3 specular = fresnel * specPow * radiance;\n    mediump vec3 baseDiffuse = albedo.rgb * radiance * (1.0 - u_metalness * 0.85) * ndotl;\n    mediump vec3 ambientTerm = u_ambientColor * (albedo.rgb * (1.0 - u_metalness * 0.7) + f0 * 0.65);\n    mediump vec3 lit = ambientTerm + baseDiffuse + specular;\n    if (u_fogType > 0.5) {{\n        highp float dist = length(u_cameraPos - v_worldPos);\n        mediump float fogFactor = 1.0;\n        if (u_fogType < 1.5) {{\n            fogFactor = clamp(1.0 - dist * u_fogDensity, 0.0, 1.0);\n        }} else if (u_fogType < 2.5) {{\n            fogFactor = clamp(exp(-dist * u_fogDensity), 0.0, 1.0);\n        }} else {{\n            mediump float d = dist * u_fogDensity;\n            fogFactor = clamp(exp2(-d * d * 1.442695), 0.0, 1.0);\n        }}\n        lit = mix(u_fogColor, lit, fogFactor);\n    }}\n    fragColor = vec4(min(gammaCorrectOutput(lit), vec3(1.0)), albedo.a);\n}}",
@@ -1459,17 +1655,17 @@ void main() {
 
         // FallbackUnlit shader (magenta) dalam GLSL ES 3.00
         let fallback_vs = r#"#version 300 es
-layout(location = 0) in highp vec3 vertex_position;
-uniform highp mat4 matrix_mvp;
-void main() {
-    gl_Position = matrix_mvp * vec4(vertex_position, 1.0);
-}"#;
+        layout(location = 0) in highp vec3 vertex_position;
+        uniform highp mat4 matrix_mvp;
+        void main() {
+        gl_Position = matrix_mvp * vec4(vertex_position, 1.0);
+        }"#;
         let fallback_fs = r#"#version 300 es
-precision mediump float;
-out mediump vec4 fragColor;
-void main() {
-    fragColor = vec4(1.0, 0.0, 1.0, 1.0);
-}"#;
+        precision mediump float;
+        out mediump vec4 fragColor;
+        void main() {
+        fragColor = vec4(1.0, 0.0, 1.0, 1.0);
+        }"#;
         let fallback_shader = Shader::new("FallbackUnlit", fallback_vs, fallback_fs);
         app.shaders.insert(fallback_shader.name.clone(), fallback_shader);
 
@@ -1520,10 +1716,10 @@ void main() {
         self.events.fire("prerender", "");
 
         let active_cam = self
-            .entities
-            .iter()
-            .find(|e| e.enabled && e.camera.is_some())
-            .map(|e| (e.position, e.camera.as_ref().unwrap()));
+        .entities
+        .iter()
+        .find(|e| e.enabled && e.camera.is_some())
+        .map(|e| (e.position, e.camera.as_ref().unwrap()));
 
         let (cam_pos, fov, far_clip, clear_color) = match active_cam {
             Some((pos, cam)) => (pos, cam.fov, cam.far_clip, cam.clear_color),
@@ -1531,26 +1727,26 @@ void main() {
         };
 
         let primary_light = self
-            .entities
-            .iter()
-            .find(|e| e.enabled && e.light.is_some())
-            .map(|e| {
-                let l = e.light.as_ref().unwrap();
-                let is_dir = l.light_type == LightType::Directional;
-                let dir_or_pos = if is_dir {
-                    e.rotation.transform_vector(Vec3::new(0.4, 0.8, 0.5)).normalized()
-                } else {
-                    e.position
-                };
-                SceneLightUniform {
-                    direction_or_pos: dir_or_pos,
-                    is_directional: is_dir,
-                    color: l.color,
-                    intensity: l.intensity,
-                    range: l.range.max(0.01),
-                }
-            })
-            .unwrap_or_default();
+        .entities
+        .iter()
+        .find(|e| e.enabled && e.light.is_some())
+        .map(|e| {
+            let l = e.light.as_ref().unwrap();
+            let is_dir = l.light_type == LightType::Directional;
+            let dir_or_pos = if is_dir {
+                e.rotation.transform_vector(Vec3::new(0.4, 0.8, 0.5)).normalized()
+            } else {
+                e.position
+            };
+            SceneLightUniform {
+                direction_or_pos: dir_or_pos,
+                is_directional: is_dir,
+                color: l.color,
+                intensity: l.intensity,
+                range: l.range.max(0.01),
+            }
+        })
+        .unwrap_or_default();
 
         self.graphics_device.begin_render_pass(clear_color);
         backend.begin_pass(
@@ -1588,33 +1784,33 @@ void main() {
             let mat_a = &entities_ref[idx_a].render.as_ref().unwrap().material;
             let mat_b = &entities_ref[idx_b].render.as_ref().unwrap().material;
             mat_a
-                .blend_type
-                .cmp(&mat_b.blend_type)
-                .then_with(|| mat_a.shader_name.cmp(&mat_b.shader_name))
-                .then_with(|| {
-                    if mat_a.blend_type != BlendType::None {
-                        dist_sq_b
-                            .partial_cmp(&dist_sq_a)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
+            .blend_type
+            .cmp(&mat_b.blend_type)
+            .then_with( || mat_a.shader_name.cmp(&mat_b.shader_name))
+            .then_with( || {
+                if mat_a.blend_type != BlendType::None {
+                    dist_sq_b
+                    .partial_cmp(&dist_sq_a)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
         });
 
         let fallback_shader = self
-            .shaders
-            .get("FallbackUnlit")
-            .expect("FallbackUnlit shader must exist");
+        .shaders
+        .get("FallbackUnlit")
+        .expect("FallbackUnlit shader must exist");
 
         for &(idx, _) in &self.render_queue {
             let entity = &self.entities[idx];
             if let Some(render_comp) = &entity.render {
                 let world_mat = entity.get_world_transform();
                 let shader = self
-                    .shaders
-                    .get(&render_comp.material.shader_name)
-                    .unwrap_or(fallback_shader);
+                .shaders
+                .get(&render_comp.material.shader_name)
+                .unwrap_or(fallback_shader);
                 self.graphics_device.record_draw_call(
                     &render_comp.mesh,
                     &render_comp.material,
@@ -1734,7 +1930,7 @@ fn main() {
     app.input.set_key(KeyCode::W, true);
 
     let dt = 1.0 / 60.0;
-    for frame in 1..=2 {
+    for frame in 1.. = 2 {
         println!("\n================ FRAME {} ================", frame);
         app.update(dt);
         app.render();
