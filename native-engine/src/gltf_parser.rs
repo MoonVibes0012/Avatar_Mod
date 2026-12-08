@@ -20,48 +20,67 @@ pub fn load_gltf(path: &str) -> Result<LoadedModel, String> {
     if let Some(skin) = document.skins().next() {
         let mut skeleton = Skeleton::new();
 
-        // Baca inverse bind matrices (setiap entry adalah [[f32; 4]; 4])
+        // Baca inverse bind matrices
         let ibms: Vec<Mat4> = skin.reader(|buffer| Some(&buffers[buffer.index()]))
             .read_inverse_bind_matrices()
             .map(|iter| iter.map(|m| {
+                // m adalah [[f32; 4]; 4] (row-major)
                 let mut arr = [0.0; 16];
-                // m adalah [[f32; 4]; 4], sehingga kita ratakan
                 for row in 0..4 {
                     for col in 0..4 {
-                        arr[col * 4 + row] = m[row][col];
+                        arr[col * 4 + row] = m[row][col]; // transpose ke column-major
                     }
                 }
                 Mat4 { data: arr }
             }).collect())
             .unwrap_or_default();
 
-        // skin.joints() menghasilkan Node<'_>, bukan Joint<'_> di gltf 1.4
+        // Kumpulkan semua node joint beserta indeksnya
         let joints_vec: Vec<_> = skin.joints().collect();
+
+        // Bangun peta: node_index -> parent_node_index (dari seluruh document)
+        let mut parent_map: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for node in document.nodes() {
+            for child in node.children() {
+                parent_map.insert(child.index(), node.index());
+            }
+        }
 
         for (i, joint_node) in joints_vec.iter().enumerate() {
             let name = joint_node.name().unwrap_or("Bone").to_string();
 
-            // Cari indeks parent
-            let parent_index = joint_node.parent().and_then(|p| {
-                joints_vec.iter().position(|j| j.index() == p.index())
+            // Cari parent di dalam daftar joints (bukan di seluruh hierarchy)
+            let parent_node_idx = parent_map.get(&joint_node.index()).copied();
+            let parent_index = parent_node_idx.and_then(|p_idx| {
+                joints_vec.iter().position(|j| j.index() == p_idx)
             });
 
-            // Baca transformasi lokal awal
-            let local_transform = if let Some(trs) = joint_node.transform().decomposed() {
-                let t = crate::playcanvas_core::Vec3::new(trs.0[0], trs.0[1], trs.0[2]);
-                let r = crate::playcanvas_core::Quat { x: trs.1[0], y: trs.1[1], z: trs.1[2], w: trs.1[3] };
-                let s = crate::playcanvas_core::Vec3::new(trs.2[0], trs.2[1], trs.2[2]);
-                Mat4::set_trs(t, r, s)
-            } else if let Some(m) = joint_node.transform().matrix() {
+            // Baca transformasi lokal
+            // .matrix() mengembalikan [[f32; 4]; 4] langsung
+            let matrix = joint_node.transform().matrix();
+            let is_identity_matrix = matrix[0][0] == 1.0 && matrix[1][1] == 1.0
+                && matrix[2][2] == 1.0 && matrix[3][3] == 1.0
+                && matrix[0][1] == 0.0 && matrix[0][2] == 0.0 && matrix[0][3] == 0.0
+                && matrix[1][0] == 0.0 && matrix[1][2] == 0.0 && matrix[1][3] == 0.0
+                && matrix[2][0] == 0.0 && matrix[2][1] == 0.0 && matrix[2][3] == 0.0
+                && matrix[3][0] == 0.0 && matrix[3][1] == 0.0 && matrix[3][2] == 0.0;
+
+            let local_transform = if !is_identity_matrix {
+                // Pakai matrix jika ada
                 let mut arr = [0.0; 16];
-                for col in 0..4 {
-                    for row in 0..4 {
-                        arr[col * 4 + row] = m[row][col];
+                for row in 0..4 {
+                    for col in 0..4 {
+                        arr[col * 4 + row] = matrix[row][col];
                     }
                 }
                 Mat4 { data: arr }
             } else {
-                Mat4::IDENTITY
+                // Fallback: pakai decomposed (T, R, S)
+                let (t, r, s) = joint_node.transform().decomposed();
+                let tv = crate::playcanvas_core::Vec3::new(t[0], t[1], t[2]);
+                let rv = crate::playcanvas_core::Quat { x: r[0], y: r[1], z: r[2], w: r[3] };
+                let sv = crate::playcanvas_core::Vec3::new(s[0], s[1], s[2]);
+                Mat4::set_trs(tv, rv, sv)
             };
 
             skeleton.bones.push(Bone {
