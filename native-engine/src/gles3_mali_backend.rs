@@ -4,6 +4,7 @@
 pub mod playcanvas_core;
 pub mod mali_mp3_tuning;
 pub mod performance_guard;
+pub mod fast_asset_io;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
