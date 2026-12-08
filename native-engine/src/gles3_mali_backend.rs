@@ -30,15 +30,16 @@
 //! ============================================================================
 
 pub mod playcanvas_core;
+pub mod mali_mp3_tuning;
+use mali_mp3_tuning::MaliTuningProfile;
 
 use glow::HasContext;
 use playcanvas_core::{
-    AddressMode, Application, BlendType, CameraComponent, CullMode, FilterMode, FogType,
-    GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mesh, PixelFormat,
+    AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
+    GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
     RenderBackend, RenderComponent, Scene, SceneLightUniform, Shader, StandardMaterial, Texture,
-    Vertex,
+    Vec3, Vertex, mat4_mul, mat4_perspective_gl,
 };
-use playcanvas_core::math::{Color, Vec3, Quat, Mat4, mat4_mul, mat4_perspective_gl};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
@@ -90,13 +91,12 @@ impl EglContext {
         Ok(Self { instance, display, surface, context, width, height })
     }
 
-    // PERBAIKAN: get_proc_address di khronos-egl mengembalikan fungsi, bukan raw pointer
-pub unsafe fn get_proc_address(&self, name: &str) -> *const c_void {
-    match self.instance.get_proc_address(name) {
-        Some(f) => f as *const c_void,
-        None => std::ptr::null(),
+    pub unsafe fn get_proc_address(&self, name: &str) -> *const c_void {
+        match self.instance.get_proc_address(name) {
+            Some(f) => f as *const c_void,
+            None => std::ptr::null(),
+        }
     }
-}
 
     pub unsafe fn swap_buffers(&self) {
         let _ = self.instance.swap_buffers(self.display, self.surface);
@@ -107,6 +107,8 @@ pub struct Gles3MaliRenderer {
     gl: glow::Context, meshes: HashMap<String, GpuMesh>, textures: HashMap<String, GpuTexture>, programs: HashMap<String, GpuShaderProgram>,
     has_astc: bool, active_program: Option<glow::Program>, active_cull: Option<CullMode>, active_blend: Option<BlendType>,
     pub aspect_ratio: f32, view_proj: Mat4, cam_pos: Vec3, ambient_light: Color, primary_light: SceneLightUniform,
+
+    pub tuning: MaliTuningProfile,
 }
 
 impl Gles3MaliRenderer {
@@ -114,12 +116,19 @@ impl Gles3MaliRenderer {
         let gl = glow::Context::from_loader_function(|s| egl.get_proc_address(s));
         let extensions = gl.supported_extensions();
         let has_astc = extensions.iter().any(|e| e.contains("ASTC"));
-        gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LEQUAL); gl.viewport(0, 0, egl.width as i32, egl.height as i32);
+
+// DETEKSI GPU MALI MP3
+        let renderer_str = gl.get_parameter_string(glow::RENDERER);
+        let tuning_profile = MaliTuningProfile::detect(&renderer_str);
+
+gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LEQUAL); gl.viewport(0, 0, egl.width as i32, egl.height as i32);
 
         Ok(Self {
             gl, meshes: HashMap::new(), textures: HashMap::new(), programs: HashMap::new(), has_astc, active_program: None, active_cull: None, active_blend: None,
             aspect_ratio: egl.width as f32 / egl.height.max(1) as f32, view_proj: Mat4::IDENTITY, cam_pos: Vec3::ZERO,
             ambient_light: Color::new(0.2, 0.2, 0.25, 1.0), primary_light: SceneLightUniform::default(),
+
+            tuning: tuning_profile, 
         })
     }
 
@@ -154,7 +163,6 @@ impl Gles3MaliRenderer {
                     let mw = (tex.width >> level).max(1) as usize; let mh = (tex.height >> level).max(1) as usize;
                     let size = ((mw + bw - 1) / bw) * ((mh + bh - 1) / bh) * 16;
                     if offset + size > tex.data.len() { break; }
-                    // PERBAIKAN: API glow 0.16 meminta &[u8] secara langsung, bukan enum
                     self.gl.compressed_tex_image_2d(
                         glow::TEXTURE_2D, level as i32, fmt as i32, mw as i32, mh as i32, 0, size as i32,
                         &tex.data[offset..offset + size]
