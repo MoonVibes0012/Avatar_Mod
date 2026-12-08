@@ -469,6 +469,6 @@ fn main() {
     app.sound_manager.play_sound_3d(SoundAsset { name: "Hum".into(), duration: 12.0 }, Vec3::ZERO, true);
     app.input.set_key(KeyCode::W, true);
     let dt = 1.0 / 60.0;
-    for f in 1..=2 { println!("\n=== FRAME {} ===", f); app.update(dt); app.render(); }
+    for f in 1..=2 { println!("\n=== FRAME {} ===", f); app.update(dt); app.render_with(&mut NullBackend); }
     app.events.off("postrender", token);
 }
