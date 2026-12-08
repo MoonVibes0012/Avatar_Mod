@@ -7,6 +7,7 @@ pub mod performance_guard;
 pub mod fast_asset_io;
 pub mod skinning;
 pub mod animation;
+pub mod camera;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
@@ -35,7 +36,7 @@ struct GpuShaderProgram {
     u_light_is_dir: Option<glow::UniformLocation>, u_light_range: Option<glow::UniformLocation>,
     u_fog_color: Option<glow::UniformLocation>, u_fog_density: Option<glow::UniformLocation>,
     u_fog_type: Option<glow::UniformLocation>,
-    u_skin_matrices: Option<glow::UniformLocation>, // Base location untuk array matriks
+    u_skin_matrices: Option<glow::UniformLocation>,
 }
 
 pub struct EglContext {
@@ -167,12 +168,10 @@ impl Gles3MaliRenderer {
         self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
         let stride = size_of::<Vertex>() as i32;
         
-        // Atribut standar
         self.gl.enable_vertex_attrib_array(0); self.gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, offset_of!(Vertex, position) as i32);
         self.gl.enable_vertex_attrib_array(1); self.gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, offset_of!(Vertex, normal) as i32);
         self.gl.enable_vertex_attrib_array(2); self.gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, stride, offset_of!(Vertex, uv) as i32);
         
-        // Atribut SKINNING (joints u16x4, weights f32x4)
         self.gl.enable_vertex_attrib_array(3);
         self.gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_SHORT, false, stride, offset_of!(Vertex, joints) as i32);
         self.gl.enable_vertex_attrib_array(4);
@@ -207,7 +206,7 @@ impl Gles3MaliRenderer {
             u_ambient_color: get("u_ambientColor"), u_light_pos_or_dir: get("u_lightPosOrDir"), u_light_color: get("u_lightColor"),
             u_light_is_dir: get("u_lightIsDir"), u_light_range: get("u_lightRange"), u_fog_color: get("u_fogColor"),
             u_fog_density: get("u_fogDensity"), u_fog_type: get("u_fogType"),
-            u_skin_matrices: get("u_skinMatrices"), // Cari lokasi base array
+            u_skin_matrices: get("u_skinMatrices"),
         });
         Ok(())
     }
@@ -260,14 +259,11 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(l) = &gp.u_fog_density { self.gl.uniform_1_f32(Some(l), scene.fog_density); }
             if let Some(l) = &gp.u_fog_type { let id = match scene.fog_type { FogType::None => 0.0, FogType::Linear => 1.0, FogType::Exp => 2.0, FogType::Exp2 => 3.0 }; self.gl.uniform_1_f32(Some(l), id); }
             
-            // === PERBAIKAN SKINNING MATRICES ===
-            // Meratakan (flatten) array Mat4 menjadi array f32 agar sesuai dengan OpenGL ES 3.0
             if let Some(loc) = &gp.u_skin_matrices {
-                let mut flat_data = Vec::with_capacity(128 * 16); // Max 128 bones
+                let mut flat_data = Vec::with_capacity(128 * 16);
                 for m in skin_matrices.iter().take(128) {
                     flat_data.extend_from_slice(&m.data);
                 }
-                // Jika kosong, kirim 1 matriks identitas agar shader tidak crash
                 if flat_data.is_empty() {
                     flat_data.extend_from_slice(&Mat4::IDENTITY.data);
                 }
@@ -290,7 +286,11 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     use android_activity::input::{InputEvent, KeyAction, Keycode};
     use android_activity::{InputStatus, MainEvent, PollEvent};
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
-    let mut cam = engine.create_entity("MainCamera"); cam.position = Vec3::new(0.0, 0.5, 4.0); cam.camera = Some(CameraComponent::default()); engine.add_entity(cam);
+    let mut cam = engine.create_entity("MainCamera"); 
+    cam.position = Vec3::new(0.0, 0.5, 4.0); 
+    cam.camera = Some(CameraComponent::default()); 
+    engine.add_entity(cam);
+    
     let mut light = engine.create_entity("KeyLight"); light.position = Vec3::new(2.0, 3.5, 3.0); light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false }); engine.add_entity(light);
     
     let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
@@ -303,9 +303,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     }); 
     engine.add_entity(sphere);
     
-    // === UJI FAST ASSET I/O ===
     let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
-    println!("[FAST IO TEST] Mengekspor mesh ke: {}", test_path);
     match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
         Ok(_) => println!("[FAST IO TEST] ✅ Export BERHASIL"),
         Err(e) => println!("[FAST IO TEST] ❌ Export GAGAL: {}", e),
@@ -333,6 +331,9 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut last_frame = Instant::now();
     let mut perf_guard = PerformanceGuard::new(60.0); 
 
+    // Inisialisasi Camera Rig
+    let mut camera_rig = camera::OrbitCamera::new(1920.0 / 1080.0);
+
     while running {
         let timeout = if renderer.is_some() { Duration::from_millis(0) } else { Duration::from_secs(1) };
         android_app.poll_events(Some(timeout), |event| match event {
@@ -345,6 +346,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                         match EglContext::new(win.ptr().as_ptr().cast::<c_void>(), w, h) {
                             Ok(egl) => match Gles3MaliRenderer::new(&egl) {
                                 Ok(mut ren) => {
+                                    camera_rig.resize(egl.width as f32, egl.height as f32);
                                     if ren.tuning.is_mp3_series {
                                         let nw = (egl.width as f32 * ren.tuning.max_pixel_ratio) as u32;
                                         let nh = (egl.height as f32 * ren.tuning.max_pixel_ratio) as u32;
@@ -366,6 +368,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             PollEvent::Main(MainEvent::WindowResized { .. }) => {
                 if let (Some(win), Some(egl), Some(ren)) = (android_app.native_window(), &mut egl_ctx, &mut renderer) {
                     egl.width = win.width().max(1) as u32; egl.height = win.height().max(1) as u32; ren.aspect_ratio = egl.width as f32 / egl.height as f32;
+                    camera_rig.resize(egl.width as f32, egl.height as f32);
                     let nw = if ren.tuning.is_mp3_series { (egl.width as f32 * ren.tuning.max_pixel_ratio) as u32 } else { egl.width };
                     let nh = if ren.tuning.is_mp3_series { (egl.height as f32 * ren.tuning.max_pixel_ratio) as u32 } else { egl.height };
                     unsafe { ren.gl.viewport(0, 0, nw as i32, nh as i32); }
@@ -392,7 +395,21 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         let safe_dt = perf_guard.update(raw_dt);
 
         engine.update(safe_dt);
-        if let Some(e) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") { e.position = Vec3::ZERO; e.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0); }
+        
+        // Update kamera agar berputar otomatis (sebagai bukti visual)
+        camera_rig.rotate(15.0 * safe_dt, 0.0);
+
+        if let Some(e) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") { 
+            e.position = Vec3::ZERO; 
+            e.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0); 
+            
+            // Terapkan posisi kamera dari OrbitCamera ke Entity Kamera
+            let new_cam_pos = camera_rig.get_position();
+            if let Some(main_cam) = engine.entities.iter_mut().find(|c| c.name == "MainCamera") {
+                main_cam.position = new_cam_pos;
+            }
+        }
+        
         if let (Some(egl), Some(ren)) = (&egl_ctx, &mut renderer) {
             ren.aspect_ratio = egl.width as f32 / egl.height.max(1) as f32;
             engine.render_with(ren);
