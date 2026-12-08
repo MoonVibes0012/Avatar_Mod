@@ -3,9 +3,11 @@
 //! ============================================================================
 pub mod playcanvas_core;
 pub mod mali_mp3_tuning;
+pub mod performance_guard;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
+use performance_guard::PerformanceGuard;
 use playcanvas_core::{
     AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
     GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
@@ -79,7 +81,7 @@ pub struct Gles3MaliRenderer {
     gl: glow::Context, meshes: HashMap<String, GpuMesh>, textures: HashMap<String, GpuTexture>, programs: HashMap<String, GpuShaderProgram>,
     has_astc: bool, active_program: Option<glow::Program>, active_cull: Option<CullMode>, active_blend: Option<BlendType>,
     pub aspect_ratio: f32, view_proj: Mat4, cam_pos: Vec3, ambient_light: Color, primary_light: SceneLightUniform,
-    pub tuning: MaliTuningProfile, // <-- Terintegrasi
+    pub tuning: MaliTuningProfile,
 }
 
 impl Gles3MaliRenderer {
@@ -88,7 +90,6 @@ impl Gles3MaliRenderer {
         let extensions = gl.supported_extensions();
         let has_astc = extensions.iter().any(|e| e.contains("ASTC"));
         
-        // Deteksi GPU MP3
         let renderer_str = gl.get_parameter_string(glow::RENDERER);
         let tuning_profile = MaliTuningProfile::detect(&renderer_str);
 
@@ -98,7 +99,7 @@ impl Gles3MaliRenderer {
             gl, meshes: HashMap::new(), textures: HashMap::new(), programs: HashMap::new(), has_astc, active_program: None, active_cull: None, active_blend: None,
             aspect_ratio: egl.width as f32 / egl.height.max(1) as f32, view_proj: Mat4::IDENTITY, cam_pos: Vec3::ZERO,
             ambient_light: Color::new(0.2, 0.2, 0.25, 1.0), primary_light: SceneLightUniform::default(),
-            tuning: tuning_profile, // <-- Simpan profil
+            tuning: tuning_profile,
         })
     }
 
@@ -265,7 +266,15 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut light = engine.create_entity("KeyLight"); light.position = Vec3::new(2.0, 3.5, 3.0); light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false }); engine.add_entity(light);
     let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
     let mut sphere = engine.create_entity("MaliSphere"); sphere.render = Some(RenderComponent { mesh: Arc::clone(&sphere_mesh), material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() }, cast_shadows: false }); engine.add_entity(sphere);
-    let mut egl_ctx: Option<EglContext> = None; let mut renderer: Option<Gles3MaliRenderer> = None; let mut running = true; let mut last_frame = Instant::now();
+    
+    let mut egl_ctx: Option<EglContext> = None; 
+    let mut renderer: Option<Gles3MaliRenderer> = None; 
+    let mut running = true; 
+    let mut last_frame = Instant::now();
+    
+    // Inisialisasi Performance Guard
+    let mut perf_guard = PerformanceGuard::new(60.0); 
+
     while running {
         let timeout = if renderer.is_some() { Duration::from_millis(0) } else { Duration::from_secs(1) };
         android_app.poll_events(Some(timeout), |event| match event {
@@ -278,12 +287,11 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                         match EglContext::new(win.ptr().as_ptr().cast::<c_void>(), w, h) {
                             Ok(egl) => match Gles3MaliRenderer::new(&egl) {
                                 Ok(mut ren) => {
-                                    // Terapkan pengaturan resolusi khusus MP3
                                     if ren.tuning.is_mp3_series {
                                         let nw = (egl.width as f32 * ren.tuning.max_pixel_ratio) as u32;
                                         let nh = (egl.height as f32 * ren.tuning.max_pixel_ratio) as u32;
                                         ren.gl.viewport(0, 0, nw as i32, nh as i32);
-                                        println!("[MALI TUNING] Resolusi di-set ke {}x{} untuk stabilitas", nw, nh);
+                                        println!("[MALI TUNING] Resolusi di-set ke {}x{}", nw, nh);
                                     }
 
                                     if let Err(e) = ren.upload_mesh(&sphere_mesh) { Logger::error(&format!("Mesh err: {}", e)); }
@@ -319,8 +327,14 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         }
         if should_finish { Logger::info("Back pressed; exiting."); running = false; }
 
-        let now = Instant::now(); let dt = (now - last_frame).as_secs_f32().min(0.1); last_frame = now;
-        engine.update(dt);
+        let now = Instant::now(); 
+        let raw_dt = (now - last_frame).as_secs_f32(); 
+        last_frame = now;
+        
+        // Amankan dt agar tidak merusak fisika
+        let safe_dt = perf_guard.update(raw_dt);
+
+        engine.update(safe_dt);
         if let Some(e) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") { e.position = Vec3::ZERO; e.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0); }
         if let (Some(egl), Some(ren)) = (&egl_ctx, &mut renderer) {
             ren.aspect_ratio = egl.width as f32 / egl.height.max(1) as f32;
