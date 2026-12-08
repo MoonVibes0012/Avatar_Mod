@@ -9,12 +9,10 @@ use std::sync::Arc;
 pub enum TraceChannel { Core, Graphics, Shader, Mesh, Audio, Input, Scene }
 
 pub struct Logger;
-
 impl Logger {
     pub fn info(msg: &str) { println!("[INFO] {}", msg); }
     pub fn warn(msg: &str) { eprintln!("[WARN] {}", msg); }
     pub fn error(msg: &str) { eprintln!("[ERROR] {}", msg); }
-
     #[inline(always)]
     pub fn trace(channel: TraceChannel, msg: &str) {
         #[cfg(feature = "trace")]
@@ -40,13 +38,8 @@ macro_rules! trace_log {
 pub type ListenerId = usize;
 type EventCallback = Box<dyn Fn(&str)>;
 
-pub struct EventHandler {
-    callbacks: HashMap<String, Vec<(ListenerId, EventCallback)>>,
-    next_id: ListenerId,
-}
-
+pub struct EventHandler { callbacks: HashMap<String, Vec<(ListenerId, EventCallback)>>, next_id: ListenerId }
 impl Default for EventHandler { fn default() -> Self { Self::new() } }
-
 impl EventHandler {
     pub fn new() -> Self { Self { callbacks: HashMap::new(), next_id: 1 } }
     pub fn on<F>(&mut self, event_name: &str, callback: F) -> ListenerId where F: Fn(&str) + 'static {
@@ -76,7 +69,6 @@ impl EventHandler {
 // ============================================================================
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }
-
 impl Color {
     pub const WHITE: Self = Self { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
     pub const BLACK: Self = Self { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
@@ -88,7 +80,6 @@ impl Color {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vec2 { pub x: f32, pub y: f32 }
-
 impl Vec2 {
     pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
     pub fn new(x: f32, y: f32) -> Self { Self { x, y } }
@@ -96,7 +87,6 @@ impl Vec2 {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
-
 impl Vec3 {
     pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
     pub const ONE: Self = Self { x: 1.0, y: 1.0, z: 1.0 };
@@ -110,24 +100,18 @@ impl Vec3 {
     #[inline] pub fn length(&self) -> f32 { self.dot(self).sqrt() }
     #[inline] pub fn distance_squared(&self, other: &Self) -> f32 { let dx = self.x - other.x; let dy = self.y - other.y; let dz = self.z - other.z; dx * dx + dy * dy + dz * dz }
     #[inline] pub fn distance(&self, other: &Self) -> f32 { self.distance_squared(other).sqrt() }
-    pub fn normalize(&mut self) -> &mut Self {
-        let len = self.length();
-        if len > f32::EPSILON { let inv_len = 1.0 / len; self.x *= inv_len; self.y *= inv_len; self.z *= inv_len; }
-        self
-    }
+    pub fn normalize(&mut self) -> &mut Self { let len = self.length(); if len > f32::EPSILON { let inv = 1.0/len; self.x *= inv; self.y *= inv; self.z *= inv; } self }
     #[inline] pub fn normalized(&self) -> Self { let mut v = *self; v.normalize(); v }
     pub fn lerp(a: &Self, b: &Self, t: f32) -> Self { Self { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t } }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct BoundingBox { pub center: Vec3, pub half_extents: Vec3 }
-
 impl BoundingBox {
     pub fn new(center: Vec3, half_extents: Vec3) -> Self { Self { center, half_extents } }
     pub fn compute_from_vertices(vertices: &[Vertex]) -> (Self, f32) {
         if vertices.is_empty() { return (Self::new(Vec3::ZERO, Vec3::ZERO), 0.0); }
-        let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
-        let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX); let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
         for v in vertices {
             min.x = min.x.min(v.position[0]); min.y = min.y.min(v.position[1]); min.z = min.z.min(v.position[2]);
             max.x = max.x.max(v.position[0]); max.y = max.y.max(v.position[1]); max.z = max.z.max(v.position[2]);
@@ -135,98 +119,68 @@ impl BoundingBox {
         let center = Vec3::new((min.x + max.x) * 0.5, (min.y + max.y) * 0.5, (min.z + max.z) * 0.5);
         let half_extents = Vec3::new((max.x - min.x) * 0.5, (max.y - min.y) * 0.5, (max.z - min.z) * 0.5);
         let mut max_radius_sq = 0.0f32;
-        for v in vertices {
-            let dx = v.position[0] - center.x; let dy = v.position[1] - center.y; let dz = v.position[2] - center.z;
-            max_radius_sq = max_radius_sq.max(dx * dx + dy * dy + dz * dz);
-        }
+        for v in vertices { let dx = v.position[0] - center.x; let dy = v.position[1] - center.y; let dz = v.position[2] - center.z; max_radius_sq = max_radius_sq.max(dx * dx + dy * dy + dz * dz); }
         (Self { center, half_extents }, max_radius_sq.sqrt())
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
-
 impl Quat {
     pub const IDENTITY: Self = Self { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
     pub fn from_euler_angles(ex: f32, ey: f32, ez: f32) -> Self {
-        let deg_to_rad = PI / 180.0;
-        let x = ex * deg_to_rad * 0.5; let y = ey * deg_to_rad * 0.5; let z = ez * deg_to_rad * 0.5;
+        let d = PI / 180.0; let x = ex * d * 0.5; let y = ey * d * 0.5; let z = ez * d * 0.5;
         let (sx, cx) = x.sin_cos(); let (sy, cy) = y.sin_cos(); let (sz, cz) = z.sin_cos();
-        Self { x: sx * cy * cz - cx * sy * sz, y: cx * sy * cz + sx * cy * sz, z: cx * cy * sz - sx * sy * cz, w: cx * cy * cz + sx * sy * sz }
+        Self { x: sx*cy*cz - cx*sy*sz, y: cx*sy*cz + sx*cy*sz, z: cx*cy*sz - sx*sy*cz, w: cx*cy*cz + sx*sy*sz }
     }
     pub fn transform_vector(&self, v: Vec3) -> Vec3 {
         let qv = Vec3::new(self.x, self.y, self.z);
         let tx = 2.0 * (qv.y * v.z - qv.z * v.y); let ty = 2.0 * (qv.z * v.x - qv.x * v.z); let tz = 2.0 * (qv.x * v.y - qv.y * v.x);
-        Vec3::new(v.x + self.w * tx + (qv.y * tz - qv.z * ty), v.y + self.w * ty + (qv.z * tx - qv.x * tz), v.z + self.w * tz + (qv.x * ty - qv.y * tx))
+        Vec3::new(v.x + self.w*tx + (qv.y*tz - qv.z*ty), v.y + self.w*ty + (qv.z*tx - qv.x*tz), v.z + self.w*tz + (qv.x*ty - qv.y*tx))
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mat4 { pub data: [f32; 16] }
-
 impl Mat4 {
-    pub const IDENTITY: Self = Self { data: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] };
+    pub const IDENTITY: Self = Self { data: [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] };
     pub fn set_trs(t: Vec3, r: Quat, s: Vec3) -> Self {
-        let x2 = r.x + r.x; let y2 = r.y + r.y; let z2 = r.z + r.z;
-        let xx = r.x * x2; let xy = r.x * y2; let xz = r.x * z2;
-        let yy = r.y * y2; let yz = r.y * z2; let zz = r.z * z2;
-        let wx = r.w * x2; let wy = r.w * y2; let wz = r.w * z2;
+        let x2 = r.x+r.x; let y2 = r.y+r.y; let z2 = r.z+r.z; let xx = r.x*x2; let xy = r.x*y2; let xz = r.x*z2;
+        let yy = r.y*y2; let yz = r.y*z2; let zz = r.z*z2; let wx = r.w*x2; let wy = r.w*y2; let wz = r.w*z2;
         Self { data: [
-            (1.0 - (yy + zz)) * s.x, (xy + wz) * s.x, (xz - wy) * s.x, 0.0,
-            (xy - wz) * s.y, (1.0 - (xx + zz)) * s.y, (yz + wx) * s.y, 0.0,
-            (xz + wy) * s.z, (yz - wx) * s.z, (1.0 - (xx + yy)) * s.z, 0.0,
-            t.x, t.y, t.z, 1.0,
+            (1.0-(yy+zz))*s.x, (xy+wz)*s.x, (xz-wy)*s.x, 0.0, (xy-wz)*s.y, (1.0-(xx+zz))*s.y, (yz+wx)*s.y, 0.0,
+            (xz+wy)*s.z, (yz-wx)*s.z, (1.0-(xx+yy))*s.z, 0.0, t.x, t.y, t.z, 1.0
         ]}
     }
     pub fn normal_matrix_3x3(&self) -> [f32; 9] {
-        let a00 = self.data[0]; let a01 = self.data[1]; let a02 = self.data[2];
-        let a10 = self.data[4]; let a11 = self.data[5]; let a12 = self.data[6];
-        let a20 = self.data[8]; let a21 = self.data[9]; let a22 = self.data[10];
-        let b01 = a22 * a11 - a12 * a21; let b11 = -a22 * a10 + a12 * a20; let b21 = a21 * a10 - a11 * a20;
-        let det = a00 * b01 + a01 * b11 + a02 * b21;
-        if det.abs() < 1e-8 { return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]; }
-        let inv_det = 1.0 / det;
-        [ b01 * inv_det, b11 * inv_det, b21 * inv_det, (-a22 * a01 + a02 * a21) * inv_det, (a22 * a00 - a02 * a20) * inv_det, (-a21 * a00 + a01 * a20) * inv_det, (a12 * a01 - a02 * a11) * inv_det, (-a12 * a00 + a02 * a10) * inv_det, (a11 * a00 - a01 * a10) * inv_det ]
+        let a00 = self.data[0]; let a01 = self.data[1]; let a02 = self.data[2]; let a10 = self.data[4]; let a11 = self.data[5]; let a12 = self.data[6]; let a20 = self.data[8]; let a21 = self.data[9]; let a22 = self.data[10];
+        let b01 = a22*a11 - a12*a21; let b11 = -a22*a10 + a12*a20; let b21 = a21*a10 - a11*a20; let det = a00*b01 + a01*b11 + a02*b21;
+        if det.abs() < 1e-8 { return [1.0,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0]; }
+        let inv = 1.0/det;
+        [b01*inv, b11*inv, b21*inv, (-a22*a01+a02*a21)*inv, (a22*a00-a02*a20)*inv, (-a21*a00+a01*a20)*inv, (a12*a01-a02*a11)*inv, (-a12*a00+a02*a10)*inv, (a11*a00-a01*a10)*inv]
     }
     pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {
-        let f = target.sub(&eye).normalized();
-        let safe_up = if f.cross(&up).length() < 1e-6 { Vec3::new(0.0, 0.0, 1.0) } else { up };
-        let s = f.cross(&safe_up).normalized(); let u = s.cross(&f);
-        Self { data: [ s.x, u.x, -f.x, 0.0, s.y, u.y, -f.y, 0.0, s.z, u.z, -f.z, 0.0, -s.dot(&eye), -u.dot(&eye), f.dot(&eye), 1.0 ] }
+        let f = target.sub(&eye).normalized(); let su = if f.cross(&up).length() < 1e-6 { Vec3::new(0.0,0.0,1.0) } else { up };
+        let s = f.cross(&su).normalized(); let u = s.cross(&f);
+        Self { data: [s.x, u.x, -f.x, 0.0, s.y, u.y, -f.y, 0.0, s.z, u.z, -f.z, 0.0, -s.dot(&eye), -u.dot(&eye), f.dot(&eye), 1.0] }
     }
     pub fn get_translation(&self) -> Vec3 { Vec3::new(self.data[12], self.data[13], self.data[14]) }
 }
 
-// Tambahan fungsi matriks yang sempat hilang
 pub fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
     let mut out = [0.0; 16];
-    for col in 0..4 {
-        for row in 0..4 {
-            out[col * 4 + row] =
-                a.data[0 * 4 + row] * b.data[col * 4 + 0] +
-                a.data[1 * 4 + row] * b.data[col * 4 + 1] +
-                a.data[2 * 4 + row] * b.data[col * 4 + 2] +
-                a.data[3 * 4 + row] * b.data[col * 4 + 3];
-        }
-    }
+    for c in 0..4 { for r in 0..4 {
+        out[c*4+r] = a.data[0*4+r]*b.data[c*4+0] + a.data[1*4+r]*b.data[c*4+1] + a.data[2*4+r]*b.data[c*4+2] + a.data[3*4+r]*b.data[c*4+3];
+    }}
     Mat4 { data: out }
 }
-
 pub fn mat4_perspective_gl(fov_deg: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
-    let fov_rad = fov_deg * PI / 180.0;
-    let f = 1.0 / (fov_rad * 0.5).tan();
-    Mat4 {
-        data: [
-            f / aspect, 0.0, 0.0, 0.0,
-            0.0, f, 0.0, 0.0,
-            0.0, 0.0, (far + near) / (near - far), -1.0,
-            0.0, 0.0, (2.0 * far * near) / (near - far), 0.0,
-        ],
-    }
+    let f = 1.0 / ((fov_deg * PI / 180.0) * 0.5).tan();
+    Mat4 { data: [ f/aspect,0.0,0.0,0.0, 0.0,f,0.0,0.0, 0.0,0.0,(far+near)/(near-far),-1.0, 0.0,0.0,(2.0*far*near)/(near-far),0.0 ] }
 }
 
 // ============================================================================
-// 4. BUFFERS, TEXTURES & MESH PRIMITIVES
+// 4. BUFFERS & MESHES
 // ============================================================================
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum BufferUsage { Static, Dynamic, Stream }
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum PixelFormat { R8G8B8, R8G8B8A8, RGBA16F, RGBA32F, Depth32F, Astc4x4Rgba, Astc6x6Rgba }
@@ -235,18 +189,13 @@ pub fn mat4_perspective_gl(fov_deg: f32, aspect: f32, near: f32, far: f32) -> Ma
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SamplerState { pub min_filter: FilterMode, pub mag_filter: FilterMode, pub address_u: AddressMode, pub address_v: AddressMode, pub max_anisotropy: f32 }
-
 impl Default for SamplerState { fn default() -> Self { Self { min_filter: FilterMode::LinearMipmapLinear, mag_filter: FilterMode::Linear, address_u: AddressMode::Repeat, address_v: AddressMode::Repeat, max_anisotropy: 1.0 } } }
 
 #[derive(Debug, Clone)]
 pub struct Texture { pub name: String, pub width: u32, pub height: u32, pub format: PixelFormat, pub mip_count: u32, pub cubemap: bool, pub sampler: SamplerState, pub data: Vec<u8> }
-
 impl Texture {
     pub fn new(name: &str, width: u32, height: u32, format: PixelFormat) -> Self { Self { name: name.to_string(), width, height, format, mip_count: 1, cubemap: false, sampler: SamplerState::default(), data: Vec::new() } }
-    pub fn with_compressed_data(name: &str, width: u32, height: u32, format: PixelFormat, mip_count: u32, data: Vec<u8>) -> Self {
-        let mips = mip_count.max(1);
-        Self { name: name.to_string(), width, height, format, mip_count: mips, cubemap: false, sampler: SamplerState::default(), data }
-    }
+    pub fn with_compressed_data(name: &str, width: u32, height: u32, format: PixelFormat, mip_count: u32, data: Vec<u8>) -> Self { Self { name: name.to_string(), width, height, format, mip_count: mip_count.max(1), cubemap: false, sampler: SamplerState::default(), data } }
 }
 
 #[repr(C)]
@@ -257,16 +206,11 @@ pub struct Vertex { pub position: [f32; 3], pub normal: [f32; 3], pub uv: [f32; 
 impl VertexBuffer { #[inline] pub fn num_vertices(&self) -> usize { self.vertices.len() } }
 
 #[derive(Debug, Clone)] pub enum IndexData { U16(Vec<u16>), U32(Vec<u32>) }
-impl IndexData {
-    #[inline] pub fn len(&self) -> usize { match self { IndexData::U16(v) => v.len(), IndexData::U32(v) => v.len() } }
-    #[inline] pub fn is_empty(&self) -> bool { self.len() == 0 }
-}
-
+impl IndexData { #[inline] pub fn len(&self) -> usize { match self { IndexData::U16(v) => v.len(), IndexData::U32(v) => v.len() } } #[inline] pub fn is_empty(&self) -> bool { self.len() == 0 } }
 #[derive(Debug, Clone)] pub struct IndexBuffer { pub data: IndexData, pub usage: BufferUsage }
 
 #[derive(Debug, Clone)]
 pub struct Mesh { pub name: String, pub vertex_buffer: VertexBuffer, pub index_buffer: IndexBuffer, pub aabb: BoundingBox, pub bounding_radius: f32 }
-
 impl Mesh {
     pub fn new(name: &str, vertices: Vec<Vertex>, indices_u32: Vec<u32>) -> Self {
         let (aabb, bounding_radius) = BoundingBox::compute_from_vertices(&vertices);
@@ -274,51 +218,39 @@ impl Mesh {
         let index_data = if max_idx <= u16::MAX as u32 { IndexData::U16(indices_u32.into_iter().map(|i| i as u16).collect()) } else { IndexData::U32(indices_u32) };
         Self { name: name.to_string(), vertex_buffer: VertexBuffer { usage: BufferUsage::Static, vertices }, index_buffer: IndexBuffer { data: index_data, usage: BufferUsage::Static }, aabb, bounding_radius }
     }
-    #[inline] pub fn world_bounding_radius(&self, scale: Vec3) -> f32 { let max_scale = scale.x.abs().max(scale.y.abs()).max(scale.z.abs()); self.bounding_radius * max_scale }
+    #[inline] pub fn world_bounding_radius(&self, scale: Vec3) -> f32 { let max = scale.x.abs().max(scale.y.abs()).max(scale.z.abs()); self.bounding_radius * max }
     pub fn create_box(half_extents: Vec3) -> Self {
-        let x = half_extents.x; let y = half_extents.y; let z = half_extents.z;
-        let raw_pos = [
-            [-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z], [x, -y, -z], [-x, -y, -z], [-x, y, -z], [x, y, -z],
-            [-x, y, z], [x, y, z], [x, y, -z], [-x, y, -z], [-x, -y, -z], [x, -y, -z], [x, -y, z], [-x, -y, z],
-            [x, -y, z], [x, -y, -z], [x, y, -z], [x, y, z], [-x, -y, -z], [-x, -y, z], [-x, y, z], [-x, y, -z]
-        ];
-        let face_normals = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
-        let quad_uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let mut vertices = Vec::with_capacity(24);
-        for i in 0..24 { vertices.push(Vertex { position: raw_pos[i], normal: face_normals[i / 4], uv: quad_uvs[i % 4] }); }
-        let mut indices = Vec::with_capacity(36);
-        for face in 0..6u32 { let base = face * 4; indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]); }
-        Self::new("BoxPrimitive", vertices, indices)
+        let x=half_extents.x; let y=half_extents.y; let z=half_extents.z;
+        let raw = [[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z],[x,-y,-z],[-x,-y,-z],[-x,y,-z],[x,y,-z],[-x,y,z],[x,y,z],[x,y,-z],[-x,y,-z],[-x,-y,-z],[x,-y,-z],[x,-y,z],[-x,-y,z],[x,-y,z],[x,-y,-z],[x,y,-z],[x,y,z],[-x,-y,-z],[-x,-y,z],[-x,y,z],[-x,y,-z]];
+        let norms = [[0.0,0.0,1.0],[0.0,0.0,-1.0],[0.0,1.0,0.0],[0.0,-1.0,0.0],[1.0,0.0,0.0],[-1.0,0.0,0.0]];
+        let uvs = [[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0]];
+        let mut v = Vec::with_capacity(24);
+        for i in 0..24 { v.push(Vertex { position: raw[i], normal: norms[i/4], uv: uvs[i%4] }); }
+        let mut idx = Vec::with_capacity(36);
+        for f in 0..6u32 { let b = f*4; idx.extend_from_slice(&[b,b+1,b+2,b,b+2,b+3]); }
+        Self::new("BoxPrimitive", v, idx)
     }
-    pub fn create_sphere(radius: f32, latitude_bands: u32, longitude_bands: u32) -> Self {
-        let lat_bands = latitude_bands.max(2); let lon_bands = longitude_bands.max(3);
-        let vert_count = ((lat_bands + 1) * (lon_bands + 1)) as usize;
-        let index_count = (lat_bands * lon_bands * 6) as usize;
-        let mut vertices = Vec::with_capacity(vert_count); let mut indices = Vec::with_capacity(index_count);
-        
-        // PERBAIKAN ERROR SYNTAX: Menghapus spasi pada 0..=lat_bands
-        for lat in 0..=lat_bands {
-            let theta = (lat as f32) * PI / (lat_bands as f32);
-            let (sin_theta, cos_theta) = theta.sin_cos();
-            for lon in 0..=lon_bands {
-                let phi = (lon as f32) * 2.0 * PI / (lon_bands as f32);
-                let (sin_phi, cos_phi) = phi.sin_cos();
-                let nx = cos_phi * sin_theta; let ny = cos_theta; let nz = sin_phi * sin_theta;
-                vertices.push(Vertex { position: [nx * radius, ny * radius, nz * radius], normal: [nx, ny, nz], uv: [1.0 - (lon as f32 / lon_bands as f32), lat as f32 / lat_bands as f32] });
+    pub fn create_sphere(radius: f32, lat_bands: u32, lon_bands: u32) -> Self {
+        let lb = lat_bands.max(2); let nb = lon_bands.max(3);
+        let mut v = Vec::with_capacity(((lb+1)*(nb+1)) as usize); let mut idx = Vec::with_capacity((lb*nb*6) as usize);
+        for lat in 0..=lb {
+            let theta = (lat as f32) * PI / (lb as f32); let (st, ct) = theta.sin_cos();
+            for lon in 0..=nb {
+                let phi = (lon as f32) * 2.0 * PI / (nb as f32); let (sp, cp) = phi.sin_cos();
+                let nx=cp*st; let ny=ct; let nz=sp*st;
+                v.push(Vertex { position: [nx*radius, ny*radius, nz*radius], normal: [nx,ny,nz], uv: [1.0-(lon as f32/nb as f32), lat as f32/lb as f32] });
             }
         }
-        for lat in 0..lat_bands {
-            for lon in 0..lon_bands {
-                let first = lat * (lon_bands + 1) + lon; let second = first + lon_bands + 1;
-                indices.extend_from_slice(&[first + 1, second, first, first + 1, second + 1, second]);
-            }
-        }
-        Self::new("SpherePrimitive", vertices, indices)
+        for lat in 0..lb { for lon in 0..nb {
+            let f = lat*(nb+1)+lon; let s = f+nb+1;
+            idx.extend_from_slice(&[f+1, s, f, f+1, s+1, s]);
+        }}
+        Self::new("SpherePrimitive", v, idx)
     }
 }
 
 // ============================================================================
-// 5. GRAPHICS DEVICE, SHADER CHUNKS & MATERIAL
+// 5. GRAPHICS & MATERIALS
 // ============================================================================
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum GraphicsBackend { GLES3, Vulkan }
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum CullMode { None, Back, Front, FrontAndBack }
@@ -329,106 +261,140 @@ pub struct ShaderChunks;
 impl ShaderChunks {
     pub fn get_chunk(name: &str) -> &'static str {
         match name {
-            "fresnelSchlickPS" => "mediump vec3 getFresnel(mediump float cosTheta, mediump float gloss, mediump vec3 specularity) { mediump float x = 1.0 - max(cosTheta, 0.0); mediump float x2 = x * x; mediump float fresnel = x2 * x2 * x; return specularity + (max(vec3(gloss * gloss), specularity) - specularity) * fresnel; }",
-            "fogExp2PS" => "mediump vec3 addFog(mediump vec3 color, highp float depth, mediump vec3 fogColor, mediump float density) { mediump float d = depth * density; mediump float f = clamp(exp2(-d * d * 1.442695), 0.0, 1.0); return mix(fogColor, color, f); }",
-            "decodeRGBM" => "mediump vec3 decodeRGBM(mediump vec4 raw) { mediump vec3 color = (8.0 * raw.a) * raw.rgb; return color * color; }",
-            "gamma2_0ApproxPS" => "mediump vec3 gammaCorrectOutput(mediump vec3 color) { return sqrt(max(color, vec3(0.0))); }",
-            _ => "// Custom mobile shader chunk",
+            "fresnelSchlickPS" => "mediump vec3 getFresnel(mediump float c, mediump float g, mediump vec3 s) { mediump float x=1.0-max(c,0.0); mediump float x2=x*x; mediump float f=x2*x2*x; return s+(max(vec3(g*g),s)-s)*f; }",
+            "fogExp2PS" => "mediump vec3 addFog(mediump vec3 c, highp float d, mediump vec3 fc, mediump float dn) { mediump float x=d*dn; mediump float f=clamp(exp2(-x*x*1.442695),0.0,1.0); return mix(fc,c,f); }",
+            "decodeRGBM" => "mediump vec3 decodeRGBM(mediump vec4 r) { mediump vec3 c=(8.0*r.a)*r.rgb; return c*c; }",
+            "gamma2_0ApproxPS" => "mediump vec3 gammaCorrectOutput(mediump vec3 c) { return sqrt(max(c, vec3(0.0))); }",
+            _ => "// Custom chunk",
         }
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Shader { pub name: String, pub vertex_code: String, pub fragment_code: String, pub ready: bool }
-impl Shader { pub fn new(name: &str, vs: &str, fs: &str) -> Self { Self { name: name.to_string(), vertex_code: vs.to_string(), fragment_code: fs.to_string(), ready: true } } }
+#[derive(Debug, Clone)] pub struct Shader { pub name: String, pub vertex_code: String, pub fragment_code: String, pub ready: bool }
+impl Shader { pub fn new(n: &str, v: &str, f: &str) -> Self { Self { name: n.to_string(), vertex_code: v.to_string(), fragment_code: f.to_string(), ready: true } } }
 
 #[derive(Debug, Clone)]
-pub struct StandardMaterial {
-    pub name: String, pub shader_name: String, pub diffuse: Color, pub metalness: f32, pub gloss: f32, pub clear_coat: f32, pub sheen: Color, pub iridescence: f32, pub diffuse_map: Option<Arc<Texture>>, pub normal_map: Option<Arc<Texture>>, pub cull: CullMode, pub blend_type: BlendType
-}
+pub struct StandardMaterial { pub name: String, pub shader_name: String, pub diffuse: Color, pub metalness: f32, pub gloss: f32, pub clear_coat: f32, pub sheen: Color, pub iridescence: f32, pub diffuse_map: Option<Arc<Texture>>, pub normal_map: Option<Arc<Texture>>, pub cull: CullMode, pub blend_type: BlendType }
 impl Default for StandardMaterial {
-    fn default() -> Self {
-        Self { name: "StandardMaterial".to_string(), shader_name: "StandardPBRMobile".to_string(), diffuse: Color::WHITE, metalness: 0.0, gloss: 0.5, clear_coat: 0.0, sheen: Color::BLACK, iridescence: 0.0, diffuse_map: None, normal_map: None, cull: CullMode::Back, blend_type: BlendType::None }
-    }
+    fn default() -> Self { Self { name: "StandardMaterial".into(), shader_name: "StandardPBRMobile".into(), diffuse: Color::WHITE, metalness: 0.0, gloss: 0.5, clear_coat: 0.0, sheen: Color::BLACK, iridescence: 0.0, diffuse_map: None, normal_map: None, cull: CullMode::Back, blend_type: BlendType::None } }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct SceneLightUniform { pub direction_or_pos: Vec3, pub is_directional: bool, pub color: Color, pub intensity: f32, pub range: f32 }
-impl Default for SceneLightUniform { fn default() -> Self { Self { direction_or_pos: Vec3::new(0.4, 0.8, 0.5).normalized(), is_directional: true, color: Color::WHITE, intensity: 1.0, range: 20.0 } } }
+impl Default for SceneLightUniform { fn default() -> Self { Self { direction_or_pos: Vec3::new(0.4,0.8,0.5).normalized(), is_directional: true, color: Color::WHITE, intensity: 1.0, range: 20.0 } } }
 
 pub trait RenderBackend {
-    fn begin_pass(&mut self, clear_color: Option<Color>, cam_pos: Vec3, fov: f32, far_clip: f32, ambient_light: Color, primary_light: SceneLightUniform);
-    fn execute_draw(&mut self, mesh: &Mesh, material: &StandardMaterial, shader: &Shader, scene: &Scene, world_matrix: &Mat4);
+    fn begin_pass(&mut self, clear: Option<Color>, cam_pos: Vec3, fov: f32, far: f32, ambient: Color, light: SceneLightUniform);
+    fn execute_draw(&mut self, mesh: &Mesh, mat: &StandardMaterial, shader: &Shader, scene: &Scene, world: &Mat4);
     fn end_pass(&mut self);
 }
 
-pub struct GraphicsDevice {
-    pub backend: GraphicsBackend, pub width: u32, pub height: u32, pub samples: u32, pub afbc_enabled: bool, pub astc_supported: bool, pub supports_clustered_lighting: bool, pub draw_calls: u32, pub state_changes: u32, pub culled_entities: u32, pub triangles_rendered: usize, active_shader: Option<String>, active_blend: Option<BlendType>, active_cull: Option<CullMode>
-}
-
+pub struct GraphicsDevice { pub backend: GraphicsBackend, pub width: u32, pub height: u32, pub samples: u32, pub afbc_enabled: bool, pub astc_supported: bool, pub supports_clustered_lighting: bool, pub draw_calls: u32, pub state_changes: u32, pub culled_entities: u32, pub triangles_rendered: usize, active_shader: Option<String>, active_blend: Option<BlendType>, active_cull: Option<CullMode> }
 impl GraphicsDevice {
-    pub fn new(backend: GraphicsBackend, width: u32, height: u32) -> Self {
-        let is_vulkan = backend == GraphicsBackend::Vulkan;
-        Self { backend, width, height, samples: 2, afbc_enabled: true, astc_supported: true, supports_clustered_lighting: is_vulkan, draw_calls: 0, state_changes: 0, culled_entities: 0, triangles_rendered: 0, active_shader: None, active_blend: None, active_cull: None }
-    }
-    pub fn begin_render_pass(&mut self, _clear_color: Option<Color>) {
-        self.draw_calls = 0; self.state_changes = 0; self.culled_entities = 0; self.triangles_rendered = 0; self.active_shader = None; self.active_blend = None; self.active_cull = None;
-    }
-    pub fn record_draw_call(&mut self, mesh: &Mesh, material: &StandardMaterial, shader: &Shader, _scene: &Scene, _world_matrix: &Mat4) {
-        self.draw_calls += 1; self.triangles_rendered += mesh.index_buffer.data.len() / 3;
-        if self.active_shader.as_deref() != Some(shader.name.as_str()) { self.active_shader = Some(shader.name.clone()); self.state_changes += 1; }
-        if self.active_blend != Some(material.blend_type) { self.active_blend = Some(material.blend_type); self.state_changes += 1; }
-        if self.active_cull != Some(material.cull) { self.active_cull = Some(material.cull); self.state_changes += 1; }
+    pub fn new(b: GraphicsBackend, w: u32, h: u32) -> Self { Self { backend: b, width: w, height: h, samples: 2, afbc_enabled: true, astc_supported: true, supports_clustered_lighting: b==GraphicsBackend::Vulkan, draw_calls: 0, state_changes: 0, culled_entities: 0, triangles_rendered: 0, active_shader: None, active_blend: None, active_cull: None } }
+    pub fn begin_render_pass(&mut self, _c: Option<Color>) { self.draw_calls=0; self.state_changes=0; self.culled_entities=0; self.triangles_rendered=0; self.active_shader=None; self.active_blend=None; self.active_cull=None; }
+    pub fn record_draw_call(&mut self, m: &Mesh, mat: &StandardMaterial, s: &Shader, _sc: &Scene, _wm: &Mat4) {
+        self.draw_calls+=1; self.triangles_rendered+=m.index_buffer.data.len()/3;
+        if self.active_shader.as_deref()!=Some(s.name.as_str()) { self.active_shader=Some(s.name.clone()); self.state_changes+=1; }
+        if self.active_blend!=Some(mat.blend_type) { self.active_blend=Some(mat.blend_type); self.state_changes+=1; }
+        if self.active_cull!=Some(mat.cull) { self.active_cull=Some(mat.cull); self.state_changes+=1; }
     }
 }
 
 // ============================================================================
-// 6. SCENE GRAPH & APPLICATION RUNTIME
+// 6. INPUT & AUDIO (YANG TADI HILANG KINI ADA DI SINI)
+// ============================================================================
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum KeyCode { W, A, S, D, Space, Shift, Escape }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum MouseButton { Left, Middle, Right }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum PadButton { Face1, Face2, LShoulder1, RShoulder1 }
+
+pub struct InputSystem {
+    keys_down: HashSet<KeyCode>, mouse_buttons: HashSet<MouseButton>,
+    pub mouse_pos: Vec2, pub mouse_delta: Vec2, pub wheel_delta: f32,
+    pad_buttons: HashSet<PadButton>, pub pad_left_stick: Vec2,
+}
+impl Default for InputSystem { fn default() -> Self { Self::new() } }
+impl InputSystem {
+    pub fn new() -> Self { Self { keys_down: HashSet::new(), mouse_buttons: HashSet::new(), mouse_pos: Vec2::ZERO, mouse_delta: Vec2::ZERO, wheel_delta: 0.0, pad_buttons: HashSet::new(), pad_left_stick: Vec2::ZERO } }
+    pub fn begin_frame(&mut self) { self.mouse_delta = Vec2::ZERO; self.wheel_delta = 0.0; }
+    pub fn set_key(&mut self, k: KeyCode, p: bool) { if p { self.keys_down.insert(k); } else { self.keys_down.remove(&k); } }
+    pub fn is_key_pressed(&self, k: KeyCode) -> bool { self.keys_down.contains(&k) }
+    pub fn set_mouse_button(&mut self, b: MouseButton, p: bool) { if p { self.mouse_buttons.insert(b); } else { self.mouse_buttons.remove(&b); } }
+    pub fn is_mouse_pressed(&self, b: MouseButton) -> bool { self.mouse_buttons.contains(&b) }
+    pub fn set_pad_button(&mut self, b: PadButton, p: bool) { if p { self.pad_buttons.insert(b); } else { self.pad_buttons.remove(&b); } }
+    pub fn is_pad_pressed(&self, b: PadButton) -> bool { self.pad_buttons.contains(&b) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)] pub enum DistanceModel { Linear, Inverse, Exponential }
+#[derive(Debug, Clone)] pub struct SoundAsset { pub name: String, pub duration: f32 }
+#[derive(Debug, Clone)]
+pub struct SoundInstance3D { pub sound: SoundAsset, pub position: Vec3, pub volume: f32, pub pitch: f32, pub loop_sound: bool, pub min_distance: f32, pub max_distance: f32, pub roll_off_factor: f32, pub distance_model: DistanceModel, pub elapsed_time: f32, pub is_playing: bool }
+impl SoundInstance3D {
+    pub fn new(s: SoundAsset, p: Vec3) -> Self { Self { sound: s, position: p, volume: 1.0, pitch: 1.0, loop_sound: false, min_distance: 1.0, max_distance: 100.0, roll_off_factor: 1.0, distance_model: DistanceModel::Inverse, elapsed_time: 0.0, is_playing: true } }
+    pub fn compute_attenuated_volume(&self, l: Vec3, m: f32) -> f32 {
+        if !self.is_playing { return 0.0; }
+        let mn = self.min_distance.max(f32::EPSILON); let mx = self.max_distance.max(mn + f32::EPSILON); let d = self.position.distance(&l);
+        let g = if d <= mn { 1.0 } else if d >= mx { 0.0 } else { match self.distance_model { DistanceModel::Linear => 1.0 - self.roll_off_factor*(d-mn)/(mx-mn), DistanceModel::Inverse => mn / (mn + self.roll_off_factor*(d-mn)), DistanceModel::Exponential => (d/mn).powf(-self.roll_off_factor) } };
+        (self.volume * g.clamp(0.0, 1.0) * m).clamp(0.0, 1.0)
+    }
+}
+pub struct SoundManager { pub master_volume: f32, pub listener_position: Vec3, pub active_sounds: Vec<SoundInstance3D> }
+impl Default for SoundManager { fn default() -> Self { Self::new() } }
+impl SoundManager {
+    pub fn new() -> Self { Self { master_volume: 1.0, listener_position: Vec3::ZERO, active_sounds: Vec::new() } }
+    pub fn play_sound_3d(&mut self, s: SoundAsset, p: Vec3, l: bool) { let mut i = SoundInstance3D::new(s, p); i.loop_sound = l; self.active_sounds.push(i); }
+    pub fn update(&mut self, dt: f32) {
+        for i in &mut self.active_sounds {
+            if !i.is_playing { continue; }
+            if i.pitch > 0.0 { i.elapsed_time += dt * i.pitch; }
+            if i.sound.duration > 0.0 && i.elapsed_time >= i.sound.duration {
+                if i.loop_sound { i.elapsed_time %= i.sound.duration; } else { i.is_playing = false; continue; }
+            }
+            let _ = i.compute_attenuated_volume(self.listener_position, self.master_volume);
+        }
+        self.active_sounds.retain(|s| s.is_playing);
+    }
+}
+
+// ============================================================================
+// 7. SCENE & APPLICATION RUNTIME
 // ============================================================================
 #[derive(Debug, Clone)] pub struct CameraComponent { pub fov: f32, pub far_clip: f32, pub clear_color: Option<Color> }
-impl Default for CameraComponent { fn default() -> Self { Self { fov: 45.0, far_clip: 100.0, clear_color: Some(Color::new(0.08, 0.1, 0.14, 1.0)) } } }
-
+impl Default for CameraComponent { fn default() -> Self { Self { fov: 45.0, far_clip: 100.0, clear_color: Some(Color::new(0.08,0.1,0.14,1.0)) } } }
 #[derive(Debug, Clone)] pub struct RenderComponent { pub mesh: Arc<Mesh>, pub material: StandardMaterial, pub cast_shadows: bool }
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum LightType { Directional, Omni, Spot }
 #[derive(Debug, Clone)] pub struct LightComponent { pub light_type: LightType, pub color: Color, pub intensity: f32, pub range: f32, pub cast_shadows: bool }
-
 pub struct Scene { pub ambient_light: Color, pub fog_type: FogType, pub fog_color: Color, pub fog_density: f32, pub skybox_intensity: f32 }
-impl Default for Scene { fn default() -> Self { Self { ambient_light: Color::new(0.2, 0.2, 0.25, 1.0), fog_type: FogType::None, fog_color: Color::BLACK, fog_density: 0.01, skybox_intensity: 1.0 } } }
+impl Default for Scene { fn default() -> Self { Self { ambient_light: Color::new(0.2,0.2,0.25,1.0), fog_type: FogType::None, fog_color: Color::BLACK, fog_density: 0.01, skybox_intensity: 1.0 } } }
 
 pub struct Entity { pub id: u64, pub name: String, pub position: Vec3, pub rotation: Quat, pub scale: Vec3, pub enabled: bool, pub camera: Option<CameraComponent>, pub render: Option<RenderComponent>, pub light: Option<LightComponent> }
 impl Entity {
-    pub fn new(id: u64, name: &str) -> Self { Self { id, name: name.to_string(), position: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE, enabled: true, camera: None, render: None, light: None } }
+    pub fn new(id: u64, n: &str) -> Self { Self { id, name: n.into(), position: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE, enabled: true, camera: None, render: None, light: None } }
     pub fn get_world_transform(&self) -> Mat4 { Mat4::set_trs(self.position, self.rotation, self.scale) }
 }
 
 pub struct Application {
-    pub graphics_device: GraphicsDevice, pub input: crate::playcanvas_core::InputSystem, pub sound_manager: crate::playcanvas_core::SoundManager, pub scene: Scene, pub events: EventHandler, pub shaders: HashMap<String, Shader>, pub entities: Vec<Entity>, render_queue: Vec<(usize, f32)>, next_entity_id: u64, pub time: f32
+    pub graphics_device: GraphicsDevice, pub input: InputSystem, pub sound_manager: SoundManager,
+    pub scene: Scene, pub events: EventHandler, pub shaders: HashMap<String, Shader>,
+    pub entities: Vec<Entity>, render_queue: Vec<(usize, f32)>, next_entity_id: u64, pub time: f32
 }
 
 impl Application {
     pub fn new(backend: GraphicsBackend, width: u32, height: u32) -> Self {
         let mut app = Self {
-            graphics_device: GraphicsDevice::new(backend, width, height), input: crate::playcanvas_core::InputSystem::new(), sound_manager: crate::playcanvas_core::SoundManager::new(), scene: Scene::default(), events: EventHandler::new(), shaders: HashMap::new(), entities: Vec::new(), render_queue: Vec::with_capacity(64), next_entity_id: 1, time: 0.0,
+            graphics_device: GraphicsDevice::new(backend, width, height), input: InputSystem::new(), sound_manager: SoundManager::new(), scene: Scene::default(), events: EventHandler::new(), shaders: HashMap::new(), entities: Vec::new(), render_queue: Vec::with_capacity(64), next_entity_id: 1, time: 0.0,
         };
+        
         let vs = r#"#version 300 es
         layout(location = 0) in highp vec3 vertex_position;
         layout(location = 1) in mediump vec3 vertex_normal;
         layout(location = 2) in mediump vec2 vertex_uv;
-        uniform highp mat4 matrix_mvp;
-        uniform highp mat4 matrix_model;
-        uniform mediump mat3 matrix_normal;
-        out mediump vec3 v_normal;
-        out highp vec3 v_worldPos;
-        out mediump vec2 v_uv;
-        void main() {
-            v_normal = matrix_normal * vertex_normal;
-            v_uv = vertex_uv;
-            highp vec4 wp = matrix_model * vec4(vertex_position, 1.0);
-            v_worldPos = wp.xyz;
-            gl_Position = matrix_mvp * vec4(vertex_position, 1.0);
-        }"#;
+        uniform highp mat4 matrix_mvp; uniform highp mat4 matrix_model; uniform mediump mat3 matrix_normal;
+        out mediump vec3 v_normal; out highp vec3 v_worldPos; out mediump vec2 v_uv;
+        void main() { v_normal = matrix_normal * vertex_normal; v_uv = vertex_uv; highp vec4 wp = matrix_model * vec4(vertex_position, 1.0); v_worldPos = wp.xyz; gl_Position = matrix_mvp * vec4(vertex_position, 1.0); }"#;
+        
         let fs = format!(
-            "#version 300 es\nprecision mediump float;\nin mediump vec3 v_normal;\nin highp vec3 v_worldPos;\nin mediump vec2 v_uv;\nuniform mediump vec4 u_diffuseColor;\nuniform sampler2D u_diffuseMap;\nuniform mediump float u_hasDiffuseMap;\nuniform mediump float u_metalness;\nuniform mediump float u_gloss;\nuniform highp vec3 u_cameraPos;\nuniform mediump vec3 u_ambientColor;\nuniform highp vec3 u_lightPosOrDir;\nuniform mediump vec3 u_lightColor;\nuniform mediump float u_lightIsDir;\nuniform highp float u_lightRange;\nuniform mediump vec3 u_fogColor;\nuniform mediump float u_fogDensity;\nuniform mediump float u_fogType;\nout mediump vec4 fragColor;\n{}\n{}\nvoid main() {{\n    mediump vec4 albedo = u_diffuseColor;\n    if (u_hasDiffuseMap > 0.5) {{\n        albedo *= texture(u_diffuseMap, v_uv);\n    }}\n    mediump vec3 N = normalize(v_normal);\n    mediump vec3 V = normalize(u_cameraPos - v_worldPos);\n    highp vec3 toLight = u_lightPosOrDir - v_worldPos;\n    highp float lightDist = length(toLight);\n    mediump vec3 L = u_lightIsDir > 0.5 ? normalize(u_lightPosOrDir) : normalize(toLight);\n    mediump float atten = u_lightIsDir > 0.5 ? 1.0 : float(1.0 / (1.0 + (lightDist * lightDist) / max(u_lightRange * u_lightRange, 0.001)));\n    mediump vec3 H = normalize(L + V);\n    mediump float ndotl = max(dot(N, L), 0.0);\n    highp float ndoth = max(dot(N, H), 0.0);\n    mediump float vdoth = max(dot(V, H), 0.0);\n    mediump vec3 f0 = mix(vec3(0.04), albedo.rgb, u_metalness);\n    mediump vec3 fresnel = getFresnel(vdoth, u_gloss, f0);\n    highp float shininess = mix(8.0, 128.0, u_gloss);\n    highp float specPow = pow(ndoth, shininess);\n    mediump vec3 radiance = u_lightColor * atten;\n    mediump vec3 specular = fresnel * specPow * radiance;\n    mediump vec3 baseDiffuse = albedo.rgb * radiance * (1.0 - u_metalness * 0.85) * ndotl;\n    mediump vec3 ambientTerm = u_ambientColor * (albedo.rgb * (1.0 - u_metalness * 0.7) + f0 * 0.65);\n    mediump vec3 lit = ambientTerm + baseDiffuse + specular;\n    if (u_fogType > 0.5) {{\n        highp float dist = length(u_cameraPos - v_worldPos);\n        mediump float fogFactor = 1.0;\n        if (u_fogType < 1.5) {{\n            fogFactor = clamp(1.0 - dist * u_fogDensity, 0.0, 1.0);\n        }} else if (u_fogType < 2.5) {{\n            fogFactor = clamp(exp(-dist * u_fogDensity), 0.0, 1.0);\n        }} else {{\n            mediump float d = dist * u_fogDensity;\n            fogFactor = clamp(exp2(-d * d * 1.442695), 0.0, 1.0);\n        }}\n        lit = mix(u_fogColor, lit, fogFactor);\n    }}\n    fragColor = vec4(min(gammaCorrectOutput(lit), vec3(1.0)), albedo.a);\n}}",
+            "#version 300 es\nprecision mediump float;\nin mediump vec3 v_normal;\nin highp vec3 v_worldPos;\nin mediump vec2 v_uv;\nuniform mediump vec4 u_diffuseColor;\nuniform sampler2D u_diffuseMap;\nuniform mediump float u_hasDiffuseMap;\nuniform mediump float u_metalness;\nuniform mediump float u_gloss;\nuniform highp vec3 u_cameraPos;\nuniform mediump vec3 u_ambientColor;\nuniform highp vec3 u_lightPosOrDir;\nuniform mediump vec3 u_lightColor;\nuniform mediump float u_lightIsDir;\nuniform highp float u_lightRange;\nuniform mediump vec3 u_fogColor;\nuniform mediump float u_fogDensity;\nuniform mediump float u_fogType;\nout mediump vec4 fragColor;\n{}\n{}\nvoid main() {{\n    mediump vec4 albedo = u_diffuseColor;\n    if (u_hasDiffuseMap > 0.5) {{ albedo *= texture(u_diffuseMap, v_uv); }}\n    mediump vec3 N = normalize(v_normal); mediump vec3 V = normalize(u_cameraPos - v_worldPos);\n    highp vec3 toLight = u_lightPosOrDir - v_worldPos; highp float lightDist = length(toLight);\n    mediump vec3 L = u_lightIsDir > 0.5 ? normalize(u_lightPosOrDir) : normalize(toLight);\n    mediump float atten = u_lightIsDir > 0.5 ? 1.0 : float(1.0 / (1.0 + (lightDist * lightDist) / max(u_lightRange * u_lightRange, 0.001)));\n    mediump vec3 H = normalize(L + V); mediump float ndotl = max(dot(N, L), 0.0);\n    highp float ndoth = max(dot(N, H), 0.0); mediump float vdoth = max(dot(V, H), 0.0);\n    mediump vec3 f0 = mix(vec3(0.04), albedo.rgb, u_metalness); mediump vec3 fresnel = getFresnel(vdoth, u_gloss, f0);\n    highp float shininess = mix(8.0, 128.0, u_gloss); highp float specPow = pow(ndoth, shininess);\n    mediump vec3 radiance = u_lightColor * atten; mediump vec3 specular = fresnel * specPow * radiance;\n    mediump vec3 baseDiffuse = albedo.rgb * radiance * (1.0 - u_metalness * 0.85) * ndotl;\n    mediump vec3 ambientTerm = u_ambientColor * (albedo.rgb * (1.0 - u_metalness * 0.7) + f0 * 0.65);\n    mediump vec3 lit = ambientTerm + baseDiffuse + specular;\n    if (u_fogType > 0.5) {{\n        highp float dist = length(u_cameraPos - v_worldPos); mediump float fogFactor = 1.0;\n        if (u_fogType < 1.5) {{ fogFactor = clamp(1.0 - dist * u_fogDensity, 0.0, 1.0); }}\n        else if (u_fogType < 2.5) {{ fogFactor = clamp(exp(-dist * u_fogDensity), 0.0, 1.0); }}\n        else {{ mediump float d = dist * u_fogDensity; fogFactor = clamp(exp2(-d * d * 1.442695), 0.0, 1.0); }}\n        lit = mix(u_fogColor, lit, fogFactor);\n    }}\n    fragColor = vec4(min(gammaCorrectOutput(lit), vec3(1.0)), albedo.a);\n}}",
             ShaderChunks::get_chunk("fresnelSchlickPS"), ShaderChunks::get_chunk("gamma2_0ApproxPS")
         );
         app.shaders.insert("StandardPBRMobile".to_string(), Shader::new("StandardPBRMobile", vs, &fs));
@@ -486,5 +452,23 @@ impl Application {
     }
 }
 
-// Sisa InputSystem, SoundManager, dan Main() dari file Anda sebelumnya tidak diubah.
-// Pastikan struct InputSystem, KeyCode, SoundManager, SoundAsset tetap ada di file Anda.
+// ============================================================================
+// 8. SIMULATION ENTRY POINT (Bin)
+// ============================================================================
+#[allow(dead_code)]
+fn main() {
+    let mut app = Application::new(GraphicsBackend::Vulkan, 1920, 1080);
+    app.scene.fog_type = FogType::Exp2;
+    let token = app.events.on("postrender", |s| { Logger::info(&format!("Render Pass -> {}", s)); });
+    let mut camera = app.create_entity("MainCamera"); camera.position = Vec3::new(0.0, 2.0, 5.0); camera.camera = Some(CameraComponent::default()); app.add_entity(camera);
+    let mut light = app.create_entity("OmniLight"); light.position = Vec3::new(2.0, 4.0, 3.0); light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.9, 0.7, 1.0), intensity: 1.5, range: 15.0, cast_shadows: true }); app.add_entity(light);
+    let tex = Arc::new(Texture::new("Albedo", 1024, 1024, PixelFormat::Astc4x4Rgba));
+    let sphere = Arc::new(Mesh::create_sphere(1.0, 16, 16));
+    let mut sphere_ent = app.create_entity("Sphere"); sphere_ent.rotation = Quat::from_euler_angles(0.0, 90.0, 0.0); sphere_ent.render = Some(RenderComponent { mesh: sphere, material: StandardMaterial { name: "Red".into(), diffuse: Color::RED, metalness: 0.9, gloss: 0.95, clear_coat: 1.0, diffuse_map: Some(tex), ..Default::default() }, cast_shadows: true }); app.add_entity(sphere_ent);
+    let mut box_ent = app.create_entity("FarBox"); box_ent.position = Vec3::new(0.0, 0.0, 500.0); box_ent.render = Some(RenderComponent { mesh: Arc::new(Mesh::create_box(Vec3::ONE)), material: StandardMaterial::default(), cast_shadows: false }); app.add_entity(box_ent);
+    app.sound_manager.play_sound_3d(SoundAsset { name: "Hum".into(), duration: 12.0 }, Vec3::ZERO, true);
+    app.input.set_key(KeyCode::W, true);
+    let dt = 1.0 / 60.0;
+    for f in 1..=2 { println!("\n=== FRAME {} ===", f); app.update(dt); app.render(); }
+    app.events.off("postrender", token);
+}
