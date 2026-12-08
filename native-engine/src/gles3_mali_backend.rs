@@ -9,6 +9,7 @@ pub mod skinning;
 pub mod animation;
 pub mod camera;
 pub mod input_manager;
+pub mod gltf_parser;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
@@ -287,43 +288,71 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
     use android_activity::{InputStatus, MainEvent, PollEvent};
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
+    
+    // Setup Kamera
     let mut cam = engine.create_entity("MainCamera"); 
     cam.position = Vec3::new(0.0, 0.5, 4.0); 
     cam.camera = Some(CameraComponent::default()); 
     engine.add_entity(cam);
     
-    let mut light = engine.create_entity("KeyLight"); light.position = Vec3::new(2.0, 3.5, 3.0); light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false }); engine.add_entity(light);
+    // Setup Cahaya
+    let mut light = engine.create_entity("KeyLight"); 
+    light.position = Vec3::new(2.0, 3.5, 3.0); 
+    light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false }); 
+    engine.add_entity(light);
     
-    let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
-    let mut sphere = engine.create_entity("MaliSphere"); 
-    sphere.render = Some(RenderComponent { 
-        mesh: Arc::clone(&sphere_mesh), 
-        material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() }, 
-        cast_shadows: false,
-        skin_matrices: Vec::new(),
-    }); 
-    engine.add_entity(sphere);
-    
-    let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
-    match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
-        Ok(_) => println!("[FAST IO TEST] ✅ Export BERHASIL"),
-        Err(e) => println!("[FAST IO TEST] ❌ Export GAGAL: {}", e),
+    // === LOAD MODEL VRM/GLB ===
+    let file_path = "/data/data/com.onisonge.vtuberforge/files/model.vrm"; 
+    let mut model_loaded = false;
+
+    if let Ok(loaded) = gltf_parser::load_gltf(file_path) {
+        println!("[GLTF] Berhasil memuat model, {} mesh ditemukan.", loaded.meshes.len());
+        
+        let mut model_entity = engine.create_entity("LoadedVRM");
+        model_entity.position = Vec3::ZERO;
+        
+        // Render mesh pertama (kita asumsikan 1 primitive untuk percobaan)
+        if let Some(first_mesh) = loaded.meshes.first() {
+            model_entity.render = Some(RenderComponent {
+                mesh: Arc::clone(first_mesh),
+                material: StandardMaterial { name: "VRM_Mat".into(), ..Default::default() },
+                cast_shadows: true,
+                skin_matrices: Vec::new(), // Nanti diisi oleh animasi
+            });
+            engine.add_entity(model_entity);
+            model_loaded = true;
+        }
     }
 
-    match fast_asset_io::import_mesh_fast(test_path) {
-        Ok(loaded_mesh) => {
-            println!("[FAST IO TEST] ✅ Import BERHASIL ({} vertices)", loaded_mesh.vertex_buffer.vertices.len());
-            let mut test_sphere = engine.create_entity("LoadedSphere");
-            test_sphere.position = Vec3::new(2.0, 0.0, 0.0);
-            test_sphere.render = Some(RenderComponent {
-                mesh: Arc::new(loaded_mesh),
-                material: StandardMaterial::default(),
-                cast_shadows: true,
-                skin_matrices: Vec::new(),
-            });
-            engine.add_entity(test_sphere);
-        },
-        Err(e) => println!("[FAST IO TEST] ❌ Import GAGAL: {}", e),
+    // === FALLBACK SPHERE JIKA MODEL GAGAL DIMUAT ===
+    if !model_loaded {
+        println!("[GLTF] Gagal memuat model, menggunakan Sphere fallback.");
+        let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
+        let mut sphere = engine.create_entity("MaliSphere"); 
+        sphere.render = Some(RenderComponent { 
+            mesh: Arc::clone(&sphere_mesh), 
+            material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() }, 
+            cast_shadows: false,
+            skin_matrices: Vec::new(),
+        }); 
+        engine.add_entity(sphere);
+        
+        // Fast IO Test (hanya dijalankan jika model gagal dimuat)
+        let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
+        match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
+            Ok(_) => println!("[FAST IO TEST] ✅ Export BERHASIL"),
+            Err(e) => println!("[FAST IO TEST] ❌ Export GAGAL: {}", e),
+        }
+        match fast_asset_io::import_mesh_fast(test_path) {
+            Ok(loaded_mesh) => {
+                println!("[FAST IO TEST] ✅ Import BERHASIL ({} vertices)", loaded_mesh.vertex_buffer.vertices.len());
+                let mut test_sphere = engine.create_entity("LoadedSphere");
+                test_sphere.position = Vec3::new(2.0, 0.0, 0.0);
+                test_sphere.render = Some(RenderComponent { mesh: Arc::new(loaded_mesh), material: StandardMaterial::default(), cast_shadows: true, skin_matrices: Vec::new() });
+                engine.add_entity(test_sphere);
+            },
+            Err(e) => println!("[FAST IO TEST] ❌ Import GAGAL: {}", e),
+        }
     }
     
     let mut egl_ctx: Option<EglContext> = None; 
@@ -354,7 +383,13 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                                         println!("[MALI TUNING] Resolusi di-set ke {}x{}", nw, nh);
                                     }
 
-                                    if let Err(e) = ren.upload_mesh(&sphere_mesh) { Logger::error(&format!("Mesh err: {}", e)); }
+                                    // Upload semua mesh dari semua entity ke GPU
+                                    for entity in &engine.entities {
+                                        if let Some(render) = &entity.render {
+                                            if let Err(e) = ren.upload_mesh(&render.mesh) { Logger::error(&format!("Mesh err: {}", e)); }
+                                        }
+                                    }
+                                    
                                     for sh in engine.shaders.values() { if let Err(e) = ren.compile_shader(sh) { Logger::error(&format!("Shader err: {}", e)); } }
                                     renderer = Some(ren); egl_ctx = Some(egl);
                                 }
@@ -414,7 +449,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         let safe_dt = perf_guard.update(raw_dt);
         engine.update(safe_dt);
 
-        // Kontrol Kamera via Input
+        // Kontrol Kamera
         if input_mgr.is_dragging {
             camera_rig.rotate(input_mgr.drag_delta.x, input_mgr.drag_delta.y);
         }
@@ -422,6 +457,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             camera_rig.zoom(input_mgr.pinch_delta);
         }
         
+        // Animasi prosedural untuk sphere fallback
         if let Some(e) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") { 
             e.position = Vec3::ZERO; 
             e.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0); 
