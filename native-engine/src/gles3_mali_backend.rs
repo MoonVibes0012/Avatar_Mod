@@ -5,17 +5,45 @@ pub mod playcanvas_core;
 
 use glow::HasContext;
 use khronos_egl as egl;
-use playcanvas_core::{
-    AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
-    GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
-    RenderBackend, RenderComponent, Scene, SceneLightUniform, Shader, StandardMaterial, Texture,
-    Vec3, Vertex,
+use playcanvas_core:: {
+    AddressMode,
+    Application,
+    BlendType,
+    CameraComponent,
+    Color,
+    CullMode,
+    FilterMode,
+    FogType,
+    GraphicsBackend,
+    IndexData,
+    LightComponent,
+    LightType,
+    Logger,
+    Mat4,
+    Mesh,
+    PixelFormat,
+    Quat,
+    RenderBackend,
+    RenderComponent,
+    Scene,
+    SceneLightUniform,
+    Shader,
+    StandardMaterial,
+    Texture,
+    Vec3,
+    Vertex,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::mem::{offset_of, size_of};
+use std::mem:: {
+    offset_of,
+    size_of
+};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time:: {
+    Duration,
+    Instant
+};
 
 // ============================================================================
 // 3. GPU RESOURCE HANDLES (VBO 32B Interleaved, IBO U16/U32, Texture, Per-Program Uniforms)
@@ -58,9 +86,12 @@ struct GpuShaderProgram {
 // ============================================================================
 pub struct Gles3MaliRenderer {
     gl: glow::Context,
-    meshes: HashMap<String, GpuMesh>,
-    textures: HashMap<String, GpuTexture>,
-    programs: HashMap<String, GpuShaderProgram>,
+    meshes: HashMap<String,
+    GpuMesh>,
+    textures: HashMap<String,
+    GpuTexture>,
+    programs: HashMap<String,
+    GpuShaderProgram>,
     has_astc: bool,
     active_program: Option<glow::Program>,
     active_cull: Option<CullMode>,
@@ -73,7 +104,8 @@ pub struct Gles3MaliRenderer {
 }
 
 impl Gles3MaliRenderer {
-    pub unsafe fn new(egl: &EglContext) -> Result<Self, String> {
+    pub unsafe fn new(egl: &EglContext) -> Result<Self,
+    String> {
         let gl = glow::Context::from_loader_function(|s| egl.get_proc_address(s));
 
         let renderer_str = gl.get_parameter_string(glow::RENDERER);
@@ -109,7 +141,8 @@ impl Gles3MaliRenderer {
     }
 
     /// Mengunggah tekstur RGBA/RGB atau ASTC terkompresi (dengan mip-chain) ke GPU Mali
-    pub unsafe fn upload_texture(&mut self, tex: &Texture) -> Result<(), String> {
+    pub unsafe fn upload_texture(&mut self, tex: &Texture) -> Result<(),
+    String> {
         if self.textures.contains_key(&tex.name) || tex.data.is_empty() {
             return Ok(());
         }
@@ -219,7 +252,9 @@ impl Gles3MaliRenderer {
         }
 
         self.gl.bind_texture(glow::TEXTURE_2D, None);
-        self.textures.insert(tex.name.clone(), GpuTexture { texture: gl_tex });
+        self.textures.insert(tex.name.clone(), GpuTexture {
+            texture: gl_tex
+        });
         Ok(())
     }
 
@@ -237,7 +272,8 @@ impl Gles3MaliRenderer {
         }
     }
 
-    pub unsafe fn upload_mesh(&mut self, mesh: &Mesh) -> Result<(), String> {
+    pub unsafe fn upload_mesh(&mut self, mesh: &Mesh) -> Result<(),
+    String> {
         if self.meshes.contains_key(&mesh.name) {
             return Ok(());
         }
@@ -324,7 +360,8 @@ impl Gles3MaliRenderer {
     }
 
     /// Mengompilasi source GLSL ES 3.00 langsung dari `Shader` core (dengan pembersihan resource saat gagal)
-    pub unsafe fn compile_shader(&mut self, shader: &Shader) -> Result<(), String> {
+    pub unsafe fn compile_shader(&mut self, shader: &Shader) -> Result<(),
+    String> {
         if self.programs.contains_key(&shader.name) {
             return Ok(());
         }
@@ -511,9 +548,9 @@ impl RenderBackend for Gles3MaliRenderer {
                 self.gl.uniform_4_f32(Some(loc), d.r, d.g, d.b, d.a);
             }
             let bound_tex = material
-                .diffuse_map
-                .as_ref()
-                .and_then(|t| self.textures.get(&t.name));
+            .diffuse_map
+            .as_ref()
+            .and_then(|t| self.textures.get(&t.name));
             if let Some(gpu_tex) = bound_tex {
                 self.gl.active_texture(glow::TEXTURE0);
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(gpu_tex.texture));
@@ -555,7 +592,11 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(loc) = &gpu_prog.u_light_is_dir {
                 self.gl.uniform_1_f32(
                     Some(loc),
-                    if self.primary_light.is_directional { 1.0 } else { 0.0 },
+                    if self.primary_light.is_directional {
+                        1.0
+                    } else {
+                        0.0
+                    },
                 );
             }
             if let Some(loc) = &gpu_prog.u_light_range {
@@ -606,8 +647,16 @@ impl RenderBackend for Gles3MaliRenderer {
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(android_app: android_activity::AndroidApp) {
-    use android_activity::input::{InputEvent, KeyAction, Keycode};
-    use android_activity::{InputStatus, MainEvent, PollEvent};
+    use android_activity::input:: {
+        InputEvent,
+        KeyAction,
+        Keycode
+    };
+    use android_activity:: {
+        InputStatus,
+        MainEvent,
+        PollEvent
+    };
 
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
 
@@ -658,7 +707,9 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         };
 
         android_app.poll_events(Some(poll_timeout), |event| match event {
-            PollEvent::Main(MainEvent::InitWindow { .. }) => {
+            PollEvent::Main(MainEvent::InitWindow {
+                ..
+            }) => {
                 if let Some(window) = android_app.native_window() {
                     let w = window.width().max(1) as u32;
                     let h = window.height().max(1) as u32;
@@ -690,10 +741,11 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                     }
                 }
             }
-            PollEvent::Main(MainEvent::WindowResized { .. }) => {
+            PollEvent::Main(MainEvent::WindowResized {
+                ..
+            }) => {
                 if let (Some(window), Some(egl), Some(ren)) =
-                    (android_app.native_window(), &mut egl_ctx, &mut renderer)
-                {
+                (android_app.native_window(), &mut egl_ctx, &mut renderer) {
                     egl.width = window.width().max(1) as u32;
                     egl.height = window.height().max(1) as u32;
                     ren.aspect_ratio = egl.width as f32 / egl.height as f32;
@@ -702,7 +754,9 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                     }
                 }
             }
-            PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
+            PollEvent::Main(MainEvent::TerminateWindow {
+                ..
+            }) => {
                 if let Some(mut old_ren) = renderer.take() {
                     unsafe {
                         old_ren.destroy_all();
@@ -727,51 +781,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         if let Ok(mut iter) = android_app.input_events_iter() {
             while iter.next(|event| match event {
                 InputEvent::KeyEvent(key_event)
-                    if key_event.key_code() == Keycode::Back
-                        && key_event.action() == KeyAction::Up =>
-                {
-                    should_finish = true;
-                    InputStatus::Handled
-                }
-                _ => InputStatus::Unhandled,
-            }) {}
-        }
-        if should_finish {
-            Logger::info("Tombol Back ditekan; menutup NativeActivity Rust.");
-            running = false;
-        }
-                                    for shader in engine.shaders.values() {
-                                        if let Err(e) = ren.compile_shader(shader) {
-                                            Logger::error(&format!("Shader compile gagal: {}", e));
-                                        }
-                                    }
-                                    renderer = Some(ren);
-                                    egl_ctx = Some(egl);
-                                }
-                                Err(e) => Logger::error(&format!("Gles3MaliRenderer init gagal: {}", e)),
-                            },
-                            Err(e) => Logger::error(&format!("EglContext init gagal: {}", e)),
-                        }
-                    }
-                }
-            }
-            PollEvent::Main(MainEvent::TermWindow { .. }) => {
-                renderer = None;
-                egl_ctx = None;
-            }
-            PollEvent::Main(MainEvent::Destroy) => {
-                running = false;
-            }
-            _ => {}
-        });
-
-        // Tangani tombol Back Android tanpa meminjam `android_app` di dalam closure iterator
-        let mut should_finish = false;
-        if let Ok(mut iter) = android_app.input_events_iter() {
-            while iter.next(|event| match event {
-                InputEvent::KeyEvent(key_event)
-                    if key_event.key_code() == Keycode::Back
-                        && key_event.action() == KeyAction::Up =>
+                if key_event.key_code() == Keycode::Back && key_event.action() == KeyAction::Up =>
                 {
                     should_finish = true;
                     InputStatus::Handled
