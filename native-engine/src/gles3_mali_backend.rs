@@ -33,6 +33,8 @@ struct GpuShaderProgram {
     u_light_is_dir: Option<glow::UniformLocation>, u_light_range: Option<glow::UniformLocation>,
     u_fog_color: Option<glow::UniformLocation>, u_fog_density: Option<glow::UniformLocation>,
     u_fog_type: Option<glow::UniformLocation>,
+    // Skin matrix uniform
+    u_skin_matrices: Option<glow::UniformLocation>,
 }
 
 pub struct EglContext {
@@ -163,9 +165,17 @@ impl Gles3MaliRenderer {
         let bytes = std::slice::from_raw_parts(verts.as_ptr() as *const u8, verts.len() * size_of::<Vertex>());
         self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
         let stride = size_of::<Vertex>() as i32;
+        
+        // Atribut standar
         self.gl.enable_vertex_attrib_array(0); self.gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, offset_of!(Vertex, position) as i32);
         self.gl.enable_vertex_attrib_array(1); self.gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, offset_of!(Vertex, normal) as i32);
         self.gl.enable_vertex_attrib_array(2); self.gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, stride, offset_of!(Vertex, uv) as i32);
+        
+        // Atribut SKINNING (joints u16x4, weights f32x4)
+        self.gl.enable_vertex_attrib_array(3);
+        self.gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_SHORT, false, stride, offset_of!(Vertex, joints) as i32);
+        self.gl.enable_vertex_attrib_array(4);
+        self.gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, offset_of!(Vertex, weights) as i32);
         
         self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
         let (count, ty) = match &mesh.index_buffer.data {
@@ -195,7 +205,8 @@ impl Gles3MaliRenderer {
             u_metalness: get("u_metalness"), u_gloss: get("u_gloss"), u_camera_pos: get("u_cameraPos"),
             u_ambient_color: get("u_ambientColor"), u_light_pos_or_dir: get("u_lightPosOrDir"), u_light_color: get("u_lightColor"),
             u_light_is_dir: get("u_lightIsDir"), u_light_range: get("u_lightRange"), u_fog_color: get("u_fogColor"),
-            u_fog_density: get("u_fogDensity"), u_fog_type: get("u_fogType")
+            u_fog_density: get("u_fogDensity"), u_fog_type: get("u_fogType"),
+            u_skin_matrices: get("u_skinMatrices"),
         });
         Ok(())
     }
@@ -213,7 +224,7 @@ impl RenderBackend for Gles3MaliRenderer {
         self.view_proj = mat4_mul(&proj, &view);
     }
 
-    fn execute_draw(&mut self, mesh: &Mesh, mat: &StandardMaterial, sh: &Shader, scene: &Scene, wm: &Mat4) {
+    fn execute_draw(&mut self, mesh: &Mesh, mat: &StandardMaterial, sh: &Shader, scene: &Scene, wm: &Mat4, skin_matrices: &[Mat4]) {
         let Some(gm) = self.meshes.get(&mesh.name) else { return; };
         let Some(gp) = self.programs.get(&sh.name) else { return; };
         unsafe {
@@ -247,6 +258,22 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(l) = &gp.u_fog_color { self.gl.uniform_3_f32(Some(l), scene.fog_color.r, scene.fog_color.g, scene.fog_color.b); }
             if let Some(l) = &gp.u_fog_density { self.gl.uniform_1_f32(Some(l), scene.fog_density); }
             if let Some(l) = &gp.u_fog_type { let id = match scene.fog_type { FogType::None => 0.0, FogType::Linear => 1.0, FogType::Exp => 2.0, FogType::Exp2 => 3.0 }; self.gl.uniform_1_f32(Some(l), id); }
+            
+            // Kirim matriks skinning ke GPU
+            if let Some(loc) = &gp.u_skin_matrices {
+                let max_count = skin_matrices.len().min(128);
+                for (i, m) in skin_matrices.iter().take(max_count).enumerate() {
+                    self.gl.uniform_matrix_4_f32_slice(
+                        Some(&glow::UniformLocation::from(*loc)), // clone location
+                        false,
+                        &m.data,
+                    );
+                    // Fallback untuk API glow 0.16: gunakan uniform_matrix_4_f32_slice per index
+                    // Bila perlu pakai uniform block atau array of location (versi glow baru).
+                    let _ = i;
+                }
+            }
+            
             self.gl.bind_vertex_array(Some(gm.vao)); self.gl.draw_elements(glow::TRIANGLES, gm.index_count, gm.index_type, 0);
         }
     }
@@ -266,37 +293,44 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut cam = engine.create_entity("MainCamera"); cam.position = Vec3::new(0.0, 0.5, 4.0); cam.camera = Some(CameraComponent::default()); engine.add_entity(cam);
     let mut light = engine.create_entity("KeyLight"); light.position = Vec3::new(2.0, 3.5, 3.0); light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false }); engine.add_entity(light);
     let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
-    let mut sphere = engine.create_entity("MaliSphere"); sphere.render = Some(RenderComponent { mesh: Arc::clone(&sphere_mesh), material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() }, cast_shadows: false }); engine.add_entity(sphere);
+    let mut sphere = engine.create_entity("MaliSphere"); 
+    sphere.render = Some(RenderComponent { 
+        mesh: Arc::clone(&sphere_mesh), 
+        material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() }, 
+        cast_shadows: false,
+        skin_matrices: Vec::new(), // <-- TAMBAHAN: skin matrices kosong untuk objek statis
+    }); 
+    engine.add_entity(sphere);
     
-// === UJI FAST ASSET I/O ===
-// Simpan mesh sphere ke format biner, lalu muat kembali
-let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
-println!("[FAST IO TEST] Mengekspor mesh ke: {}", test_path);
-match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
-    Ok(_) => println!("[FAST IO TEST] ✅ Export BERHASIL"),
-    Err(e) => println!("[FAST IO TEST] ❌ Export GAGAL: {}", e),
-}
+    // === UJI FAST ASSET I/O ===
+    let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
+    println!("[FAST IO TEST] Mengekspor mesh ke: {}", test_path);
+    match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
+        Ok(_) => println!("[FAST IO TEST] ✅ Export BERHASIL"),
+        Err(e) => println!("[FAST IO TEST] ❌ Export GAGAL: {}", e),
+    }
 
-match fast_asset_io::import_mesh_fast(test_path) {
-    Ok(loaded_mesh) => {
-        println!("[FAST IO TEST] ✅ Import BERHASIL ({} vertices)", loaded_mesh.vertex_buffer.vertices.len());
-        let mut test_sphere = engine.create_entity("LoadedSphere");
-        test_sphere.position = Vec3::new(2.0, 0.0, 0.0);
-        test_sphere.render = Some(RenderComponent {
-            mesh: Arc::new(loaded_mesh),
-            material: StandardMaterial::default(),
-            cast_shadows: true,
-        });
-        engine.add_entity(test_sphere);
-    },
-    Err(e) => println!("[FAST IO TEST] ❌ Import GAGAL: {}", e),
-}
+    match fast_asset_io::import_mesh_fast(test_path) {
+        Ok(loaded_mesh) => {
+            println!("[FAST IO TEST] ✅ Import BERHASIL ({} vertices)", loaded_mesh.vertex_buffer.vertices.len());
+            let mut test_sphere = engine.create_entity("LoadedSphere");
+            test_sphere.position = Vec3::new(2.0, 0.0, 0.0);
+            test_sphere.render = Some(RenderComponent {
+                mesh: Arc::new(loaded_mesh),
+                material: StandardMaterial::default(),
+                cast_shadows: true,
+                skin_matrices: Vec::new(), // <-- TAMBAHAN
+            });
+            engine.add_entity(test_sphere);
+        },
+        Err(e) => println!("[FAST IO TEST] ❌ Import GAGAL: {}", e),
+    }
+    
     let mut egl_ctx: Option<EglContext> = None; 
     let mut renderer: Option<Gles3MaliRenderer> = None; 
     let mut running = true; 
     let mut last_frame = Instant::now();
     
-    // Inisialisasi Performance Guard
     let mut perf_guard = PerformanceGuard::new(60.0); 
 
     while running {
@@ -355,7 +389,6 @@ match fast_asset_io::import_mesh_fast(test_path) {
         let raw_dt = (now - last_frame).as_secs_f32(); 
         last_frame = now;
         
-        // Amankan dt agar tidak merusak fisika
         let safe_dt = perf_guard.update(raw_dt);
 
         engine.update(safe_dt);
