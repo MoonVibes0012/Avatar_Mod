@@ -432,10 +432,16 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                         MotionAction::Cancel => input_manager::TouchAction::Cancel,
                         _ => input_manager::TouchAction::Move,
                     };
-                    // PERBAIKAN: android-activity 0.6 pakai pointer_index() bukan raw_x()
-                    let ptr_idx = motion.pointer_index();
-                    if let Some(pointer) = motion.pointer_at_index(ptr_idx) {
-                        input_mgr.handle_touch(input_manager::TouchInput {
+// PERBAIKAN: pointer_at_index mengembalikan Pointer langsung, bukan Option
+let ptr_idx = motion.pointer_index();
+let pointer = motion.pointer_at_index(ptr_idx);
+input_mgr.handle_touch(input_manager::TouchInput {
+    action,
+    pointer_id: 0,
+    x: pointer.x(),
+    y: pointer.y(),
+});
+InputStatus::Handled(input_manager::TouchInput {
                             action,
                             pointer_id: 0,
                             x: pointer.x(),
