@@ -20,7 +20,7 @@ trace = []
 [dependencies]
 glow = "0.16"
 khronos-egl = { version = "6.0", features = ["dynamic", "1_5", "static", "no-pkg-config"] }
-gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
