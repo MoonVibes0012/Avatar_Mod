@@ -1,4 +1,4 @@
-package com.moonvibes.avatarmod
+package com.onisonge.vtuberforge
 
 import android.app.Activity
 import android.app.NativeActivity
