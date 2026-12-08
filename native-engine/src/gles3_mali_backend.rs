@@ -89,8 +89,11 @@ impl EglContext {
         Ok(Self { instance, display, surface, context, width, height })
     }
 
+    // PERBAIKAN: get_proc_address di khronos-egl mengembalikan fungsi, bukan raw pointer
     pub unsafe fn get_proc_address(&self, name: &str) -> *const c_void {
-        self.instance.get_proc_address(name).unwrap_or(std::ptr::null())
+        let ptr = self.instance.get_proc_address(name);
+        // Mengubah function pointer menjadi raw pointer memori
+        ptr as *const c_void
     }
 
     pub unsafe fn swap_buffers(&self) {
@@ -149,10 +152,10 @@ impl Gles3MaliRenderer {
                     let mw = (tex.width >> level).max(1) as usize; let mh = (tex.height >> level).max(1) as usize;
                     let size = ((mw + bw - 1) / bw) * ((mh + bh - 1) / bh) * 16;
                     if offset + size > tex.data.len() { break; }
-                    // PERBAIKAN TOTAL: API glow 0.16 meminta tipe data Slice(&[u8]) bukan enum pembungkus
+                    // PERBAIKAN: API glow 0.16 meminta &[u8] secara langsung, bukan enum
                     self.gl.compressed_tex_image_2d(
-                        glow::TEXTURE_2D, level as i32, fmt as i32, mw as i32, mh as i32, 0, 
-                        glow::CompressedPixelUnpackData::Slice(&tex.data[offset..offset + size])
+                        glow::TEXTURE_2D, level as i32, fmt as i32, mw as i32, mh as i32, 0, size as i32,
+                        &tex.data[offset..offset + size]
                     );
                     offset += size;
                 }
