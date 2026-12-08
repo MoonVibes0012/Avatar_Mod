@@ -5,45 +5,17 @@ pub mod playcanvas_core;
 
 use glow::HasContext;
 use khronos_egl as egl;
-use playcanvas_core:: {
-    AddressMode,
-    Application,
-    BlendType,
-    CameraComponent,
-    Color,
-    CullMode,
-    FilterMode,
-    FogType,
-    GraphicsBackend,
-    IndexData,
-    LightComponent,
-    LightType,
-    Logger,
-    Mat4,
-    Mesh,
-    PixelFormat,
-    Quat,
-    RenderBackend,
-    RenderComponent,
-    Scene,
-    SceneLightUniform,
-    Shader,
-    StandardMaterial,
-    Texture,
-    Vec3,
-    Vertex,
+use playcanvas_core::{
+    AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
+    GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
+    RenderBackend, RenderComponent, Scene, SceneLightUniform, Shader, StandardMaterial, Texture,
+    Vec3, Vertex,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::mem:: {
-    offset_of,
-    size_of
-};
+use std::mem::{offset_of, size_of};
 use std::sync::Arc;
-use std::time:: {
-    Duration,
-    Instant
-};
+use std::time::{Duration, Instant};
 
 // ============================================================================
 // 3. GPU RESOURCE HANDLES (VBO 32B Interleaved, IBO U16/U32, Texture, Per-Program Uniforms)
@@ -82,16 +54,77 @@ struct GpuShaderProgram {
 }
 
 // ============================================================================
+// EGL CONTEXT WRAPPER (Fix untuk error "cannot find type EglContext")
+// ============================================================================
+pub struct EglContext {
+    instance: khronos_egl::Instance<khronos_egl::Static>,
+    display: khronos_egl::Display,
+    surface: khronos_egl::Surface,
+    context: khronos_egl::Context,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl EglContext {
+    pub unsafe fn new(window: *mut c_void, width: u32, height: u32) -> Result<Self, String> {
+        let instance = khronos_egl::Instance::new(khronos_egl::Static);
+        let display = instance.get_display(khronos_egl::DEFAULT_DISPLAY).ok_or("Failed to get EGL display")?;
+        
+        instance.initialize(display).map_err(|e| format!("EGL initialize failed: {:?}", e))?;
+
+        let config_attribs = [
+            khronos_egl::SURFACE_TYPE, khronos_egl::WINDOW_BIT,
+            khronos_egl::RENDERABLE_TYPE, khronos_egl::OPENGL_ES3_BIT,
+            khronos_egl::RED_SIZE, 8,
+            khronos_egl::GREEN_SIZE, 8,
+            khronos_egl::BLUE_SIZE, 8,
+            khronos_egl::ALPHA_SIZE, 8,
+            khronos_egl::DEPTH_SIZE, 24,
+            khronos_egl::NONE
+        ];
+
+        let config = instance.choose_first_config(display, &config_attribs)
+            .map_err(|e| format!("EGL choose config failed: {:?}", e))?
+            .ok_or("No matching EGL config found")?;
+
+        let surface_attribs = [khronos_egl::NONE];
+        let surface = instance.create_window_surface(display, config, window as khronos_egl::NativeWindowType, Some(&surface_attribs))
+            .map_err(|e| format!("EGL create window surface failed: {:?}", e))?;
+
+        let context_attribs = [khronos_egl::CONTEXT_CLIENT_VERSION, 3, khronos_egl::NONE];
+        let context = instance.create_context(display, config, None, &context_attribs)
+            .map_err(|e| format!("EGL create context failed: {:?}", e))?;
+
+        instance.make_current(display, Some(surface), Some(surface), Some(context))
+            .map_err(|e| format!("EGL make current failed: {:?}", e))?;
+
+        Ok(Self {
+            instance,
+            display,
+            surface,
+            context,
+            width,
+            height,
+        })
+    }
+
+    pub unsafe fn get_proc_address(&self, name: &str) -> *const c_void {
+        self.instance.get_proc_address(name).unwrap_or(std::ptr::null())
+    }
+
+    pub unsafe fn swap_buffers(&self) {
+        let _ = self.instance.swap_buffers(self.display, self.surface);
+    }
+}
+
+// ============================================================================
 // 4. GLES3 MALI RENDERER (`glow::Context` + Implementasi `RenderBackend`)
 // ============================================================================
 pub struct Gles3MaliRenderer {
     gl: glow::Context,
-    meshes: HashMap<String,
-    GpuMesh>,
-    textures: HashMap<String,
-    GpuTexture>,
-    programs: HashMap<String,
-    GpuShaderProgram>,
+    meshes: HashMap<String, GpuMesh>,
+    textures: HashMap<String, GpuTexture>,
+    programs: HashMap<String, GpuShaderProgram>,
     has_astc: bool,
     active_program: Option<glow::Program>,
     active_cull: Option<CullMode>,
@@ -104,8 +137,7 @@ pub struct Gles3MaliRenderer {
 }
 
 impl Gles3MaliRenderer {
-    pub unsafe fn new(egl: &EglContext) -> Result<Self,
-    String> {
+    pub unsafe fn new(egl: &EglContext) -> Result<Self, String> {
         let gl = glow::Context::from_loader_function(|s| egl.get_proc_address(s));
 
         let renderer_str = gl.get_parameter_string(glow::RENDERER);
@@ -140,9 +172,7 @@ impl Gles3MaliRenderer {
         })
     }
 
-    /// Mengunggah tekstur RGBA/RGB atau ASTC terkompresi (dengan mip-chain) ke GPU Mali
-    pub unsafe fn upload_texture(&mut self, tex: &Texture) -> Result<(),
-    String> {
+    pub unsafe fn upload_texture(&mut self, tex: &Texture) -> Result<(), String> {
         if self.textures.contains_key(&tex.name) || tex.data.is_empty() {
             return Ok(());
         }
@@ -252,9 +282,7 @@ impl Gles3MaliRenderer {
         }
 
         self.gl.bind_texture(glow::TEXTURE_2D, None);
-        self.textures.insert(tex.name.clone(), GpuTexture {
-            texture: gl_tex
-        });
+        self.textures.insert(tex.name.clone(), GpuTexture { texture: gl_tex });
         Ok(())
     }
 
@@ -272,8 +300,7 @@ impl Gles3MaliRenderer {
         }
     }
 
-    pub unsafe fn upload_mesh(&mut self, mesh: &Mesh) -> Result<(),
-    String> {
+    pub unsafe fn upload_mesh(&mut self, mesh: &Mesh) -> Result<(), String> {
         if self.meshes.contains_key(&mesh.name) {
             return Ok(());
         }
@@ -359,9 +386,7 @@ impl Gles3MaliRenderer {
         Ok(())
     }
 
-    /// Mengompilasi source GLSL ES 3.00 langsung dari `Shader` core (dengan pembersihan resource saat gagal)
-    pub unsafe fn compile_shader(&mut self, shader: &Shader) -> Result<(),
-    String> {
+    pub unsafe fn compile_shader(&mut self, shader: &Shader) -> Result<(), String> {
         if self.programs.contains_key(&shader.name) {
             return Ok(());
         }
@@ -548,9 +573,9 @@ impl RenderBackend for Gles3MaliRenderer {
                 self.gl.uniform_4_f32(Some(loc), d.r, d.g, d.b, d.a);
             }
             let bound_tex = material
-            .diffuse_map
-            .as_ref()
-            .and_then(|t| self.textures.get(&t.name));
+                .diffuse_map
+                .as_ref()
+                .and_then(|t| self.textures.get(&t.name));
             if let Some(gpu_tex) = bound_tex {
                 self.gl.active_texture(glow::TEXTURE0);
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(gpu_tex.texture));
@@ -592,11 +617,7 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(loc) = &gpu_prog.u_light_is_dir {
                 self.gl.uniform_1_f32(
                     Some(loc),
-                    if self.primary_light.is_directional {
-                        1.0
-                    } else {
-                        0.0
-                    },
+                    if self.primary_light.is_directional { 1.0 } else { 0.0 },
                 );
             }
             if let Some(loc) = &gpu_prog.u_light_range {
@@ -635,7 +656,6 @@ impl RenderBackend for Gles3MaliRenderer {
 
     fn end_pass(&mut self) {
         unsafe {
-            // Mali TBDR Optimization: Buang depth tile di akhir frame agar tidak di-store ke RAM
             self.gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]);
         }
     }
@@ -647,26 +667,16 @@ impl RenderBackend for Gles3MaliRenderer {
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(android_app: android_activity::AndroidApp) {
-    use android_activity::input:: {
-        InputEvent,
-        KeyAction,
-        Keycode
-    };
-    use android_activity:: {
-        InputStatus,
-        MainEvent,
-        PollEvent
-    };
+    use android_activity::input::{InputEvent, KeyAction, Keycode};
+    use android_activity::{InputStatus, MainEvent, PollEvent};
 
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
 
-    // Kamera di Z = +4.0 memandang ke origin (0, 0, 0) via Mat4::look_at
     let mut cam = engine.create_entity("MainCamera");
     cam.position = Vec3::new(0.0, 0.5, 4.0);
     cam.camera = Some(CameraComponent::default());
     engine.add_entity(cam);
 
-    // Sumber cahaya scene yang diteruskan langsung sebagai uniform ke shader PBR
     let mut key_light = engine.create_entity("KeyOmniLight");
     key_light.position = Vec3::new(2.0, 3.5, 3.0);
     key_light.light = Some(LightComponent {
@@ -699,7 +709,6 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut last_frame = Instant::now();
 
     while running {
-        // Hindari busy-loop 100% CPU saat window/surface belum siap atau sedang background
         let poll_timeout = if renderer.is_some() {
             Duration::from_millis(0)
         } else {
@@ -707,9 +716,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         };
 
         android_app.poll_events(Some(poll_timeout), |event| match event {
-            PollEvent::Main(MainEvent::InitWindow {
-                ..
-            }) => {
+            PollEvent::Main(MainEvent::InitWindow { .. }) => {
                 if let Some(window) = android_app.native_window() {
                     let w = window.width().max(1) as u32;
                     let h = window.height().max(1) as u32;
@@ -741,11 +748,10 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                     }
                 }
             }
-            PollEvent::Main(MainEvent::WindowResized {
-                ..
-            }) => {
+            PollEvent::Main(MainEvent::WindowResized { .. }) => {
                 if let (Some(window), Some(egl), Some(ren)) =
-                (android_app.native_window(), &mut egl_ctx, &mut renderer) {
+                    (android_app.native_window(), &mut egl_ctx, &mut renderer)
+                {
                     egl.width = window.width().max(1) as u32;
                     egl.height = window.height().max(1) as u32;
                     ren.aspect_ratio = egl.width as f32 / egl.height as f32;
@@ -754,21 +760,15 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                     }
                 }
             }
-            PollEvent::Main(MainEvent::TerminateWindow {
-                ..
-            }) => {
+            PollEvent::Main(MainEvent::TerminateWindow { .. }) => {
                 if let Some(mut old_ren) = renderer.take() {
-                    unsafe {
-                        old_ren.destroy_all();
-                    }
+                    unsafe { old_ren.destroy_all(); }
                 }
                 egl_ctx = None;
             }
             PollEvent::Main(MainEvent::Destroy) => {
                 if let Some(mut old_ren) = renderer.take() {
-                    unsafe {
-                        old_ren.destroy_all();
-                    }
+                    unsafe { old_ren.destroy_all(); }
                 }
                 egl_ctx = None;
                 running = false;
@@ -776,12 +776,11 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             _ => {}
         });
 
-        // Tangani tombol Back Android secara aman tanpa meminjam `android_app` di dalam closure
         let mut should_finish = false;
         if let Ok(mut iter) = android_app.input_events_iter() {
             while iter.next(|event| match event {
                 InputEvent::KeyEvent(key_event)
-                if key_event.key_code() == Keycode::Back && key_event.action() == KeyAction::Up =>
+                    if key_event.key_code() == Keycode::Back && key_event.action() == KeyAction::Up =>
                 {
                     should_finish = true;
                     InputStatus::Handled
@@ -789,19 +788,18 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                 _ => InputStatus::Unhandled,
             }) {}
         }
+        
         if should_finish {
             Logger::info("Tombol Back ditekan; menutup NativeActivity Rust.");
-            android_app.finish();
+            running = false; // Diperbaiki: finish() tidak ada di AndroidApp
         }
 
         let now = Instant::now();
         let dt = (now - last_frame).as_secs_f32().min(0.1);
         last_frame = now;
 
-        // Jalankan siklus update engine (input reset, events, audio, dll.)
         engine.update(dt);
 
-        // Jaga sphere tetap di pusat layar sambil berputar mulus pada sumbu Y
         if let Some(ent) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") {
             ent.position = Vec3::ZERO;
             ent.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0);
