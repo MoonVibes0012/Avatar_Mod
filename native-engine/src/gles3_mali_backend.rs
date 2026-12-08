@@ -33,11 +33,12 @@ pub mod playcanvas_core;
 
 use glow::HasContext;
 use playcanvas_core::{
-    AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
-    GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
+    AddressMode, Application, BlendType, CameraComponent, CullMode, FilterMode, FogType,
+    GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mesh, PixelFormat,
     RenderBackend, RenderComponent, Scene, SceneLightUniform, Shader, StandardMaterial, Texture,
-    Vec3, Vertex, mat4_mul, mat4_perspective_gl,
+    Vertex,
 };
+use playcanvas_core::math::{Color, Vec3, Quat, Mat4, mat4_mul, mat4_perspective_gl};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
