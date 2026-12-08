@@ -1,39 +1,11 @@
 //! ============================================================================
 //! GLES3 MALI BACKEND (native-engine/src/gles3_mali_backend.rs)
 //! ============================================================================
-//!
-//! [TUGAS FILE INI]
-//! Menjembatani engine core (`playcanvas_core.rs`) dengan GPU fisik (ARM Mali)
-//! menggunakan API OpenGL ES 3.2 via crate `glow`, dan membuat konteks EGL
-//! via crate `khronos-egl`.
-//!
-//! [STRUKTUR UTAMA]
-//! 1. `EglContext`: Wrapper untuk manajemen display, surface, dan context EGL.
-//!    Menggunakan fitur `"static"` dari `khronos-egl`.
-//! 2. `Gles3MaliRenderer`: Mengimplementasikan trait `RenderBackend` dari
-//!    `playcanvas_core`. Bertugas mengunggah mesh/texture ke VRAM (VBO/IBO),
-//!    mengompilasi shader GLSL, dan mengeksekusi draw call.
-//! 3. `android_main`: Entry point aplikasi Android NativeActivity yang
-//!    menangani event window (InitWindow, Resize, Terminate) dan menjalankan loop.
-//!
-//! [ATURAN / CATATAN PENTING UNTUK AI & DEVELOPER]
-//! - JANGAN mengubah signature trait `RenderBackend` secara sepihak tanpa
-//!   memperbarui implementasinya di file ini.
-//! - API crate `glow` di sini adalah versi 0.16. Perhatikan bahwa fungsi
-//!   `compressed_tex_image_2d` menerima `Slice(&[u8])`, BUKAN `Option<&[u8]>`.
-//! - API crate `khronos-egl` membutuhkan fitur `"static"` aktif di Cargo.toml
-//!   agar tipe `khronos_egl::Static` bisa digunakan.
-//! - Ingat, konteks OpenGL hanya boleh diakses dari thread utama (main thread)
-//!   saat window/surface aktif.
-//! - Jika build gagal di GitHub Actions, pastikan `Cargo.toml` sudah memiliki
-//!   target `aarch64-linux-android` dan NDK terkonfigurasi benar.
-//! ============================================================================
-
 pub mod playcanvas_core;
 pub mod mali_mp3_tuning;
-use mali_mp3_tuning::MaliTuningProfile;
 
 use glow::HasContext;
+use mali_mp3_tuning::MaliTuningProfile;
 use playcanvas_core::{
     AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
     GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
@@ -107,8 +79,7 @@ pub struct Gles3MaliRenderer {
     gl: glow::Context, meshes: HashMap<String, GpuMesh>, textures: HashMap<String, GpuTexture>, programs: HashMap<String, GpuShaderProgram>,
     has_astc: bool, active_program: Option<glow::Program>, active_cull: Option<CullMode>, active_blend: Option<BlendType>,
     pub aspect_ratio: f32, view_proj: Mat4, cam_pos: Vec3, ambient_light: Color, primary_light: SceneLightUniform,
-
-    pub tuning: MaliTuningProfile,
+    pub tuning: MaliTuningProfile, // <-- Terintegrasi
 }
 
 impl Gles3MaliRenderer {
@@ -116,19 +87,18 @@ impl Gles3MaliRenderer {
         let gl = glow::Context::from_loader_function(|s| egl.get_proc_address(s));
         let extensions = gl.supported_extensions();
         let has_astc = extensions.iter().any(|e| e.contains("ASTC"));
-
-// DETEKSI GPU MALI MP3
+        
+        // Deteksi GPU MP3
         let renderer_str = gl.get_parameter_string(glow::RENDERER);
         let tuning_profile = MaliTuningProfile::detect(&renderer_str);
 
-gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LEQUAL); gl.viewport(0, 0, egl.width as i32, egl.height as i32);
+        gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LEQUAL); gl.viewport(0, 0, egl.width as i32, egl.height as i32);
 
         Ok(Self {
             gl, meshes: HashMap::new(), textures: HashMap::new(), programs: HashMap::new(), has_astc, active_program: None, active_cull: None, active_blend: None,
             aspect_ratio: egl.width as f32 / egl.height.max(1) as f32, view_proj: Mat4::IDENTITY, cam_pos: Vec3::ZERO,
             ambient_light: Color::new(0.2, 0.2, 0.25, 1.0), primary_light: SceneLightUniform::default(),
-
-            tuning: tuning_profile, 
+            tuning: tuning_profile, // <-- Simpan profil
         })
     }
 
@@ -278,7 +248,11 @@ impl RenderBackend for Gles3MaliRenderer {
             self.gl.bind_vertex_array(Some(gm.vao)); self.gl.draw_elements(glow::TRIANGLES, gm.index_count, gm.index_type, 0);
         }
     }
-    fn end_pass(&mut self) { unsafe { self.gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]); } }
+    fn end_pass(&mut self) { 
+        unsafe { 
+            MaliTuningProfile::apply_tbdr_optimizations(&self.gl); 
+        } 
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -304,6 +278,14 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                         match EglContext::new(win.ptr().as_ptr().cast::<c_void>(), w, h) {
                             Ok(egl) => match Gles3MaliRenderer::new(&egl) {
                                 Ok(mut ren) => {
+                                    // Terapkan pengaturan resolusi khusus MP3
+                                    if ren.tuning.is_mp3_series {
+                                        let nw = (egl.width as f32 * ren.tuning.max_pixel_ratio) as u32;
+                                        let nh = (egl.height as f32 * ren.tuning.max_pixel_ratio) as u32;
+                                        ren.gl.viewport(0, 0, nw as i32, nh as i32);
+                                        println!("[MALI TUNING] Resolusi di-set ke {}x{} untuk stabilitas", nw, nh);
+                                    }
+
                                     if let Err(e) = ren.upload_mesh(&sphere_mesh) { Logger::error(&format!("Mesh err: {}", e)); }
                                     for sh in engine.shaders.values() { if let Err(e) = ren.compile_shader(sh) { Logger::error(&format!("Shader err: {}", e)); } }
                                     renderer = Some(ren); egl_ctx = Some(egl);
@@ -318,7 +300,9 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             PollEvent::Main(MainEvent::WindowResized { .. }) => {
                 if let (Some(win), Some(egl), Some(ren)) = (android_app.native_window(), &mut egl_ctx, &mut renderer) {
                     egl.width = win.width().max(1) as u32; egl.height = win.height().max(1) as u32; ren.aspect_ratio = egl.width as f32 / egl.height as f32;
-                    unsafe { ren.gl.viewport(0, 0, egl.width as i32, egl.height as i32); }
+                    let nw = if ren.tuning.is_mp3_series { (egl.width as f32 * ren.tuning.max_pixel_ratio) as u32 } else { egl.width };
+                    let nh = if ren.tuning.is_mp3_series { (egl.height as f32 * ren.tuning.max_pixel_ratio) as u32 } else { egl.height };
+                    unsafe { ren.gl.viewport(0, 0, nw as i32, nh as i32); }
                 }
             }
             PollEvent::Main(MainEvent::TerminateWindow { .. }) => { if let Some(mut old) = renderer.take() { unsafe { old.destroy_all(); } } egl_ctx = None; }
