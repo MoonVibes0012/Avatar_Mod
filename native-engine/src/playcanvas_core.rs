@@ -1,6 +1,34 @@
 //! ============================================================================
 //! PLAYCANVAS CORE (native-engine/src/playcanvas_core.rs)
 //! ============================================================================
+//!
+//! [TUGAS FILE INI]
+//! Ini adalah "Engine" murni Rust yang meniru sebagian arsitektur PlayCanvas.
+//! File ini TIDAK tahu apa-apa tentang OpenGL, EGL, atau Android.
+//! Tugasnya hanya menyimpan data scene (Entity, Mesh, Material, Light),
+//! menghitung matematika (Mat4, Vec3, Quat), dan melakukan *culling* / *sorting*.
+//!
+//! [STRUKTUR UTAMA]
+//! 1. `Application`: Root engine. Menyimpan daftar `entities`, `shaders`,
+//!    `scene`, dan sistem input/audio.
+//! 2. `Entity`: Node dalam scene graph (memiliki posisi, rotasi, skala, mesh, light).
+//! 3. `Mat4`, `Vec3`, `Quat`: Implementasi matematika matriks/vektor tanpa
+//!    dependensi eksternal (zero-dependency).
+//! 4. `RenderBackend`: Sebuah *trait* antarmuka. `playcanvas_core` memanggil
+//!    `backend.begin_pass()`, `execute_draw()`, dll. Siapa pun yang mengimplementasikan
+//!    trait ini (misal `Gles3MaliRenderer`) akan menerima perintah gambar.
+//!
+//! [ATURAN / CATATAN PENTING UNTUK AI & DEVELOPER]
+//! - File ini murni logika CPU. JANGAN tambahkan import `glow` atau `android_activity`
+//!   di sini.
+//! - Fungsi `mat4_mul` dan `mat4_perspective_gl` berada di file ini dan diekspor
+//!   agar bisa dipakai oleh backend grafis (jika backend butuh).
+//! - Fungsi `fn main()` di bagian paling bawah HANYA untuk keperluan simulasi
+//!   lokal (testing di PC), bukan untuk Android. Jika ada error terkait `app.render()`,
+//!   pastikan untuk menggunakan `render_with(&mut NullBackend)`.
+//! - Jika menambah komponen baru (misal Animasi), tambahkan struct dan logikanya
+//!   di sini, lalu sediakan datanya agar bisa dibaca oleh backend render.
+//! ============================================================================
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
