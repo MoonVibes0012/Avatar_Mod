@@ -5,6 +5,8 @@ pub mod playcanvas_core;
 pub mod mali_mp3_tuning;
 pub mod performance_guard;
 pub mod fast_asset_io;
+pub mod skinning;
+pub mod animation;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
@@ -33,8 +35,7 @@ struct GpuShaderProgram {
     u_light_is_dir: Option<glow::UniformLocation>, u_light_range: Option<glow::UniformLocation>,
     u_fog_color: Option<glow::UniformLocation>, u_fog_density: Option<glow::UniformLocation>,
     u_fog_type: Option<glow::UniformLocation>,
-    // Skin matrix uniform
-    u_skin_matrices: Option<glow::UniformLocation>,
+    u_skin_matrices: Option<glow::UniformLocation>, // Base location untuk array matriks
 }
 
 pub struct EglContext {
@@ -206,7 +207,7 @@ impl Gles3MaliRenderer {
             u_ambient_color: get("u_ambientColor"), u_light_pos_or_dir: get("u_lightPosOrDir"), u_light_color: get("u_lightColor"),
             u_light_is_dir: get("u_lightIsDir"), u_light_range: get("u_lightRange"), u_fog_color: get("u_fogColor"),
             u_fog_density: get("u_fogDensity"), u_fog_type: get("u_fogType"),
-            u_skin_matrices: get("u_skinMatrices"),
+            u_skin_matrices: get("u_skinMatrices"), // Cari lokasi base array
         });
         Ok(())
     }
@@ -259,19 +260,18 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(l) = &gp.u_fog_density { self.gl.uniform_1_f32(Some(l), scene.fog_density); }
             if let Some(l) = &gp.u_fog_type { let id = match scene.fog_type { FogType::None => 0.0, FogType::Linear => 1.0, FogType::Exp => 2.0, FogType::Exp2 => 3.0 }; self.gl.uniform_1_f32(Some(l), id); }
             
-            // Kirim matriks skinning ke GPU
+            // === PERBAIKAN SKINNING MATRICES ===
+            // Meratakan (flatten) array Mat4 menjadi array f32 agar sesuai dengan OpenGL ES 3.0
             if let Some(loc) = &gp.u_skin_matrices {
-                let max_count = skin_matrices.len().min(128);
-                for (i, m) in skin_matrices.iter().take(max_count).enumerate() {
-                    self.gl.uniform_matrix_4_f32_slice(
-                        Some(&glow::UniformLocation::from(*loc)), // clone location
-                        false,
-                        &m.data,
-                    );
-                    // Fallback untuk API glow 0.16: gunakan uniform_matrix_4_f32_slice per index
-                    // Bila perlu pakai uniform block atau array of location (versi glow baru).
-                    let _ = i;
+                let mut flat_data = Vec::with_capacity(128 * 16); // Max 128 bones
+                for m in skin_matrices.iter().take(128) {
+                    flat_data.extend_from_slice(&m.data);
                 }
+                // Jika kosong, kirim 1 matriks identitas agar shader tidak crash
+                if flat_data.is_empty() {
+                    flat_data.extend_from_slice(&Mat4::IDENTITY.data);
+                }
+                self.gl.uniform_matrix_4_f32_slice(Some(loc), false, &flat_data);
             }
             
             self.gl.bind_vertex_array(Some(gm.vao)); self.gl.draw_elements(glow::TRIANGLES, gm.index_count, gm.index_type, 0);
@@ -292,13 +292,14 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
     let mut cam = engine.create_entity("MainCamera"); cam.position = Vec3::new(0.0, 0.5, 4.0); cam.camera = Some(CameraComponent::default()); engine.add_entity(cam);
     let mut light = engine.create_entity("KeyLight"); light.position = Vec3::new(2.0, 3.5, 3.0); light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false }); engine.add_entity(light);
+    
     let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
     let mut sphere = engine.create_entity("MaliSphere"); 
     sphere.render = Some(RenderComponent { 
         mesh: Arc::clone(&sphere_mesh), 
         material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() }, 
         cast_shadows: false,
-        skin_matrices: Vec::new(), // <-- TAMBAHAN: skin matrices kosong untuk objek statis
+        skin_matrices: Vec::new(),
     }); 
     engine.add_entity(sphere);
     
@@ -319,7 +320,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                 mesh: Arc::new(loaded_mesh),
                 material: StandardMaterial::default(),
                 cast_shadows: true,
-                skin_matrices: Vec::new(), // <-- TAMBAHAN
+                skin_matrices: Vec::new(),
             });
             engine.add_entity(test_sphere);
         },
@@ -330,7 +331,6 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut renderer: Option<Gles3MaliRenderer> = None; 
     let mut running = true; 
     let mut last_frame = Instant::now();
-    
     let mut perf_guard = PerformanceGuard::new(60.0); 
 
     while running {
