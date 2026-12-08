@@ -1,4 +1,38 @@
-//! Backend GLES 3.2 Native untuk ARM Mali-G73 MP3 (Valhall TBDR)
+//! ============================================================================
+//! GLES3 MALI BACKEND (native-engine/src/gles3_mali_backend.rs)
+//! ============================================================================
+//!
+//! [TUGAS FILE INI]
+//! Menjembatani engine core (`playcanvas_core.rs`) dengan GPU fisik (ARM Mali)
+//! menggunakan API OpenGL ES 3.2 via crate `glow`, dan membuat konteks EGL
+//! via crate `khronos-egl`.
+//!
+//! [STRUKTUR UTAMA]
+//! 1. `EglContext`: Wrapper untuk manajemen display, surface, dan context EGL.
+//!    Menggunakan fitur `"static"` dari `khronos-egl`.
+//! 2. `Gles3MaliRenderer`: Mengimplementasikan trait `RenderBackend` dari
+//!    `playcanvas_core`. Bertugas mengunggah mesh/texture ke VRAM (VBO/IBO),
+//!    mengompilasi shader GLSL, dan mengeksekusi draw call.
+//! 3. `android_main`: Entry point aplikasi Android NativeActivity yang
+//!    menangani event window (InitWindow, Resize, Terminate) dan menjalankan loop.
+//!
+//! [ATURAN / CATATAN PENTING UNTUK AI & DEVELOPER]
+//! - JANGAN mengubah signature trait `RenderBackend` secara sepihak tanpa
+//!   memperbarui implementasinya di file ini.
+//! - API crate `glow` di sini adalah versi 0.16. Perhatikan bahwa fungsi
+//!   `compressed_tex_image_2d` menerima `Slice(&[u8])`, BUKAN `Option<&[u8]>`.
+//! - API crate `khronos-egl` membutuhkan fitur `"static"` aktif di Cargo.toml
+//!   agar tipe `khronos_egl::Static` bisa digunakan.
+//! - Ingat, konteks OpenGL hanya boleh diakses dari thread utama (main thread)
+//!   saat window/surface aktif.
+//! - Jika build gagal di GitHub Actions, pastikan `Cargo.toml` sudah memiliki
+//!   target `aarch64-linux-android` dan NDK terkonfigurasi benar.
+//! ============================================================================
+
+pub mod playcanvas_core;
+
+use glow::HasContext;
+// ... (sisa kode use Anda) ...
 pub mod playcanvas_core;
 
 use glow::HasContext;
@@ -28,7 +62,6 @@ struct GpuShaderProgram {
     u_fog_type: Option<glow::UniformLocation>,
 }
 
-// Menggunakan fitur "static" dari khronos-egl
 pub struct EglContext {
     instance: khronos_egl::Instance<khronos_egl::Static>,
     display: khronos_egl::Display,
@@ -120,8 +153,11 @@ impl Gles3MaliRenderer {
                     let mw = (tex.width >> level).max(1) as usize; let mh = (tex.height >> level).max(1) as usize;
                     let size = ((mw + bw - 1) / bw) * ((mh + bh - 1) / bh) * 16;
                     if offset + size > tex.data.len() { break; }
-                    // PERBAIKAN: API glow 0.16 meminta &[u8] secara langsung, bukan Option
-                    self.gl.compressed_tex_image_2d(glow::TEXTURE_2D, level as i32, fmt as i32, mw as i32, mh as i32, 0, size as i32, glow::CompressedPixelUnpackData::Slice(&tex.data[offset..offset + size]));
+                    // PERBAIKAN TOTAL: API glow 0.16 meminta tipe data Slice(&[u8]) bukan enum pembungkus
+                    self.gl.compressed_tex_image_2d(
+                        glow::TEXTURE_2D, level as i32, fmt as i32, mw as i32, mh as i32, 0, 
+                        glow::CompressedPixelUnpackData::Slice(&tex.data[offset..offset + size])
+                    );
                     offset += size;
                 }
             }
