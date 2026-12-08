@@ -90,11 +90,12 @@ impl EglContext {
     }
 
     // PERBAIKAN: get_proc_address di khronos-egl mengembalikan fungsi, bukan raw pointer
-    pub unsafe fn get_proc_address(&self, name: &str) -> *const c_void {
-        let ptr = self.instance.get_proc_address(name);
-        // Mengubah function pointer menjadi raw pointer memori
-        ptr as *const c_void
+pub unsafe fn get_proc_address(&self, name: &str) -> *const c_void {
+    match self.instance.get_proc_address(name) {
+        Some(f) => f as *const c_void,
+        None => std::ptr::null(),
     }
+}
 
     pub unsafe fn swap_buffers(&self) {
         let _ = self.instance.swap_buffers(self.display, self.surface);
