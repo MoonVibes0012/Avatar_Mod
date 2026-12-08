@@ -268,6 +268,29 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
     let mut sphere = engine.create_entity("MaliSphere"); sphere.render = Some(RenderComponent { mesh: Arc::clone(&sphere_mesh), material: StandardMaterial { name: "RedMetal".into(), diffuse: Color::new(0.95, 0.2, 0.25, 1.0), metalness: 0.85, gloss: 0.9, ..Default::default() }, cast_shadows: false }); engine.add_entity(sphere);
     
+// === UJI FAST ASSET I/O ===
+// Simpan mesh sphere ke format biner, lalu muat kembali
+let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
+println!("[FAST IO TEST] Mengekspor mesh ke: {}", test_path);
+match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
+    Ok(_) => println!("[FAST IO TEST] ✅ Export BERHASIL"),
+    Err(e) => println!("[FAST IO TEST] ❌ Export GAGAL: {}", e),
+}
+
+match fast_asset_io::import_mesh_fast(test_path) {
+    Ok(loaded_mesh) => {
+        println!("[FAST IO TEST] ✅ Import BERHASIL ({} vertices)", loaded_mesh.vertex_buffer.vertices.len());
+        let mut test_sphere = engine.create_entity("LoadedSphere");
+        test_sphere.position = Vec3::new(2.0, 0.0, 0.0);
+        test_sphere.render = Some(RenderComponent {
+            mesh: Arc::new(loaded_mesh),
+            material: StandardMaterial::default(),
+            cast_shadows: true,
+        });
+        engine.add_entity(test_sphere);
+    },
+    Err(e) => println!("[FAST IO TEST] ❌ Import GAGAL: {}", e),
+}
     let mut egl_ctx: Option<EglContext> = None; 
     let mut renderer: Option<Gles3MaliRenderer> = None; 
     let mut running = true; 
