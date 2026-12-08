@@ -8,6 +8,7 @@ pub mod fast_asset_io;
 pub mod skinning;
 pub mod animation;
 pub mod camera;
+pub mod input_manager;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
@@ -283,7 +284,7 @@ impl RenderBackend for Gles3MaliRenderer {
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(android_app: android_activity::AndroidApp) {
-    use android_activity::input::{InputEvent, KeyAction, Keycode};
+    use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
     use android_activity::{InputStatus, MainEvent, PollEvent};
     let mut engine = Application::new(GraphicsBackend::GLES3, 1920, 1080);
     let mut cam = engine.create_entity("MainCamera"); 
@@ -330,9 +331,8 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut running = true; 
     let mut last_frame = Instant::now();
     let mut perf_guard = PerformanceGuard::new(60.0); 
-
-    // Inisialisasi Camera Rig
     let mut camera_rig = camera::OrbitCamera::new(1920.0 / 1080.0);
+    let mut input_mgr = input_manager::InputManager::new();
 
     while running {
         let timeout = if renderer.is_some() { Duration::from_millis(0) } else { Duration::from_secs(1) };
@@ -380,9 +380,28 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         });
 
         let mut should_finish = false;
+        input_mgr.begin_frame();
+        
         if let Ok(mut iter) = android_app.input_events_iter() {
             while iter.next(|event| match event {
-                InputEvent::KeyEvent(k) if k.key_code() == Keycode::Back && k.action() == KeyAction::Up => { should_finish = true; InputStatus::Handled }
+                InputEvent::KeyEvent(k) if k.key_code() == Keycode::Back && k.action() == KeyAction::Up => { 
+                    should_finish = true; 
+                    InputStatus::Handled 
+                }
+                InputEvent::MotionEvent(motion) => {
+                    let action = match motion.action() {
+                        MotionAction::Down => input_manager::TouchAction::Down,
+                        MotionAction::Move => input_manager::TouchAction::Move,
+                        MotionAction::Up => input_manager::TouchAction::Up,
+                        MotionAction::Cancel => input_manager::TouchAction::Cancel,
+                        _ => input_manager::TouchAction::Move,
+                    };
+                    let x = motion.raw_x(0);
+                    let y = motion.raw_y(0);
+                    
+                    input_mgr.handle_touch(input_manager::TouchInput { action, pointer_id: 0, x, y });
+                    InputStatus::Handled
+                }
                 _ => InputStatus::Unhandled,
             }) {}
         }
@@ -393,21 +412,25 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         last_frame = now;
         
         let safe_dt = perf_guard.update(raw_dt);
-
         engine.update(safe_dt);
-        
-        // Update kamera agar berputar otomatis (sebagai bukti visual)
-        camera_rig.rotate(15.0 * safe_dt, 0.0);
 
+        // Kontrol Kamera via Input
+        if input_mgr.is_dragging {
+            camera_rig.rotate(input_mgr.drag_delta.x, input_mgr.drag_delta.y);
+        }
+        if input_mgr.is_pinching {
+            camera_rig.zoom(input_mgr.pinch_delta);
+        }
+        
         if let Some(e) = engine.entities.iter_mut().find(|e| e.name == "MaliSphere") { 
             e.position = Vec3::ZERO; 
             e.rotation = Quat::from_euler_angles(0.0, engine.time * 45.0, 0.0); 
-            
-            // Terapkan posisi kamera dari OrbitCamera ke Entity Kamera
-            let new_cam_pos = camera_rig.get_position();
-            if let Some(main_cam) = engine.entities.iter_mut().find(|c| c.name == "MainCamera") {
-                main_cam.position = new_cam_pos;
-            }
+        }
+        
+        // Terapkan posisi kamera baru
+        let new_cam_pos = camera_rig.get_position();
+        if let Some(main_cam) = engine.entities.iter_mut().find(|c| c.name == "MainCamera") {
+            main_cam.position = new_cam_pos;
         }
         
         if let (Some(egl), Some(ren)) = (&egl_ctx, &mut renderer) {
