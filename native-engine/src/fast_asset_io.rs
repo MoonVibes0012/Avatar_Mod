@@ -1,9 +1,6 @@
 //! ============================================================================
 //! FAST ASSET I/O (native-engine/src/fast_asset_io.rs)
 //! ============================================================================
-//! Modul ini menangani Import/Export mesh menggunakan format biner kustom (.vtfmesh).
-//! Sangat cepat dan presisi karena melewati parsing teks (JSON/OBJ).
-
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use crate::playcanvas_core::{Mesh, Vertex, IndexData};
@@ -11,18 +8,14 @@ use crate::playcanvas_core::{Mesh, Vertex, IndexData};
 const MAGIC: &[u8; 4] = b"VTFM";
 const VERSION: u32 = 1;
 
-/// Mengekspor Mesh ke format biner kustom dengan kecepatan maksimal.
 pub fn export_mesh_fast(path: &str, mesh: &Mesh) -> Result<(), String> {
     let file = File::create(path).map_err(|e| format!("Gagal membuat file: {}", e))?;
     let mut writer = BufWriter::new(file);
 
-    // 1. Tulis Header
     writer.write_all(MAGIC).map_err(|e| e.to_string())?;
     writer.write_all(&VERSION.to_le_bytes()).map_err(|e| e.to_string())?;
 
     let vert_count = mesh.vertex_buffer.vertices.len() as u32;
-    
-    // Konversi indeks U16 ke U32 agar formatnya seragam saat diekspor
     let mut indices_u32 = Vec::new();
     match &mesh.index_buffer.data {
         IndexData::U16(v) => indices_u32.extend(v.iter().map(|&i| i as u32)),
@@ -33,22 +26,12 @@ pub fn export_mesh_fast(path: &str, mesh: &Mesh) -> Result<(), String> {
     writer.write_all(&vert_count.to_le_bytes()).map_err(|e| e.to_string())?;
     writer.write_all(&idx_count.to_le_bytes()).map_err(|e| e.to_string())?;
 
-    // 2. Tulis Data Vertex (Presisi f32)
     for v in &mesh.vertex_buffer.vertices {
-        // Position
-        writer.write_all(&v.position[0].to_le_bytes()).map_err(|e| e.to_string())?;
-        writer.write_all(&v.position[1].to_le_bytes()).map_err(|e| e.to_string())?;
-        writer.write_all(&v.position[2].to_le_bytes()).map_err(|e| e.to_string())?;
-        // Normal
-        writer.write_all(&v.normal[0].to_le_bytes()).map_err(|e| e.to_string())?;
-        writer.write_all(&v.normal[1].to_le_bytes()).map_err(|e| e.to_string())?;
-        writer.write_all(&v.normal[2].to_le_bytes()).map_err(|e| e.to_string())?;
-        // UV
-        writer.write_all(&v.uv[0].to_le_bytes()).map_err(|e| e.to_string())?;
-        writer.write_all(&v.uv[1].to_le_bytes()).map_err(|e| e.to_string())?;
+        for i in 0..3 { writer.write_all(&v.position[i].to_le_bytes()).map_err(|e| e.to_string())?; }
+        for i in 0..3 { writer.write_all(&v.normal[i].to_le_bytes()).map_err(|e| e.to_string())?; }
+        for i in 0..2 { writer.write_all(&v.uv[i].to_le_bytes()).map_err(|e| e.to_string())?; }
     }
 
-    // 3. Tulis Data Indeks
     for idx in indices_u32 {
         writer.write_all(&idx.to_le_bytes()).map_err(|e| e.to_string())?;
     }
@@ -58,12 +41,10 @@ pub fn export_mesh_fast(path: &str, mesh: &Mesh) -> Result<(), String> {
     Ok(())
 }
 
-/// Mengimpor Mesh dari format biner kustom secara instan.
 pub fn import_mesh_fast(path: &str) -> Result<Mesh, String> {
     let file = File::open(path).map_err(|e| format!("Gagal membuka file: {}", e))?;
     let mut reader = BufReader::new(file);
 
-    // 1. Baca dan Verifikasi Header
     let mut magic = [0u8; 4];
     reader.read_exact(&mut magic).map_err(|e| e.to_string())?;
     if &magic != MAGIC {
@@ -77,7 +58,6 @@ pub fn import_mesh_fast(path: &str) -> Result<Mesh, String> {
         return Err(format!("Versi file tidak didukung (v{}).", version));
     }
 
-    // 2. Baca Jumlah Data
     let mut u32_buf = [0u8; 4];
     reader.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
     let vert_count = u32::from_le_bytes(u32_buf) as usize;
@@ -85,7 +65,6 @@ pub fn import_mesh_fast(path: &str) -> Result<Mesh, String> {
     reader.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
     let idx_count = u32::from_le_bytes(u32_buf) as usize;
 
-    // 3. Baca Data Vertex
     let mut vertices = Vec::with_capacity(vert_count);
     let mut f32_buf = [0u8; 4];
     
@@ -98,10 +77,10 @@ pub fn import_mesh_fast(path: &str) -> Result<Mesh, String> {
         let position = [read_f32(&mut reader)?, read_f32(&mut reader)?, read_f32(&mut reader)?];
         let normal = [read_f32(&mut reader)?, read_f32(&mut reader)?, read_f32(&mut reader)?];
         let uv = [read_f32(&mut reader)?, read_f32(&mut reader)?];
-        vertices.push(Vertex { position, normal, uv });
+        // PERBAIKAN: Vertex sekarang butuh joints & weights
+        vertices.push(Vertex { position, normal, uv, joints: [0; 4], weights: [0.0; 4] });
     }
 
-    // 4. Baca Data Indeks
     let mut indices = Vec::with_capacity(idx_count);
     for _ in 0..idx_count {
         reader.read_exact(&mut u32_buf).map_err(|e| e.to_string())?;
@@ -109,7 +88,5 @@ pub fn import_mesh_fast(path: &str) -> Result<Mesh, String> {
     }
 
     println!("[FAST IO] Mesh berhasil diimpor dari {} ({} vertices)", path, vert_count);
-    
-    // 5. Buat Mesh (fungsi new() akan otomatis menghitung bounding box)
     Ok(Mesh::new("ImportedMesh", vertices, indices))
 }
