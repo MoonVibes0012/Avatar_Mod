@@ -1,10 +1,7 @@
 name: Build APK
 
 on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
+  # Manual only: workflow dijalankan lewat Actions -> Run workflow, tanpa trigger push/PR otomatis.
   workflow_dispatch:
 
 jobs:
@@ -70,7 +67,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
+          # DIAGNOSTIC: `cache: gradle` sengaja dihilangkan sementara untuk menguji kemungkinan
+          # dependensi ter-cache parsial/korup. Kembalikan baris cache: gradle setelah penyebab pasti diketahui.
 
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v3
@@ -123,9 +121,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10'
+          # DIAGNOSTIC: jangan pulihkan cache dependensi Gradle pada run pengujian ini.
+          # Hapus baris ini setelah hipotesis cache diuji; bukan perbaikan permanen tanpa bukti.
+          cache-disabled: 'true'
 
       - name: Build debug APK
-        run: gradle --no-daemon assembleDebug --stacktrace
+        # --refresh-dependencies memaksa unduh ulang metadata/artifact; bagian dari uji diagnostik cache.
+        run: gradle --no-daemon assembleDebug --stacktrace --refresh-dependencies
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
