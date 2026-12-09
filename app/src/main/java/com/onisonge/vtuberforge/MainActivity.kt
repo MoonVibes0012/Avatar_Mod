@@ -2,6 +2,7 @@ package com.onisonge.vtuberforge
 
 import android.Manifest
 import android.app.Activity
+import android.app.NativeActivity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -12,6 +13,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -37,6 +39,7 @@ class MainActivity : Activity() {
         private const val TAG_INTENT = "VTuberForge_Intent"
         private const val TAG_TRIM = "VTuberForge_Trim"
         private const val TAG_URI = "VTuberForge_URI"
+        private const val TAG_NATIVE = "VTuberForge_Native"
         private const val ENTRY_PAGE = "file:///android_asset/app.html"
         private const val FILE_CHOOSER_REQUEST_CODE = 100
         private const val CAMERA_PERMISSION_REQUEST_CODE = 101
@@ -59,6 +62,40 @@ class MainActivity : Activity() {
     private var pendingModelUrl: String? = null
     @Volatile
     private var pendingModelName: String? = null
+
+    /**
+     * Bridge kecil dari WebView ke Activity. Dipakai untuk berpindah ke NativeActivity.
+     */
+    inner class JsNativeBridge {
+        @JavascriptInterface
+        fun switchToNativeEngine() {
+            runOnUiThread {
+                try {
+                    Log.i(TAG_NATIVE, "User meminta switch ke NativeActivity")
+                    val intent = Intent(this@MainActivity, NativeActivity::class.java)
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    Log.e(TAG_NATIVE, "Gagal membuka NativeActivity: ${e.message}", e)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Gagal membuka Native Engine: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun hasNativeModel(): Boolean {
+            val modelFile = File(filesDir, "model.vrm")
+            return modelFile.exists() && modelFile.length() > 0
+        }
+
+        @JavascriptInterface
+        fun getNativeModelPath(): String {
+            return File(filesDir, "model.vrm").absolutePath
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,6 +139,7 @@ class MainActivity : Activity() {
 
             addJavascriptInterface(DebugBridge(this@MainActivity), "AndroidBridge")
             addJavascriptInterface(webViewBridge, WebViewBridge.BRIDGE_NAME)
+            addJavascriptInterface(JsNativeBridge(), "VtfNativeBridge")
 
             webViewClient = createWebViewClient()
             webChromeClient = createWebChromeClient()
@@ -418,6 +456,27 @@ class MainActivity : Activity() {
                         throw IllegalStateException("File hasil salinan intent kosong.")
                     }
 
+                    // ==== PERUBAHAN A: salin juga ke filesDir/model.vrm untuk Native Engine ====
+                    try {
+                        val lowerName = originalName.lowercase()
+                        val isModelFile = lowerName.endsWith(".vrm") || lowerName.endsWith(".glb")
+                        if (isModelFile) {
+                            val nativeDest = File(filesDir, "model.vrm")
+                            contentResolver.openInputStream(targetUri)?.use { stream2 ->
+                                copyStreamBoundedToFile(stream2, nativeDest, FileIoBridge.MAX_PICK_BYTES)
+                            }
+                            Log.i(
+                                TAG_NATIVE,
+                                "Model disalin ke ${nativeDest.absolutePath} (${nativeDest.length()} bytes) untuk Native Engine"
+                            )
+                        } else {
+                            Log.d(TAG_NATIVE, "File bukan .vrm/.glb, tidak disalin ke native path: $originalName")
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG_NATIVE, "Gagal menyalin ke filesDir: ${e.message}", e)
+                    }
+                    // ==== END PERUBAHAN A ====
+
                     val fileUrl = "file://" + dest.absolutePath
                     if (isPageLoaded) {
                         dispatchLoadModelToJs(fileUrl, originalName)
@@ -581,6 +640,7 @@ class MainActivity : Activity() {
             webView.webViewClient = WebViewClient()
             webView.removeJavascriptInterface("AndroidBridge")
             webView.removeJavascriptInterface(WebViewBridge.BRIDGE_NAME)
+            webView.removeJavascriptInterface("VtfNativeBridge")
             webView.destroy()
         }
         super.onDestroy()
