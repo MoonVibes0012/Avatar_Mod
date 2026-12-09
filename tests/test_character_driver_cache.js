@@ -260,4 +260,36 @@ function makeFakeEntity(boneNames) {
     console.log('✓ testUpdateLoopUsesCachedIndices passed (60 frame update = 0 collect baru)');
 })();
 
+// ---------------------------------------------------------------------------
+// Skenario 6: prioritas keyword — Neck yang lebih awal di array tidak boleh
+// mengalahkan Head; nama UniVRM/MToon L/R UpperLeg & UpperArm tetap dikenali;
+// chest mengutamakan Chest ketimbang Spine.
+// ---------------------------------------------------------------------------
+(function testKeywordPriority() {
+    const entity = makeFakeEntity([
+        'J_Bip_C_Neck',
+        'J_Bip_C_Head',
+        'J_Bip_L_UpperLeg',
+        'J_Bip_R_UpperLeg',
+        'J_Bip_L_UpperArm',
+        'J_Bip_R_UpperArm',
+        'J_Bip_C_Spine',
+        'J_Bip_C_Chest'
+    ]);
+    const rig = cd._getRigForDriver(entity);
+
+    assert.strictEqual(rig.bones[rig._idx.head].name, 'J_Bip_C_Head',
+        'head harus menunjuk Head, bukan Neck walaupun Neck lebih awal di array');
+    assert.strictEqual(rig.bones[rig._idx.legL].name, 'J_Bip_L_UpperLeg');
+    assert.strictEqual(rig.bones[rig._idx.legR].name, 'J_Bip_R_UpperLeg');
+    assert.strictEqual(rig.bones[rig._idx.armL].name, 'J_Bip_L_UpperArm');
+    assert.strictEqual(rig.bones[rig._idx.armR].name, 'J_Bip_R_UpperArm');
+    assert.ok(rig._idx.chest >= 0, 'chest index harus ditemukan');
+    assert.ok(rig.bones[rig._idx.chest].name.includes('Chest'),
+        'chest harus mengutamakan Chest dibanding Spine');
+    assert.ok(rig.bones[rig._idx.spine].name.includes('Spine'),
+        'spine harus menunjuk Spine');
+    console.log('✓ testKeywordPriority passed (head > Neck; varian upperleg/upperarm & chest priority cocok)');
+})();
+
 console.log('All Character Driver cache unit tests passed successfully!');
