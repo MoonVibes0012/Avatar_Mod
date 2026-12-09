@@ -45,8 +45,8 @@
         }
 
         if (!hasModel) {
-            setToolbarStatus('⚠ Belum ada model VRM. Buka file .vrm lewat file manager dulu untuk menyalin ke native path.');
-            logToolbar('Native model belum ada di /files/model.vrm');
+            setToolbarStatus('⚠ Belum ada model native. Buka file .vrm/.glb lewat pemilih file editor atau file manager dulu.');
+            logToolbar('Native model belum ada di filesDir/model.bin');
             return;
         }
 
