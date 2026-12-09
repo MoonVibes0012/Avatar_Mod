@@ -27,6 +27,39 @@
         el.onclick = handler;
     }
 
+    function switchToNativeEngine() {
+        const bridge = window.VtfNativeBridge;
+        if (!bridge || typeof bridge.switchToNativeEngine !== 'function') {
+            setToolbarStatus('⚠ Native bridge tidak tersedia. Pastikan APK versi terbaru.');
+            logToolbar('VtfNativeBridge tidak ditemukan');
+            return;
+        }
+
+        let hasModel = false;
+        try {
+            if (typeof bridge.hasNativeModel === 'function') {
+                hasModel = !!bridge.hasNativeModel();
+            }
+        } catch (e) {
+            logToolbar('hasNativeModel error: ' + e);
+        }
+
+        if (!hasModel) {
+            setToolbarStatus('⚠ Belum ada model VRM. Buka file .vrm lewat file manager dulu untuk menyalin ke native path.');
+            logToolbar('Native model belum ada di /files/model.vrm');
+            return;
+        }
+
+        setToolbarStatus('🔧 Membuka Native Engine...');
+        try {
+            bridge.switchToNativeEngine();
+        } catch (e) {
+            setToolbarStatus('⚠ Gagal switch engine: ' + e);
+            logToolbar('switchToNativeEngine error: ' + e);
+        }
+    }
+    window.switchToNativeEngine = switchToNativeEngine;
+
     function bindToolbarControls() {
         bindOnce(byId('btnUndo'), () => {
             if (typeof triggerUndo === 'function') triggerUndo();
@@ -48,6 +81,8 @@
             if (typeof takeScreenshot === 'function') takeScreenshot();
             else if (byId('screenshot')) byId('screenshot').click();
         });
+
+        bindOnce(byId('btnSwitchEngine'), switchToNativeEngine);
 
         bindOnce(byId('importMenu'), () => {
             const f = byId('file');
