@@ -263,12 +263,16 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(l) = &gp.u_fog_type { let id = match scene.fog_type { FogType::None => 0.0, FogType::Linear => 1.0, FogType::Exp => 2.0, FogType::Exp2 => 3.0 }; self.gl.uniform_1_f32(Some(l), id); }
 
             if let Some(loc) = &gp.u_skin_matrices {
-                let mut flat_data = Vec::with_capacity(128 * 16);
-                for m in skin_matrices.iter().take(128) {
-                    flat_data.extend_from_slice(&m.data);
-                }
-                if flat_data.is_empty() {
+                // Slot 0..128 diisi identitas lebih dulu; slot joint nyata ditimpa.
+                // Tanpa padding ini, slot kosong berisi nol dan vertex berbobot bisa
+                // terjatuh ke origin saat ada skin matrix dengan jumlah joint < 128.
+                let mut flat_data: Vec<f32> = Vec::with_capacity(128 * 16);
+                for _ in 0..128 {
                     flat_data.extend_from_slice(&Mat4::IDENTITY.data);
+                }
+                for (i, m) in skin_matrices.iter().enumerate().take(128) {
+                    let base = i * 16;
+                    flat_data[base..base + 16].copy_from_slice(&m.data);
                 }
                 self.gl.uniform_matrix_4_f32_slice(Some(loc), false, &flat_data);
             }
@@ -300,30 +304,49 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false });
     engine.add_entity(light);
 
-    let file_path = "/data/data/com.onisonge.vtuberforge/files/model.vrm";
+    // Urutan kandidat berkas model di filesDir. Parser gltf mendeteksi format dari magic
+    // bytes (bukan ekstensi), sehingga .glb/.vrm/.gltf semuanya terbaca dari model.bin.
+    let candidate_paths = [
+        "/data/data/com.onisonge.vtuberforge/files/model.bin",
+        "/data/data/com.onisonge.vtuberforge/files/model.vrm",
+        "/data/data/com.onisonge.vtuberforge/files/model.glb",
+    ];
+    let file_path = candidate_paths
+        .iter()
+        .copied()
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap_or(candidate_paths[0]);
     let mut model_loaded = false;
     let mut loaded_skeleton: Option<skinning::Skeleton> = None;
 
-    if let Ok(loaded) = gltf_parser::load_gltf(file_path) {
-        println!("[GLTF] Berhasil memuat model, {} mesh ditemukan.", loaded.meshes.len());
-        let mut model_entity = engine.create_entity("LoadedVRM");
-        model_entity.position = Vec3::ZERO;
-
-        if let Some(first_mesh) = loaded.meshes.first() {
-            model_entity.render = Some(RenderComponent {
-                mesh: Arc::clone(first_mesh),
-                material: StandardMaterial { name: "VRM_Mat".into(), ..Default::default() },
-                cast_shadows: true,
-                skin_matrices: Vec::new(),
-            });
-            engine.add_entity(model_entity);
-            model_loaded = true;
+    match gltf_parser::load_gltf(file_path) {
+        Ok(loaded) => {
+            println!("[GLTF] Berhasil memuat {} mesh dari {}", loaded.meshes.len(), file_path);
+            // Render SEMUA primitive/mesh (sebelumnya hanya mesh pertama).
+            for (idx, mesh) in loaded.meshes.iter().enumerate() {
+                let mut model_entity = engine.create_entity(&format!("LoadedVRM_{}", idx));
+                model_entity.position = Vec3::ZERO;
+                model_entity.render = Some(RenderComponent {
+                    mesh: Arc::clone(mesh),
+                    material: StandardMaterial {
+                        name: format!("VRM_Mat_{}", idx),
+                        ..Default::default()
+                    },
+                    cast_shadows: true,
+                    skin_matrices: Vec::new(),
+                });
+                engine.add_entity(model_entity);
+            }
+            model_loaded = !loaded.meshes.is_empty();
+            loaded_skeleton = loaded.skeleton;
         }
-        loaded_skeleton = loaded.skeleton;
+        Err(e) => {
+            println!("[GLTF] Gagal memuat model {}: {}", file_path, e);
+        }
     }
 
     if !model_loaded {
-        println!("[GLTF] Gagal memuat model, menggunakan Sphere fallback.");
+        println!("[GLTF] Model tidak tersedia atau gagal diparse; memakai sphere fallback (demo).");
         let sphere_mesh = Arc::new(Mesh::create_sphere(1.0, 24, 24));
         let mut sphere = engine.create_entity("MaliSphere");
         sphere.render = Some(RenderComponent {
@@ -468,6 +491,18 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
 
         if let Some(ref mut skel) = loaded_skeleton {
             physics_sys.update(safe_dt, skel);
+            // SkinMatrix = WorldTransform * InverseBindPose; dikirim ke setiap
+            // entitas model supaya vertex ber-tulang ter-deformasi, bukan berdiam di bind pose.
+            let skin_matrices = skel.get_skinning_matrices();
+            if !skin_matrices.is_empty() {
+                for ent in engine.entities.iter_mut() {
+                    if ent.name.starts_with("LoadedVRM_") {
+                        if let Some(ref mut render_comp) = ent.render {
+                            render_comp.skin_matrices = skin_matrices.clone();
+                        }
+                    }
+                }
+            }
         }
 
         if input_mgr.is_dragging {
