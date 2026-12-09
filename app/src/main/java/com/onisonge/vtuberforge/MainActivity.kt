@@ -87,13 +87,43 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun hasNativeModel(): Boolean {
-            val modelFile = File(filesDir, "model.vrm")
-            return modelFile.exists() && modelFile.length() > 0
+            return nativeModelCandidates().any { it.exists() && it.length() > 0L }
         }
 
         @JavascriptInterface
         fun getNativeModelPath(): String {
-            return File(filesDir, "model.vrm").absolutePath
+            return nativeModelCandidates()
+                .firstOrNull { it.exists() && it.length() > 0L }
+                ?.absolutePath
+                ?: File(filesDir, "model.bin").absolutePath
+        }
+    }
+
+    /** Urutan berkas model yang dibaca Native Engine. Utama: model.bin (ekstensi diabaikan,
+     *  parser Rust mendeteksi format dari magic bytes). Sisanya hanya kompatibilitas lama. */
+    private fun nativeModelCandidates(): List<File> = listOf(
+        File(filesDir, "model.bin"),
+        File(filesDir, "model.vrm"),
+        File(filesDir, "model.glb")
+    )
+
+    /** Salin model terpilih (.vrm/.glb/.gltf) ke direktori native agar Native Engine bisa membukanya.
+     *  Dipakai baik oleh intent Android maupun file picker WebView. */
+    private fun copyUriToNativeModel(uri: Uri, displayName: String?) {
+        try {
+            val name = (displayName ?: resolveDisplayName(uri)).lowercase()
+            val isModel = name.endsWith(".vrm") || name.endsWith(".glb") || name.endsWith(".gltf")
+            if (!isModel) {
+                Log.d(TAG_NATIVE, "Bukan model (.vrm/.glb/.gltf), tidak disalin ke native path: $displayName")
+                return
+            }
+            val dest = File(filesDir, "model.bin")
+            contentResolver.openInputStream(uri)?.use { stream ->
+                copyStreamBoundedToFile(stream, dest, FileIoBridge.MAX_PICK_BYTES)
+            }
+            Log.i(TAG_NATIVE, "Model native tersimpan: ${dest.absolutePath} (${dest.length()} bytes)")
+        } catch (e: Exception) {
+            Log.w(TAG_NATIVE, "Gagal menyalin ke native model path: ${e.message}", e)
         }
     }
 
@@ -456,26 +486,8 @@ class MainActivity : Activity() {
                         throw IllegalStateException("File hasil salinan intent kosong.")
                     }
 
-                    // ==== PERUBAHAN A: salin juga ke filesDir/model.vrm untuk Native Engine ====
-                    try {
-                        val lowerName = originalName.lowercase()
-                        val isModelFile = lowerName.endsWith(".vrm") || lowerName.endsWith(".glb")
-                        if (isModelFile) {
-                            val nativeDest = File(filesDir, "model.vrm")
-                            contentResolver.openInputStream(targetUri)?.use { stream2 ->
-                                copyStreamBoundedToFile(stream2, nativeDest, FileIoBridge.MAX_PICK_BYTES)
-                            }
-                            Log.i(
-                                TAG_NATIVE,
-                                "Model disalin ke ${nativeDest.absolutePath} (${nativeDest.length()} bytes) untuk Native Engine"
-                            )
-                        } else {
-                            Log.d(TAG_NATIVE, "File bukan .vrm/.glb, tidak disalin ke native path: $originalName")
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG_NATIVE, "Gagal menyalin ke filesDir: ${e.message}", e)
-                    }
-                    // ==== END PERUBAHAN A ====
+                    // Salin model ke filesDir/model.bin agar Native Engine bisa membukanya
+                    copyUriToNativeModel(targetUri, originalName)
 
                     val fileUrl = "file://" + dest.absolutePath
                     if (isPageLoaded) {
@@ -554,11 +566,17 @@ class MainActivity : Activity() {
             } else {
                 null
             }
+            // Model yang dip lewat pemilih file WebView juga disalin ke native path
+            // agar tombol Native Engine tidak menolak model yang baru dibuka di editor.
+            results?.firstOrNull()?.let { pickedUri ->
+                intentIoExecutor.execute { copyUriToNativeModel(pickedUri, null) }
+            }
             callback.onReceiveValue(results)
         } else if (requestCode == NATIVE_PICK_REQUEST_CODE) {
             if (resultCode == Activity.RESULT_OK && data?.data != null) {
                 val pickedUri = data.data!!
                 intentIoExecutor.execute {
+                    copyUriToNativeModel(pickedUri, null)
                     val payload = fileIoBridge.readFileToBase64(pickedUri)
                     if (payload != null) {
                         webViewBridge.dispatchEventToJs(
