@@ -133,8 +133,8 @@
                 chest: findBoneIndexByKeywords(rig.bones, ['chest', 'spine', 'upperchest']),
                 spine: findBoneIndexByKeywords(rig.bones, ['spine', 'hips', 'pelvis']),
                 head: findBoneIndexByKeywords(rig.bones, ['head', 'neck']),
-                legL: findBoneIndexByKeywords(rig.bones, ['leftupleg', 'left_leg', 'leg_l', 'thigh_l', 'l_upleg']),
-                legR: findBoneIndexByKeywords(rig.bones, ['rightupleg', 'right_leg', 'leg_r', 'thigh_r', 'r_upleg']),
+                legL: findBoneIndexByKeywords(rig.bones, ['leftupleg', 'left_leg', 'leg_l', 'thigh_l', 'l_upleg', 'l_upperleg', 'upperleg_l']),
+                legR: findBoneIndexByKeywords(rig.bones, ['rightupleg', 'right_leg', 'leg_r', 'thigh_r', 'r_upleg', 'r_upperleg', 'upperleg_r']),
                 armL: findBoneIndexByKeywords(rig.bones, ['leftupperarm', 'left_arm', 'arm_l', 'shoulder_l', 'l_upperarm']),
                 armR: findBoneIndexByKeywords(rig.bones, ['rightupperarm', 'right_arm', 'arm_r', 'shoulder_r', 'r_upperarm'])
             };
@@ -285,10 +285,17 @@
     function findBoneIndexByKeywords(bones,
         keywords) {
         if (!Array.isArray(bones)) return -1;
-        return bones.findIndex(b => {
-            const name = ((b && b.name) || '').toLowerCase();
-            return keywords.some(kw => name.includes(kw));
-        });
+        // Prioritas berdasar urutan keyword: keyword pertama dicari ke semua bone
+        // dulu, baru keyword berikutnya. Mencegah 'neck' mengalahkan 'head' hanya
+        // karena posisi bone lebih awal di array.
+        for (const kw of keywords) {
+            const idx = bones.findIndex(b => {
+                const name = ((b && b.name) || '').toLowerCase();
+                return name.includes(kw);
+            });
+            if (idx >= 0) return idx;
+        }
+        return -1;
     }
 
     function getBindRot(bindPose, boneIndex, fallbackEuler) {
