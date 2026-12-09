@@ -72,8 +72,18 @@ Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini di
 - APK diunggah sebagai artifact `vtuber-forge-debug-apk`
 - Target SDK 35 (Android 15)
 - Min SDK 26 (Android 8.0 Oreo)
-- ABI filter: arm64-v8a dan armeabi-v7a
+- ABI filter: arm64-v8a dan armeabi-v7a (Rust di-build untuk kedua ABI)
+- CI menjalankan syntax check JS, unit test DDS decoder, dan unit test cache Character Driver
 - Java 17 dan Kotlin 2.0.21
+
+## Native Engine (Demo Rust GLES3)
+
+Tombol switch engine membuka `NativeActivity` native (`libplaycanvas_mali_gles3.so`); ini mode demo terpisah dari editor WebView, bukan sesi edit yang tersinkron.
+
+- Model dibaca dari `filesDir/model.bin` (fallback `model.vrm`, `model.glb`); parser `gltf` mendeteksi format dari magic bytes, sehingga ekstensi berkas tidak menentukan keberhasilan muat.
+- Salin otomatis ke `filesDir/model.bin` terjadi saat model dibuka lewat intent Android maupun pemilih file di editor, untuk berkas `.vrm`, `.glb`, atau `.gltf`.
+- Seluruh primitive/mesh model dirender; skin matrix `world × inverse bind pose` dihitung ulang setiap frame pada mesh berskeleton.
+- Batas demo: tekstur/MToon, ekspresi VRM, spring bone, dan animasi morf belum diputar di sisi Rust; perubahan pose/objek di editor WebView tidak ikut ke native engine. Tidak ada jalur komunikasi JS↔Rust selain berkas model di `filesDir`.
 
 ## Runtime
 
@@ -98,13 +108,14 @@ Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini di
 
 - `.github/workflows/` — konfigurasi GitHub Actions untuk build APK otomatis
 - `app/src/main/java/` — kode Kotlin untuk Android native (WebView host + JS bridge)
+- `native-engine/` — Rust GLES3 demo engine (parser glTF, physics spring, skinning, backend Mali)
 - `app/src/main/assets/` — file HTML, CSS, dan JavaScript editor
 - `app/src/main/assets/js/core/` — konfigurasi, debug logging, dan inisialisasi aplikasi
 - `app/src/main/assets/js/camera/` — kontrol kamera orbit, zoom, dan raycast
 - `app/src/main/assets/js/entities/` — pembuatan, seleksi, operasi, dan split objek
 - `app/src/main/assets/js/editing/` — mode edit vertex, bone, dan smooth mesh
 - `app/src/main/assets/js/animation/` — character driver untuk animasi procedural
-- `app/src/main/assets/js/io/` — import GLB/VRM, export OBJ/VRM, save/load JSON
+- `app/src/main/assets/js/io/` — import GLB/VRM, export OBJ/VRM, save/load JSON, jembatan `nativeFilePicked` ke pipeline import
 - `app/src/main/assets/js/scene/` — serialisasi scene (placeholder)
 - `app/src/main/assets/js/tracking/` — face tracking dengan MediaPipe
 - `app/src/main/assets/js/ui/` — toolbar bindings dan expression presets
