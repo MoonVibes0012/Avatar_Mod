@@ -23,6 +23,7 @@
             android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
             android:windowSoftInputMode="adjustPan"
+            android:launchMode="singleTop"
             android:exported="true">
 
             <intent-filter>
@@ -76,10 +77,11 @@
 
         </activity>
 
-        <!-- NativeActivity Rust GLES 3.2 Backend -->
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:parentActivityName=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density"
             android:screenOrientation="fullSensor"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
