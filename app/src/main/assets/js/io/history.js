@@ -65,6 +65,44 @@
         return window.__vtfRiggedTombstones;
     }
 
+    // ===== Baseline riwayat =====
+    // Baseline adalah snapshot keadaan "sebelum edit pertama". Tanpa ini, saveState() pertama hanya
+    // menghasilkan satu entri sehingga triggerUndo() menolak (length <= 1) dan edit pertama user
+    // tidak bisa dibatalkan. Baseline dibuat ulang setiap kali scene diganti secara menyeluruh:
+    // init, import model, Load Scene, dan New Scene.
+    const IMPORT_BASELINE_TTL_MS = 120000; // 2 menit: import yang gagal tidak boleh meracuni riwayat
+
+    function takeImportBaselineFlag() {
+        const flag = window.__vtfImportBaselinePending;
+        if (!flag) return false;
+        window.__vtfImportBaselinePending = null;
+        const at = (typeof flag === 'number') ? flag : 0;
+        if (!at || (Date.now() - at) > IMPORT_BASELINE_TTL_MS) return false;
+        return true;
+    }
+
+    function resetHistoryBaseline(reason) {
+        const uStack = getUndoStack();
+        const rStack = getRedoStack();
+        if (typeof window.serializeScene !== 'function') {
+            logHistory('Baseline riwayat ditunda: serializeScene belum tersedia (' + (reason || 'init') + ')');
+            return false;
+        }
+        try {
+            const snap = window.serializeScene(true);
+            uStack.length = 0;
+            rStack.length = 0;
+            uStack.push(snap);
+            window.__vtfImportBaselinePending = null;
+            logHistory('Baseline riwayat dibuat: ' + (reason || 'init'));
+            return true;
+        } catch (e) {
+            logHistory('resetHistoryBaseline gagal: ' + (e && e.message ? e.message : e));
+            return false;
+        }
+    }
+    window.resetHistoryBaseline = resetHistoryBaseline;
+
     function pruneUnreferencedTombstones() {
         const store = getTombstoneStore();
         if (store.size === 0) return;
@@ -446,6 +484,12 @@
             : 20;
         if (typeof window.serializeScene !== 'function') return;
         try {
+            // Import model adalah titik putus riwayat: snapshot pertama sesudahnya menjadi baseline
+            // baru, sehingga Undo tidak menghapus/menyembunyikan model yang baru saja diimpor.
+            if (takeImportBaselineFlag()) {
+                resetHistoryBaseline('import');
+                return;
+            }
             const snap = window.serializeScene(true);
             uStack.push(snap);
             if (uStack.length > maxUndo) {
@@ -493,6 +537,17 @@
         }
     }
     window.triggerRedo = triggerRedo;
+
+    // Baseline awal sesi: setelah seluruh modul lain ter-load, agar edit pertama pada scene
+    // kosong (buat objek pertama) tetap bisa di-Undo kembali ke keadaan kosong.
+    function initHistoryBaseline() {
+        resetHistoryBaseline('init');
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initHistoryBaseline);
+    } else {
+        setTimeout(initHistoryBaseline, 0);
+    }
 
     logHistory("✅ history.js loaded");
 })();
