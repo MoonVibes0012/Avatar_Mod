@@ -79,7 +79,7 @@
 
         <activity
             android:name="android.app.NativeActivity"
-            android:exported="true"
+            android:exported="false"
             android:launchMode="singleTask"
             android:parentActivityName=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density"
