@@ -293,20 +293,24 @@
                 y: 0,
                 z: 0
             };
-            try {
-                var r = this.camera.right;
-                var u = this.camera.up;
-                right = {
-                    x: r.x,
-                    y: r.y,
-                    z: r.z
-                };
-                up = {
-                    x: u.x,
-                    y: u.y,
-                    z: u.z
-                };
-            } catch (e) {}
+            var r = this.camera.right;
+            var u = this.camera.up;
+            if (r && u && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.z) &&
+                Number.isFinite(u.x) && Number.isFinite(u.y) && Number.isFinite(u.z)) {
+                right = { x: r.x, y: r.y, z: r.z };
+                up = { x: u.x, y: u.y, z: u.z };
+            } else {
+                // Entity kamera PlayCanvas tidak selalu mengekspos right/up.
+                // Turunkan basis pan dari yaw/pitch orbit agar pan tidak diam-diam menjadi nol.
+                var yawR = this.yaw * Math.PI / 180;
+                var pitchR = this.pitch * Math.PI / 180;
+                var cp = Math.cos(pitchR);
+                var sp = Math.sin(pitchR);
+                var sy = Math.sin(yawR);
+                var cy = Math.cos(yawR);
+                right = { x: cp * cy, y: 0, z: -cp * sy };
+                up = { x: sp * sy, y: cp, z: sp * cy };
+            }
             var s = this.panSpeed * this.distance;
             this.target.x += (-dx * s * right.x + dy * s * up.x);
             this.target.y += (-dx * s * right.y + dy * s * up.y);
