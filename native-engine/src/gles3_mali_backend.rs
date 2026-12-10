@@ -6,6 +6,7 @@ pub mod mali_mp3_tuning;
 pub mod performance_guard;
 pub mod fast_asset_io;
 pub mod skinning;
+use skinning::MAX_BONES;
 pub mod animation;
 pub mod camera;
 pub mod input_manager;
@@ -24,6 +25,7 @@ use playcanvas_core::{
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -304,18 +306,33 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     light.light = Some(LightComponent { light_type: LightType::Omni, color: Color::new(1.0, 0.96, 0.9, 1.0), intensity: 1.45, range: 20.0, cast_shadows: false });
     engine.add_entity(light);
 
-    // Urutan kandidat berkas model di filesDir. Parser gltf mendeteksi format dari magic
+    // Urutan kandidat berkas model di dataDir. Parser gltf mendeteksi format dari magic
     // bytes (bukan ekstensi), sehingga .glb/.vrm/.gltf semuanya terbaca dari model.bin.
-    let candidate_paths = [
-        "/data/data/com.onisonge.vtuberforge/files/model.bin",
-        "/data/data/com.onisonge.vtuberforge/files/model.vrm",
-        "/data/data/com.onisonge.vtuberforge/files/model.glb",
-    ];
+    // Jangan meng-hardcode applicationId: path ini harus mengikuti internal/external dir APK.
+    let data_dirs: Vec<PathBuf> = [
+        android_app.internal_data_path(),
+        android_app.external_data_path(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(dir) = data_dirs.first() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let model_names = ["model.bin", "model.vrm", "model.glb"];
+    let candidate_paths: Vec<PathBuf> = data_dirs
+        .iter()
+        .flat_map(|dir| model_names.iter().map(move |name| dir.join(name)))
+        .collect();
+    let fallback_dir = data_dirs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let file_path = candidate_paths
         .iter()
-        .copied()
-        .find(|p| std::path::Path::new(p).exists())
-        .unwrap_or(candidate_paths[0]);
+        .find(|path| path.exists())
+        .cloned()
+        .unwrap_or_else(|| fallback_dir.join("model.bin"));
     let mut model_loaded = false;
     let mut loaded_skeleton: Option<skinning::Skeleton> = None;
 
@@ -357,12 +374,12 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
         });
         engine.add_entity(sphere);
 
-        let test_path = "/data/data/com.onisonge.vtuberforge/files/test_mesh.vtfmesh";
-        match fast_asset_io::export_mesh_fast(test_path, &sphere_mesh) {
-            Ok(_) => println!("[FAST IO TEST] Export BERHASIL"),
+        let test_path = fallback_dir.join("test_mesh.vtfmesh");
+        match fast_asset_io::export_mesh_fast(&test_path, &sphere_mesh) {
+            Ok(_) => println!("[FAST IO TEST] Export BERHASIL: {}", test_path.display()),
             Err(e) => println!("[FAST IO TEST] Export GAGAL: {}", e),
         }
-        match fast_asset_io::import_mesh_fast(test_path) {
+        match fast_asset_io::import_mesh_fast(&test_path) {
             Ok(loaded_mesh) => {
                 println!("[FAST IO TEST] Import BERHASIL ({} vertices)", loaded_mesh.vertex_buffer.vertices.len());
                 let mut test_sphere = engine.create_entity("LoadedSphere");
@@ -408,6 +425,9 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                                     for entity in &engine.entities {
                                         if let Some(render) = &entity.render {
                                             if let Err(e) = ren.upload_mesh(&render.mesh) { Logger::error(&format!("Mesh err: {}", e)); }
+                                            if let Some(texture) = &render.material.diffuse_map {
+                                                if let Err(e) = ren.upload_texture(texture) { Logger::error(&format!("Texture err: {}", e)); }
+                                            }
                                         }
                                     }
 
@@ -468,7 +488,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
                     let pointer = motion.pointer_at_index(ptr_idx);
                     input_mgr.handle_touch(input_manager::TouchInput {
                         action,
-                        pointer_id: 0,
+                        pointer_id: ptr_idx as u64,
                         x: pointer.x(),
                         y: pointer.y(),
                     });
@@ -494,7 +514,13 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             // SkinMatrix = WorldTransform * InverseBindPose; dikirim ke setiap
             // entitas model supaya vertex ber-tulang ter-deformasi, bukan berdiam di bind pose.
             let skin_matrices = skel.get_skinning_matrices();
-            if !skin_matrices.is_empty() {
+            if skin_matrices.len() > MAX_BONES {
+                Logger::error(&format!(
+                    "Skin matrix {} melebihi {} slot; frame ini tidak mengirim matrix rig.",
+                    skin_matrices.len(),
+                    MAX_BONES
+                ));
+            } else if !skin_matrices.is_empty() {
                 for ent in engine.entities.iter_mut() {
                     if ent.name.starts_with("LoadedVRM_") {
                         if let Some(ref mut render_comp) = ent.render {
