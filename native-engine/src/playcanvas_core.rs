@@ -233,6 +233,7 @@ impl VertexBuffer { #[inline] pub fn num_vertices(&self) -> usize { self.vertice
 #[derive(Debug, Clone)] pub enum IndexData { U16(Vec<u16>), U32(Vec<u32>) }
 impl IndexData { #[inline] pub fn len(&self) -> usize { match self { IndexData::U16(v) => v.len(), IndexData::U32(v) => v.len() } } #[inline] pub fn is_empty(&self) -> bool { self.len() == 0 } }
 #[derive(Debug, Clone)] pub struct IndexBuffer { pub data: IndexData, pub usage: BufferUsage }
+impl IndexBuffer { #[inline] pub fn len(&self) -> usize { self.data.len() } #[inline] pub fn is_empty(&self) -> bool { self.data.is_empty() } }
 
 #[derive(Debug, Clone)]
 pub struct Mesh { pub name: String, pub vertex_buffer: VertexBuffer, pub index_buffer: IndexBuffer, pub bounding_radius: f32 }
