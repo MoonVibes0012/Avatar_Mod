@@ -162,3 +162,32 @@ impl Animator {
         skeleton.update_world_transforms();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slerp_handles_antipodal_quaternions() {
+        let a = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+        let b = Quat { x: 0.0, y: 0.0, z: 0.0, w: -1.0 };
+        let mid = slerp(&a, &b, 0.5);
+        let norm = mid.x * mid.x + mid.y * mid.y + mid.z * mid.z + mid.w * mid.w;
+        assert!((norm - 1.0).abs() < 1e-6, "slerp hasil harus ternormalisasi, norm={}", norm);
+    }
+
+    #[test]
+    fn slerp_endpoints_match_inputs() {
+        let a = Quat { x: 0.0, y: 0.1, z: 0.0, w: 0.995 };
+        let b = Quat { x: 0.0, y: -0.2, z: 0.0, w: 0.98 };
+        assert_eq!(slerp(&a, &b, 0.0), a);
+        assert_eq!(slerp(&a, &b, 1.0), b);
+    }
+
+    #[test]
+    fn keyframe_lookup_clamps_before_first_and_after_last() {
+        let times = vec![0.0, 1.0, 2.0];
+        assert_eq!(find_keyframe_index(&times, -1.0), (0, 0, 0.0));
+        assert_eq!(find_keyframe_index(&times, 3.0), (2, 2, 0.0));
+    }
+}
