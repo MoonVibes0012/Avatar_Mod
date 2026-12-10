@@ -336,9 +336,10 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
     let mut model_loaded = false;
     let mut loaded_skeleton: Option<skinning::Skeleton> = None;
 
-    match gltf_parser::load_gltf(file_path) {
+    // Pinjam path, jangan pindahkan: file_path masih dipakai untuk log di kedua cabang match.
+    match gltf_parser::load_gltf(&file_path) {
         Ok(loaded) => {
-            println!("[GLTF] Berhasil memuat {} mesh dari {}", loaded.meshes.len(), file_path);
+            println!("[GLTF] Berhasil memuat {} mesh dari {}", loaded.meshes.len(), file_path.display());
             // Render SEMUA primitive/mesh (sebelumnya hanya mesh pertama).
             for (idx, mesh) in loaded.meshes.iter().enumerate() {
                 let mut model_entity = engine.create_entity(&format!("LoadedVRM_{}", idx));
@@ -358,7 +359,7 @@ pub fn android_main(android_app: android_activity::AndroidApp) {
             loaded_skeleton = loaded.skeleton;
         }
         Err(e) => {
-            println!("[GLTF] Gagal memuat model {}: {}", file_path, e);
+            println!("[GLTF] Gagal memuat model {}: {}", file_path.display(), e);
         }
     }
 
