@@ -2,38 +2,65 @@
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
+    <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no,viewport-fit=cover">
+    <meta name="theme-color" content="#05070d">
+    <meta name="color-scheme" content="dark">
     <title>VTuber Forge</title>
     <link rel="stylesheet" href="css/style.css" onerror="window.__vtfStyleFailed=true;">
 </head>
 <body>
     <canvas id="gl"></canvas>
 
-    <div id="loadingOverlay" aria-live="polite" style="display:none">
+    <!-- Dekorasi viewport: grid halus + bracket sudut (tidak menangkap sentuhan) -->
+    <div class="fx" aria-hidden="true">
+        <div class="fx-grid"></div>
+        <div class="fx-frame"></div>
+    </div>
+
+    <div id="loadingOverlay" aria-live="polite">
         <div class="loading-box">
             <div class="loading-spinner"></div>
             <div id="loadingText">Memuat VTuber Forge...</div>
         </div>
     </div>
 
-    <div class="top">
-        <button id="parts" type="button" aria-label="Buka panel menu">☰ MENU</button>
-        <button id="btnUndo" type="button" title="Undo (Ctrl+Z)">↶</button>
-        <button id="btnRedo" type="button" title="Redo (Ctrl+Y)">↷</button>
-        <button id="btnNew" type="button" title="Scene Baru">📄</button>
-        <button id="btnSave" type="button" title="Simpan Scene JSON">💾</button>
-        <button id="btnImport" type="button" title="Import Model / Tekstur">📁</button>
-        <button id="btnScreenshot" type="button" title="Screenshot PNG">📸</button>
-        <button id="btnGpuSettings" type="button" title="Pengaturan GPU">🎮</button>
-        <button id="btnSwitchEngine" type="button" title="Buka Native Engine (Rust)">🔧</button>
-        <button id="btnDebug" type="button" title="Toggle Debug Log">🐞</button>
-        <button id="inspector" type="button" aria-label="Buka panel inspeksi">INSPECT ⚙</button>
-    </div>
+    <header class="top" role="banner">
+        <div class="brand">
+            <span class="brand-logo" aria-hidden="true">V</span>
+            <span class="brand-text">
+                <b>VTuber Forge</b>
+                <small>STUDIO · OFFLINE</small>
+            </span>
+        </div>
+
+        <div class="top-actions">
+            <button id="btnUndo" class="tb" type="button" title="Undo (Ctrl+Z)" aria-label="Undo">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h9.5a5.5 5.5 0 0 1 0 11H8"/><path d="M8 5 4 9l4 4"/></svg>
+            </button>
+            <button id="btnRedo" class="tb" type="button" title="Redo (Ctrl+Y)" aria-label="Redo">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 9h-9.5a5.5 5.5 0 0 0 0 11H16"/><path d="M16 5l4 4-4 4"/></svg>
+            </button>
+            <button id="btnNew" class="tb" type="button" title="Scene Baru" aria-label="Scene Baru">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M12 8.5v7M8.5 12h7"/></svg>
+            </button>
+            <button id="btnGpuSettings" class="tb" type="button" title="Pengaturan GPU" aria-label="Pengaturan GPU">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 14h6l-1 7 8-11h-6l1-7Z"/></svg>
+            </button>
+            <button id="btnSwitchEngine" class="tb" type="button" title="Buka Native Engine (Rust)" aria-label="Native Engine">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.2 5.2l2.1 2.1M16.7 16.7l2.1 2.1M18.8 5.2l-2.1 2.1M7.3 16.7l-2.1 2.1"/></svg>
+            </button>
+            <button id="btnDebug" class="tb" type="button" title="Log Debug" aria-label="Log Debug">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><path d="m7 10 2.4 2.4L7 14.8"/><path d="M12.6 14.8H17"/></svg>
+            </button>
+        </div>
+    </header>
 
     <div id="panelBackdrop" class="panel-backdrop" hidden></div>
 
     <aside class="panel left" id="left" aria-label="Panel Menu">
+        <div class="sheet-grab" aria-hidden="true"></div>
         <div class="panel-header">
+            <span class="panel-dot" aria-hidden="true"></span>
             <span class="panel-title">MENU</span>
             <button type="button" class="btn-close-panel" data-panel="left" aria-label="Tutup Menu">✕</button>
         </div>
@@ -41,15 +68,41 @@
     </aside>
 
     <aside class="panel right" id="right" aria-label="Panel Inspeksi">
+        <div class="sheet-grab" aria-hidden="true"></div>
         <div class="panel-header">
+            <span class="panel-dot" aria-hidden="true"></span>
             <span class="panel-title">INSPECT</span>
             <button type="button" class="btn-close-panel" data-panel="right" aria-label="Tutup Inspeksi">✕</button>
         </div>
         <div class="panel-body" id="rightBody"></div>
     </aside>
 
-    <div id="status">Siap!</div>
-    <div id="debugOverlay" style="display:none"></div>
+    <nav class="dock" role="toolbar" aria-label="Navigasi & aksi cepat">
+        <button id="parts" class="dock-item" type="button" aria-label="Buka panel menu" aria-expanded="false" aria-controls="left">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></svg>
+            <span>Menu</span>
+        </button>
+        <button id="btnImport" class="dock-item" type="button" title="Import Model / Tekstur">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0 3.5 3.5M12 4 8.5 7.5"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/></svg>
+            <span>Impor</span>
+        </button>
+        <button id="btnSave" class="dock-item dock-primary" type="button" title="Simpan Scene JSON">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8.5 4v5.5h7V4"/><rect x="8.5" y="13.5" width="7" height="6" rx="1"/></svg>
+            <span>Simpan</span>
+        </button>
+        <button id="btnScreenshot" class="dock-item" type="button" title="Screenshot PNG">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3l1.6-2h6.8L17 8.5h3V19H4z"/><circle cx="12" cy="13.5" r="3.2"/></svg>
+            <span>Snapshot</span>
+        </button>
+        <button id="inspector" class="dock-item" type="button" aria-label="Buka panel inspeksi" aria-expanded="false" aria-controls="right">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+            <span>Inspect</span>
+        </button>
+    </nav>
+
+    <div id="status" class="status-pill" role="status" aria-live="polite">Siap!</div>
+
+    <div id="debugOverlay"></div>
     <input type="file" id="file" accept=".glb,.vrm,.obj,.dds,image/vnd-ms.dds" hidden>
     <input type="file" id="jsonFile" accept=".json" hidden>
 
