@@ -47,9 +47,10 @@ impl OrbitCamera {
         if self.pitch > 80.0 { self.pitch = 80.0; }
         if self.pitch < -60.0 { self.pitch = -60.0; }
 
-        // Normalisasi yaw agar tidak overflow
-        if self.yaw > 360.0 { self.yaw -= 360.0; }
-        if self.yaw < 0.0 { self.yaw += 360.0; }
+        // Normalisasi yaw ke [0, 360) agar putaran berlebihan tidak menumpuk/overflow.
+        if self.yaw.is_finite() {
+            self.yaw = self.yaw.rem_euclid(360.0);
+        }
     }
 
     /// Dipanggil saat pinch-to-zoom
