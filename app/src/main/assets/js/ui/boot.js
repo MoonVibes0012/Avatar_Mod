@@ -1,5 +1,10 @@
 /* ===== VTuber Forge — js/ui/boot.js ===== */
-// Inisialisasi UI utama: render panel kiri & kanan, toggle panel, & re-bind seluruh kontrol
+// Inisialisasi UI utama: render panel kiri & kanan, buka/tutup sheet, swipe-to-close,
+// dan re-bind seluruh kontrol subsistem.
+//
+// Catatan desain: seluruh tampilan (warna, posisi, ukuran, blur) DIATUR oleh css/style.css.
+// Modul ini hanya mengurus STATE (kelas `mobile-open`, `aria-expanded`, backdrop) supaya
+// tidak ada lagi style inline `!important` yang menimpa stylesheet.
 
 (function () {
     'use strict';
@@ -8,6 +13,9 @@
         left: false,
         right: false
     };
+
+    const SHEET_CLOSE_DISTANCE = 96;
+    const SHEET_CLOSE_VELOCITY = 0.65;
 
     /**
      * Mengambil elemen DOM berdasarkan ID secara aman.
@@ -31,74 +39,22 @@
     }
 
     /**
-     * Memastikan lapisan dasar canvas, top bar, panel samping, dan indikator status
-     * memiliki tata letak dan prioritas z-index yang konsisten di layar.
+     * Menyelaraskan atribut aria-expanded pada tombol pemicu panel.
      */
-    function ensureBaseUiLayers() {
-        try {
-            const canvas = byId('gl');
-            if (canvas) {
-                canvas.style.setProperty('position', 'fixed', 'important');
-                canvas.style.setProperty('inset', '0', 'important');
-                canvas.style.setProperty('width', '100%', 'important');
-                canvas.style.setProperty('height', '100%', 'important');
-                canvas.style.setProperty('z-index', '1', 'important');
-                canvas.style.setProperty('display', 'block', 'important');
-            }
-
-            const topBar = document.querySelector('.top');
-            if (topBar) {
-                topBar.style.setProperty('position', 'fixed', 'important');
-                topBar.style.setProperty('top', '0', 'important');
-                topBar.style.setProperty('left', '0', 'important');
-                topBar.style.setProperty('right', '0', 'important');
-                topBar.style.setProperty('z-index', '60', 'important');
-                topBar.style.setProperty('display', 'flex', 'important');
-                topBar.style.setProperty('flex-wrap', 'wrap', 'important');
-                topBar.style.setProperty('align-items', 'center', 'important');
-                topBar.style.setProperty('gap', '4px', 'important');
-                topBar.style.setProperty('padding', '6px', 'important');
-                topBar.style.setProperty('background', 'rgba(15, 19, 28, 0.92)', 'important');
-                topBar.style.setProperty('pointer-events', 'auto', 'important');
-            }
-
-            ['left', 'right'].forEach((id) => {
-                const panel = byId(id);
-                if (!panel) return;
-                panel.style.setProperty('position', 'fixed', 'important');
-                panel.style.setProperty('top', '44px', 'important');
-                panel.style.setProperty('bottom', '28px', 'important');
-                panel.style.setProperty('width', '275px', 'important');
-                panel.style.setProperty('max-width', '84vw', 'important');
-                panel.style.setProperty('z-index', '55', 'important');
-                panel.style.setProperty('background', 'rgba(16, 20, 30, 0.96)', 'important');
-                panel.style.setProperty('color', '#eef4ff', 'important');
-                panel.style.setProperty('overflow-y', 'auto', 'important');
-                panel.style.setProperty('pointer-events', 'auto', 'important');
-                if (id === 'left') panel.style.setProperty('left', '0', 'important');
-                if (id === 'right') panel.style.setProperty('right', '0', 'important');
-            });
-
-            const statusEl = byId('status');
-            if (statusEl) {
-                statusEl.style.setProperty('position', 'fixed', 'important');
-                statusEl.style.setProperty('left', '8px', 'important');
-                statusEl.style.setProperty('bottom', '6px', 'important');
-                statusEl.style.setProperty('z-index', '65', 'important');
-                statusEl.style.setProperty('pointer-events', 'none', 'important');
-                statusEl.style.setProperty('background', 'rgba(15, 19, 28, 0.88)', 'important');
-                statusEl.style.setProperty('color', '#cfe4ff', 'important');
-                statusEl.style.setProperty('padding', '3px 8px', 'important');
-                statusEl.style.setProperty('border-radius', '6px', 'important');
-                statusEl.style.setProperty('font-size', '11px', 'important');
-            }
-        } catch (err) {
-            console.error('Gagal menyelaraskan lapisan UI dasar:', err);
-        }
+    function syncTriggerAria() {
+        const anyOpen = !!(panelStates.left || panelStates.right);
+        const parts = byId('parts');
+        const inspector = byId('inspector');
+        if (parts) parts.setAttribute('aria-expanded', panelStates.left ? 'true' : 'false');
+        if (inspector) inspector.setAttribute('aria-expanded', panelStates.right ? 'true' : 'false');
+        if (parts) parts.classList.toggle('on', panelStates.left);
+        if (inspector) inspector.classList.toggle('on', panelStates.right);
+        document.body.classList.toggle('panel-open', anyOpen);
+        document.body.dataset.panel = panelStates.right ? 'right' : (panelStates.left ? 'left' : '');
     }
 
     /**
-     * Menerapkan status visual terbuka/tertutup pada panel kiri atau kanan.
+     * Menerapkan status buka/tutup panel. Hanya kelas yang diubah — animasi milik CSS.
      */
     function applyPanelVisual(panelId, open) {
         const panel = byId(panelId);
@@ -109,19 +65,21 @@
         try {
             panel.classList.toggle('mobile-open', wantOpen);
             panel.classList.toggle('open', wantOpen);
-            panel.style.setProperty('display', wantOpen ? 'block' : 'none', 'important');
-            panel.style.setProperty('visibility', wantOpen ? 'visible' : 'hidden', 'important');
-            panel.style.setProperty('opacity', wantOpen ? '1' : '0', 'important');
-            panel.style.setProperty('transform', 'translateX(0)', 'important');
+            panel.setAttribute('aria-hidden', wantOpen ? 'false' : 'true');
+            panel.style.removeProperty('transform');
+            if (wantOpen) {
+                panel.scrollTop = 0;
+                const body = panel.querySelector('.panel-body');
+                if (body) body.scrollTop = 0;
+            }
         } catch (e) {}
     }
 
     /**
-     * Mengatur status buka/tutup panel sekaligus menyinkronkan backdrop dan status teks.
+     * Mengatur status buka/tutup panel sekaligus menyinkronkan backdrop, aria, dan status teks.
      */
     function setPanelOpen(panelId, open, announce) {
         if (panelId !== 'left' && panelId !== 'right') return;
-        ensureBaseUiLayers();
         const wantOpen = !!open;
         applyPanelVisual(panelId, wantOpen);
 
@@ -129,11 +87,9 @@
         if (backdrop) {
             const anyOpen = !!(panelStates.left || panelStates.right);
             backdrop.hidden = !anyOpen;
-            backdrop.style.setProperty('position', 'fixed', 'important');
-            backdrop.style.setProperty('inset', '0', 'important');
-            backdrop.style.setProperty('z-index', '45', 'important');
-            backdrop.style.setProperty('display', anyOpen ? 'block' : 'none', 'important');
         }
+
+        syncTriggerAria();
 
         if (announce) {
             setBootStatus(
@@ -155,8 +111,82 @@
         setPanelOpen(panelId, nextOpen, true);
     }
 
+    function closeAllPanels(announce) {
+        setPanelOpen('left', false, false);
+        setPanelOpen('right', false, false);
+        if (announce) setBootStatus('Panel ditutup.');
+    }
+
     window.__vtfSetPanel = function (id, open) { setPanelOpen(id, open, true); };
     window.__vtfTogglePanel = togglePanel;
+
+    /**
+     * Mengikat geser-ke-bawah pada gagang sheet & header panel untuk menutup panel.
+     * Hanya area header/gagang yang menangkap sentuhan, jadi scroll isi panel tetap normal.
+     */
+    function bindSheetDrag(panelId) {
+        const panel = byId(panelId);
+        if (!panel || panel.dataset.vtfDragBound === '1') return;
+        panel.dataset.vtfDragBound = '1';
+
+        const handles = [panel.querySelector('.sheet-grab'), panel.querySelector('.panel-header')].filter(Boolean);
+        if (!handles.length) return;
+
+        let startY = 0;
+        let lastY = 0;
+        let lastT = 0;
+        let dragging = false;
+        let offset = 0;
+
+        function onStart(ev) {
+            if (!panel.classList.contains('mobile-open')) return;
+            const touch = ev.touches && ev.touches[0];
+            if (!touch) return;
+            dragging = true;
+            offset = 0;
+            startY = touch.clientY;
+            lastY = startY;
+            lastT = ev.timeStamp || Date.now();
+            panel.style.transition = 'none';
+        }
+
+        function onMove(ev) {
+            if (!dragging) return;
+            const touch = ev.touches && ev.touches[0];
+            if (!touch) return;
+            offset = Math.max(0, touch.clientY - startY);
+            if (offset > 0) {
+                if (ev.cancelable) ev.preventDefault();
+                panel.style.transform = 'translateY(' + offset.toFixed(1) + 'px)';
+            }
+            lastY = touch.clientY;
+            lastT = ev.timeStamp || Date.now();
+        }
+
+        function onEnd(ev) {
+            if (!dragging) return;
+            dragging = false;
+            panel.style.transition = '';
+            panel.style.removeProperty('transform');
+
+            const touch = (ev.changedTouches && ev.changedTouches[0]) || null;
+            const endY = touch ? touch.clientY : lastY;
+            const endT = ev.timeStamp || Date.now();
+            const dt = Math.max(1, endT - lastT);
+            const velocity = (endY - lastY) / dt;
+
+            if (offset > SHEET_CLOSE_DISTANCE || velocity > SHEET_CLOSE_VELOCITY) {
+                setPanelOpen(panelId, false, true);
+            }
+        }
+
+        handles.forEach(function (handle) {
+            handle.addEventListener('touchstart', onStart, { passive: true });
+            handle.addEventListener('touchmove', onMove, { passive: false });
+            handle.addEventListener('touchend', onEnd, { passive: true });
+            handle.addEventListener('touchcancel', onEnd, { passive: true });
+        });
+    }
 
     /**
      * Mengikat ulang seluruh kontrol subsistem setelah template panel dirender atau diperbarui.
@@ -230,7 +260,7 @@
     window.__vtfRebindSubSystems = rebindSubSystems;
 
     /**
-     * Mendaftarkan event delegation untuk tombol toggle panel, tombol tutup, dan backdrop.
+     * Mendaftarkan event delegation untuk tombol toggle panel, tombol tutup, backdrop, dan Escape.
      */
     function bindDelegatedPanelTriggers() {
         if (window.__vtfPanelDelegationBound) return;
@@ -258,10 +288,17 @@
                 return;
             }
             if (target.closest('#panelBackdrop')) {
-                setPanelOpen('left', false, false);
-                setPanelOpen('right', false, true);
+                closeAllPanels(true);
             }
         }, true);
+
+        document.addEventListener('keydown', function (e) {
+            if (!e || e.key !== 'Escape') return;
+            if (panelStates.left || panelStates.right) {
+                e.preventDefault();
+                closeAllPanels(true);
+            }
+        });
     }
 
     /**
@@ -269,8 +306,9 @@
      */
     function bootUi() {
         try {
-            ensureBaseUiLayers();
             bindDelegatedPanelTriggers();
+            bindSheetDrag('left');
+            bindSheetDrag('right');
 
             if (typeof window.renderPanelsTemplates === 'function') {
                 window.renderPanelsTemplates();
@@ -282,19 +320,9 @@
                 debugBtn.addEventListener('click', function () {
                     const dbgEl = byId('debugOverlay');
                     if (!dbgEl) return;
-                    const nextShow = dbgEl.style.display === 'none';
+                    const nextShow = dbgEl.style.display !== 'block';
                     dbgEl.style.display = nextShow ? 'block' : 'none';
-                    dbgEl.style.position = 'fixed';
-                    dbgEl.style.left = '8px';
-                    dbgEl.style.bottom = '34px';
-                    dbgEl.style.zIndex = '70';
-                    dbgEl.style.maxHeight = '35vh';
-                    dbgEl.style.maxWidth = '92vw';
-                    dbgEl.style.overflow = 'auto';
-                    dbgEl.style.background = 'rgba(0, 0, 0, 0.88)';
-                    dbgEl.style.color = '#8ef5a5';
-                    dbgEl.style.padding = '6px 8px';
-                    dbgEl.style.fontSize = '10px';
+                    debugBtn.classList.toggle('on', nextShow);
                 });
             }
 
