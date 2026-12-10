@@ -115,11 +115,17 @@
         window.addEventListener('keydown', (e) => {
             if (!e.target || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
             if (e.repeat) return;
+            const mod = e.ctrlKey || e.metaKey;
+            if (!mod) return;
             if (e.key === 'z' || e.key === 'Z') {
-                if (e.ctrlKey || e.metaKey) e.preventDefault();
-                if (typeof triggerUndo === 'function') triggerUndo();
-            } else if (e.key === 'y' || e.key === 'Y') {
-                if (e.ctrlKey || e.metaKey) e.preventDefault();
+                e.preventDefault();
+                if (e.shiftKey) {
+                    if (typeof triggerRedo === 'function') triggerRedo();
+                } else if (typeof triggerUndo === 'function') {
+                    triggerUndo();
+                }
+            } else if (!e.shiftKey && (e.key === 'y' || e.key === 'Y')) {
+                e.preventDefault();
                 if (typeof triggerRedo === 'function') triggerRedo();
             }
         });
