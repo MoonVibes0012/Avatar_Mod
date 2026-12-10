@@ -81,7 +81,10 @@ fn slerp(q1: &Quat, q2: &Quat, t: f32) -> Quat {
     let theta = theta_0 * t;
     let sin_theta = theta.sin();
     let sin_theta_0 = theta_0.sin();
-    let s0 = (theta_0 - theta).cos() - dot * sin_theta / sin_theta_0;
+    // Bobot slerp standar: sin((1-t)θ)/sinθ dan sin(tθ)/sinθ.
+    // Versi lama memakai cos(θ0-θ) - dot*sinθ/sinθ0, yang pada t=0 menghasilkan s0 = dot
+    // sehingga rotasi awal ikut menyusut sebesar cos(θ0) (≈4.5% pada uji di bawah).
+    let s0 = ((1.0 - t) * theta_0).sin() / sin_theta_0;
     let s1 = sin_theta / sin_theta_0;
     
     Quat {
