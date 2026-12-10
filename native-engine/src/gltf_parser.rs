@@ -1,23 +1,60 @@
 //! ============================================================================
 //! GLTF / VRM PARSER (native-engine/src/gltf_parser.rs)
 //! ============================================================================
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::playcanvas_core::{Mesh, Vertex, Mat4};
-use crate::skinning::{Bone, Skeleton};
+use crate::skinning::{Bone, Skeleton, MAX_BONES};
 
 pub struct LoadedModel {
     pub meshes: Vec<Arc<Mesh>>,
     pub skeleton: Option<Skeleton>,
 }
 
-pub fn load_gltf(path: &str) -> Result<LoadedModel, String> {
+fn normalize_skin_weights(mut weights: [f32; 4]) -> Result<[f32; 4], String> {
+    if weights.iter().any(|w| !w.is_finite()) {
+        return Err("Bobot skin vertex mengandung NaN/Infinity.".to_string());
+    }
+    let sum: f32 = weights.iter().sum();
+    if sum <= f32::EPSILON {
+        return Ok([0.0; 4]);
+    }
+    let inv_sum = 1.0 / sum;
+    for weight in weights.iter_mut() {
+        *weight *= inv_sum;
+    }
+    Ok(weights)
+}
+
+fn validate_skin_joints(joints: [u16; 4], weights: [f32; 4]) -> Result<(), String> {
+    let has_weight = weights.iter().any(|w| w.abs() > f32::EPSILON);
+    if has_weight {
+        if let Some((slot, joint)) = joints.iter().enumerate().find(|(_, &joint)| joint as usize >= MAX_BONES) {
+            return Err(format!(
+                "Vertex memakai joint index {} pada slot {}, sedangkan MAX_BONES = {}.",
+                joint, slot, MAX_BONES
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn load_gltf(path: impl AsRef<Path>) -> Result<LoadedModel, String> {
     let (document, buffers, _images) = gltf::import(path)
         .map_err(|e| format!("Gagal membaca file GLTF/GLB: {:?}", e))?;
 
     // === 1. EKSTRAK SKELETON ===
     let mut skeleton_opt = None;
     if let Some(skin) = document.skins().next() {
+        let joint_count = skin.joints().count();
+        if joint_count > MAX_BONES {
+            return Err(format!(
+                "Rig memiliki {} tulang, sedangkan shader native hanya mendukung {} slot; tolak model untuk mencegah indeks tidak terdefinisi.",
+                joint_count, MAX_BONES
+            ));
+        }
+
         let mut skeleton = Skeleton::new();
 
         // Baca inverse bind matrices
@@ -135,7 +172,10 @@ pub fn load_gltf(path: &str) -> Result<LoadedModel, String> {
 
             if let Some(weights) = reader.read_weights(0) {
                 for (i, w) in weights.into_f32().enumerate() {
-                    if i < verts.len() { verts[i].weights = w; }
+                    if i < verts.len() {
+                        verts[i].weights = normalize_skin_weights(w)?;
+                        validate_skin_joints(verts[i].joints, verts[i].weights)?;
+                    }
                 }
             }
 
@@ -152,4 +192,30 @@ pub fn load_gltf(path: &str) -> Result<LoadedModel, String> {
     }
 
     Ok(LoadedModel { meshes, skeleton: skeleton_opt })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_four_skin_weights() {
+        let normalized = normalize_skin_weights([0.5, 0.5, 0.0, 0.0]).unwrap();
+        let sum: f32 = normalized.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-6);
+        assert!((normalized[0] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn zero_weight_vertex_stays_identity_candidate() {
+        let normalized = normalize_skin_weights([0.0, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(normalized, [0.0; 4]);
+        assert!(validate_skin_joints([127, 128, 0, 0], normalized).is_ok());
+    }
+
+    #[test]
+    fn rejects_weighted_joint_beyond_max_bones() {
+        let weights = normalize_skin_weights([0.8, 0.2, 0.0, 0.0]).unwrap();
+        assert!(validate_skin_joints([0, MAX_BONES as u16, 0, 0], weights).is_err());
+    }
 }
