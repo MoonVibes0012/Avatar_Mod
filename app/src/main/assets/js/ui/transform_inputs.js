@@ -146,7 +146,16 @@
                 const target = getSelectedTarget();
                 if (target) {
                     target.setLocalScale(v, v, v);
-                    if (target._baseScale) target._baseScale.set(v, v, v);
+                    if (target._baseScale) {
+                        const base = target._baseScale;
+                        if (typeof base.set === 'function') {
+                            base.set(v, v, v);
+                        } else {
+                            base.x = v;
+                            base.y = v;
+                            base.z = v;
+                        }
+                    }
                 }
             };
             scEl.oninput = () => {
