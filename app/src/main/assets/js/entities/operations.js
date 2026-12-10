@@ -187,6 +187,13 @@
         st.cnt = 1;
 
         refreshSceneUiSafe(null);
+
+        // Scene baru = titik putus riwayat: tanpa reset, Undo bisa memunculkan kembali
+        // objek dari scene sebelumnya di atas scene yang baru dibersihkan.
+        if (typeof window.resetHistoryBaseline === 'function') {
+            window.resetHistoryBaseline('new-scene');
+        }
+
         setOpsStatus('📄 Scene baru dibuat');
     }
 
