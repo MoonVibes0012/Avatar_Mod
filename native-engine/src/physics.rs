@@ -1,7 +1,7 @@
 //! ============================================================================
 //! SPRING BONE PHYSICS (native-engine/src/physics.rs)
 //! ============================================================================
-use crate::playcanvas_core::{Mat4, Quat, Vec3};
+use crate::playcanvas_core::{Logger, Mat4, Quat, Vec3};
 use crate::skinning::Skeleton;
 
 fn vec3_add(a: &Vec3, b: &Vec3) -> Vec3 { Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z) }
@@ -85,6 +85,15 @@ impl PhysicsSystem {
     }
 
     pub fn update(&mut self, dt: f32, skeleton: &mut Skeleton) {
+        self.chains.retain(|chain| {
+            let root_valid = chain.root_bone_index < skeleton.bones.len();
+            let joints_valid = chain.joints.iter().all(|joint| joint.bone_index < skeleton.bones.len());
+            if !root_valid || !joints_valid {
+                Logger::warn("Physics chain dilewati karena satu atau lebih indeks tulang tidak valid.");
+            }
+            root_valid && joints_valid
+        });
+
         skeleton.update_world_transforms();
 
         for chain in &mut self.chains {
