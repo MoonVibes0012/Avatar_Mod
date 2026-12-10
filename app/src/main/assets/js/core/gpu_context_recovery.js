@@ -254,8 +254,19 @@
             false);
     }
 
-    // Daftarkan alias global yang dipanggil oleh MainActivity.onTrimMemory
-    window.clearUndoStack = trimGpuMemoryCache;
+    // MainActivity.onTrimMemory memanggil window.clearUndoStack. Dulu baris ini MENIMPA handler
+    // milik procedural_motion_loop.js (yang memuat lebih dulu), sehingga "clear undo" hanya
+    // menyisakan 5 entri dan tidak pernah membersihkan undo sepenuhnya. Sekarang dirantai:
+    // pembersihan undo penuh dijalankan dulu, lalu trim cache GPU.
+    (function chainClearUndoStack() {
+        const prevClear = (typeof window.clearUndoStack === 'function') ? window.clearUndoStack : null;
+        window.clearUndoStack = function () {
+            if (prevClear) {
+                try { prevClear(); } catch (e) {}
+            }
+            trimGpuMemoryCache();
+        };
+    })();
 
     window.VtfGpuContextRecovery = {
         attach: attachCanvasContextListeners,
