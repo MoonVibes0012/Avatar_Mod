@@ -248,6 +248,17 @@
         r.readAsText(file);
     }
 
+    /**
+     * Menandai bahwa import model (OBJ/GLB/VRM) sedang berjalan. history.js memakai tanda ini
+     * agar saveState() pertama sesudah import menjadi baseline baru, bukan entri undo biasa —
+     * supaya Undo tidak menghapus model yang baru diimpor. Trend: .dds tidak dihitung import
+     * model karena hanya menempel tekstur pada objek yang sudah ada (tetap bisa di-Undo).
+     */
+    function markImportHistoryBreak() {
+        window.__vtfImportBaselinePending = Date.now();
+    }
+    window.__vtfMarkImportHistoryBreak = markImportHistoryBreak;
+
     function handleSelectedFile(f) {
         if (!f) return;
         if (!checkFileSize(f)) return;
@@ -255,8 +266,10 @@
         if (name.endsWith('.dds')) {
             importDdsFile(f);
         } else if (name.endsWith('.obj')) {
+            markImportHistoryBreak();
             importOBJ(f);
         } else if (name.endsWith('.glb') || name.endsWith('.vrm')) {
+            markImportHistoryBreak();
             if (typeof window.importGLB === 'function') {
                 setImportStatus('⏳ Memuat model: ' + f.name + '...');
                 window.importGLB(f);
