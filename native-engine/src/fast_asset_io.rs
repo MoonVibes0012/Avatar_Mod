@@ -10,7 +10,10 @@ const MAGIC: &[u8; 4] = b"VTFM";
 const VERSION: u32 = 1;
 
 pub fn export_mesh_fast(path: impl AsRef<Path>, mesh: &Mesh) -> Result<(), String> {
-    let file = File::create(path).map_err(|e| format!("Gagal membuat file: {}", e))?;
+    // Simpan referensi path sekali, supaya tidak dipakai setelah dipindahkan oleh File::create
+    // dan supaya bisa dicetak lewat .display() (PathBuf/impl AsRef<Path> tidak implement Display).
+    let path_ref = path.as_ref();
+    let file = File::create(path_ref).map_err(|e| format!("Gagal membuat file: {}", e))?;
     let mut writer = BufWriter::new(file);
 
     writer.write_all(MAGIC).map_err(|e| e.to_string())?;
@@ -43,12 +46,13 @@ pub fn export_mesh_fast(path: impl AsRef<Path>, mesh: &Mesh) -> Result<(), Strin
     }
 
     writer.flush().map_err(|e| e.to_string())?;
-    println!("[FAST IO] Mesh '{}' berhasil diekspor ke {} ({} vertices)", mesh.name, path, vert_count);
+    println!("[FAST IO] Mesh '{}' berhasil diekspor ke {} ({} vertices)", mesh.name, path_ref.display(), vert_count);
     Ok(())
 }
 
 pub fn import_mesh_fast(path: impl AsRef<Path>) -> Result<Mesh, String> {
-    let file = File::open(path).map_err(|e| format!("Gagal membuka file: {}", e))?;
+    let path_ref = path.as_ref();
+    let file = File::open(path_ref).map_err(|e| format!("Gagal membuka file: {}", e))?;
     let mut reader = BufReader::new(file);
 
     let mut magic = [0u8; 4];
@@ -93,7 +97,7 @@ pub fn import_mesh_fast(path: impl AsRef<Path>) -> Result<Mesh, String> {
         indices.push(u32::from_le_bytes(u32_buf));
     }
 
-    println!("[FAST IO] Mesh berhasil diimpor dari {} ({} vertices)", path.as_ref().display(), vert_count);
+    println!("[FAST IO] Mesh berhasil diimpor dari {} ({} vertices)", path_ref.display(), vert_count);
     Ok(Mesh::new("ImportedMesh", vertices, indices))
 }
 
@@ -104,15 +108,14 @@ mod tests {
     #[test]
     fn static_mesh_roundtrips_position_normal_uv() {
         let path = std::env::temp_dir().join(format!("vtfm_roundtrip_{}.vtfmesh", std::process::id()));
-        let vertices = vec![Vertex {
+        let vertex = Vertex {
             position: [1.0, 2.0, 3.0],
             normal: [0.0, 1.0, 0.0],
             uv: [0.25, 0.75],
             joints: [0; 4],
-            weights: [0.0; 4];
-            3
-        }];
-        let mesh = Mesh::new("Roundtrip", vertices, vec![0u32, 1, 2]);
+            weights: [0.0; 4],
+        };
+        let mesh = Mesh::new("Roundtrip", vec![vertex; 3], vec![0u32, 1, 2]);
 
         export_mesh_fast(&path, &mesh).expect("export static mesh");
         let loaded = import_mesh_fast(&path).expect("import static mesh");
