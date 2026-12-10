@@ -9,13 +9,22 @@
 //!   `glUniformMatrix4fv(..., transpose = false, ...)` dan untuk skin matrix.
 //! - Tipe di file ini juga dipakai modul lain (gles3_mali_backend, gltf_parser,
 //!   skinning, physics, camera, animation, fast_asset_io). API publik yang sudah ada
-//!   dipertahankan; penambahan bersifat aditif dan tidak mengubah tata letak struct.
+//!   dipertahankan; penambahan bersifat aditif dan tidak mengubah tata letak struct
+//!   yang dikonstruksi lewat literal di modul lain (Vertex, CameraComponent,
+//!   RenderComponent, LightComponent, Scene).
+//! - Konvensi kamera: backend melihat `Vec3::ZERO` dari `cam_pos` (lihat
+//!   `Gles3MaliRenderer::begin_pass`). Culling di sini memakai konvensi yang sama.
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::fmt::Write as FmtWrite;
 use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 use std::sync::Arc;
+
+/// Batas jumlah joint skin yang didukung shader (`u_skinMatrices[128]`).
+/// Harus sama dengan `skinning::MAX_BONES`: indeks joint di atas nilai ini akan
+/// membaca di luar array uniform di GPU, jadi disaring saat mesh dibuat.
+pub const MAX_SKIN_JOINTS: usize = 128;
 
 // ============================================================================
 // 1. LOGGING & EVENTS
@@ -93,10 +102,28 @@ impl Color {
     pub const GREEN: Self = Self { r: 0.0, g: 1.0, b: 0.0, a: 1.0 };
     pub const BLUE: Self = Self { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
     pub fn new(r: f32, g: f32, b: f32, a: f32) -> Self { Self { r, g, b, a } }
+    /// Dari komponen 0..255 (nyaman untuk preset UI).
+    pub fn from_rgb8(r: u8, g: u8, b: u8) -> Self { Self::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0) }
+    /// Dari heksadesimal `0xRRGGBB` atau `0xRRGGBBAA`.
+    pub fn from_hex(hex: u32) -> Self {
+        let has_alpha = hex > 0x00FF_FFFF;
+        let (r, g, b, a) = if has_alpha {
+            ((hex >> 24) & 0xFF, (hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF)
+        } else {
+            ((hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF, 0xFF)
+        };
+        Self::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0)
+    }
     /// Warna dengan alpha diganti (untuk material transparan).
     #[inline] pub fn with_alpha(self, a: f32) -> Self { Self { a, ..self } }
     #[inline] pub fn rgb(&self) -> Vec3 { Vec3::new(self.r, self.g, self.b) }
+    #[inline] pub fn to_array(&self) -> [f32; 4] { [self.r, self.g, self.b, self.a] }
     #[inline] pub fn is_finite(&self) -> bool { self.r.is_finite() && self.g.is_finite() && self.b.is_finite() && self.a.is_finite() }
+    /// Interpolasi linear antar warna (`t` dijepit ke [0,1]).
+    pub fn lerp(a: &Self, b: &Self, t: f32) -> Self {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        Self::new(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,10 +132,14 @@ impl Vec2 {
     pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
     pub const ONE: Self = Self { x: 1.0, y: 1.0 };
     pub fn new(x: f32, y: f32) -> Self { Self { x, y } }
+    #[inline] pub fn from_array(v: [f32; 2]) -> Self { Self { x: v[0], y: v[1] } }
+    #[inline] pub fn to_array(&self) -> [f32; 2] { [self.x, self.y] }
     #[inline] pub fn dot(&self, other: &Self) -> f32 { self.x * other.x + self.y * other.y }
     #[inline] pub fn length_squared(&self) -> f32 { self.dot(self) }
     #[inline] pub fn length(&self) -> f32 { self.length_squared().sqrt() }
     #[inline] pub fn is_finite(&self) -> bool { self.x.is_finite() && self.y.is_finite() }
+    /// Vektor tegak lurus 90° (dipakai untuk basis kamera 2D).
+    #[inline] pub fn perp(&self) -> Self { Self::new(-self.y, self.x) }
     pub fn normalize(&mut self) -> &mut Self {
         let len = self.length();
         if len > f32::EPSILON { let inv = 1.0 / len; self.x *= inv; self.y *= inv; }
@@ -136,10 +167,14 @@ impl Vec3 {
     pub const RIGHT: Self = Self { x: 1.0, y: 0.0, z: 0.0 };
     pub fn new(x: f32, y: f32, z: f32) -> Self { Self { x, y, z } }
     pub fn splat(v: f32) -> Self { Self { x: v, y: v, z: v } }
+    #[inline] pub fn from_array(v: [f32; 3]) -> Self { Self { x: v[0], y: v[1], z: v[2] } }
+    #[inline] pub fn to_array(&self) -> [f32; 3] { [self.x, self.y, self.z] }
 
     #[inline] pub fn add(self, other: &Self) -> Self { Self { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z } }
     #[inline] pub fn sub(self, other: &Self) -> Self { Self { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z } }
     #[inline] pub fn mul_scalar(&self, s: f32) -> Self { Self { x: self.x * s, y: self.y * s, z: self.z * s } }
+    /// Perkalian komponen-per-komponen (warna/modulasi).
+    #[inline] pub fn hadamard(&self, other: &Self) -> Self { Self { x: self.x * other.x, y: self.y * other.y, z: self.z * other.z } }
     #[inline] pub fn dot(&self, other: &Self) -> f32 { self.x * other.x + self.y * other.y + self.z * other.z }
     #[inline] pub fn cross(&self, other: &Self) -> Self { Self { x: self.y * other.z - self.z * other.y, y: self.z * other.x - self.x * other.z, z: self.x * other.y - self.y * other.x } }
     #[inline] pub fn length_squared(&self) -> f32 { self.dot(self) }
@@ -171,6 +206,13 @@ impl Vec3 {
         let len_sq = self.length_squared();
         if max_len > 0.0 && len_sq > max_len * max_len { self.mul_scalar(max_len / len_sq.sqrt()) } else { *self }
     }
+    /// Pantulan terhadap normal `n` (harus ternormalisasi).
+    #[inline] pub fn reflect(&self, n: &Self) -> Self { *self - n.mul_scalar(2.0 * self.dot(n)) }
+    /// Proyeksi vektor ini ke arah `onto` (vektor nol menghasilkan ZERO).
+    pub fn project_on(&self, onto: &Self) -> Self {
+        let len_sq = onto.length_squared();
+        if len_sq < 1e-12 { Vec3::ZERO } else { onto.mul_scalar(self.dot(onto) / len_sq) }
+    }
 }
 impl Add for Vec3 { type Output = Self; #[inline] fn add(self, o: Self) -> Self { self.add(&o) } }
 impl Sub for Vec3 { type Output = Self; #[inline] fn sub(self, o: Self) -> Self { self.sub(&o) } }
@@ -199,6 +241,82 @@ impl Quat {
         let half = degrees.to_radians() * 0.5;
         let (s, c) = half.sin_cos();
         Self { x: a.x * s, y: a.y * s, z: a.z * s, w: c }
+    }
+
+    /// Kuaternion rotasi terpendek yang memetakan arah `from` ke `to`.
+    /// Arah nol / berlawanan 180° ditangani tanpa NaN.
+    pub fn from_two_vectors(from: Vec3, to: Vec3) -> Self {
+        let a = from.normalized(); let b = to.normalized();
+        if a.length_squared() < 1e-12 || b.length_squared() < 1e-12 { return Self::IDENTITY; }
+        let d = a.dot(&b);
+        if d > 1.0 - 1e-6 { return Self::IDENTITY; }
+        if d < -1.0 + 1e-6 {
+            // Berlawanan arah: pilih sumbu ortogonal yang stabil sebagai poros 180°.
+            let axis = if a.x.abs() < 0.9 { a.cross(&Vec3::RIGHT) } else { a.cross(&Vec3::UP) };
+            let axis = if axis.length_squared() < 1e-12 { Vec3::UP } else { axis.normalized() };
+            return Self::from_axis_angle(axis, 180.0);
+        }
+        let c = a.cross(&b);
+        Self::new(c.x, c.y, c.z, 1.0 + d).normalized()
+    }
+
+    /// Ekstrak rotasi dari matriks (skala pada kolom dinormalisasi lebih dulu).
+    /// Matriks bercermin (determinan negatif) ditangani dengan membalik kolom Z.
+    pub fn from_mat4(m: &Mat4) -> Self {
+        let d = &m.data;
+        let mut c0 = Vec3::new(d[0], d[1], d[2]);
+        let mut c1 = Vec3::new(d[4], d[5], d[6]);
+        let mut c2 = Vec3::new(d[8], d[9], d[10]);
+        c0.normalize(); c1.normalize(); c2.normalize();
+        if c0.length_squared() < 1e-12 || c1.length_squared() < 1e-12 || c2.length_squared() < 1e-12 {
+            return Self::IDENTITY;
+        }
+        if c0.cross(&c1).dot(&c2) < 0.0 { c2 = c2.neg(); }
+
+        // Baris-baris matriks rotasi (column-major: m[r][c] = data[c*4+r]).
+        let (m00, m01, m02) = (c0.x, c1.x, c2.x);
+        let (m10, m11, m12) = (c0.y, c1.y, c2.y);
+        let (m20, m21, m22) = (c0.z, c1.z, c2.z);
+        let trace = m00 + m11 + m22;
+
+        let q = if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            Self::new((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s)
+        } else if m00 > m11 && m00 > m22 {
+            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+            Self::new(0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s)
+        } else if m11 > m22 {
+            let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+            Self::new((m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s)
+        } else {
+            let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+            Self::new((m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s)
+        };
+        // q dan -q sama-sama valid; pilih tanda w >= 0 agar hasil stabil antar frame.
+        let q = if q.w < 0.0 { q.negated() } else { q };
+        q.normalized()
+    }
+
+    /// Sudut Euler (derajat) dengan urutan yang sama seperti `from_euler_angles`
+    /// (X lalu Y lalu Z; q = qz * qy * qx). Gimbal lock di |sin(y)| ~ 1 memilih z = 0.
+    pub fn to_euler_angles(&self) -> Vec3 {
+        let m = self.to_mat4();
+        // Column-major: m[r][c] = data[c*4+r].
+        let (m00, m10) = (m.data[0], m.data[1]);
+        let (m11, m21) = (m.data[5], m.data[6]);
+        let (m12, m20, m22) = (m.data[9], m.data[2], m.data[10]);
+        let sy = (-m20).clamp(-1.0, 1.0);
+        // Di dekat kutub, asin() kehilangan presisi: kunci ke ±90° agar rumus gimbal
+        // (yang mengasumsikan ey tepat 90°) konsisten saat direkonstruksi.
+        let near_pole = sy.abs() >= 0.999_999;
+        let ey = if near_pole { sy.signum() * PI * 0.5 } else { sy.asin() };
+        let (ex, ez) = if !near_pole {
+            (m21.atan2(m22), m10.atan2(m00))
+        } else {
+            // Gimbal lock: hanya (ex - ez) atau (ex + ez) yang terdefinisi; pilih ez = 0.
+            ((-m12).atan2(m11), 0.0)
+        };
+        Vec3::new(ex.to_degrees(), ey.to_degrees(), ez.to_degrees())
     }
 
     #[inline] pub fn dot(&self, other: &Self) -> f32 { self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w }
@@ -291,6 +409,7 @@ impl Mat4 {
         let yy = r.y*y2; let yz = r.y*z2; let zz = r.z*z2; let wx = r.w*x2; let wy = r.w*y2; let wz = r.w*z2;
         Self { data: [ (1.0-(yy+zz))*s.x, (xy+wz)*s.x, (xz-wy)*s.x, 0.0, (xy-wz)*s.y, (1.0-(xx+zz))*s.y, (yz+wx)*s.y, 0.0, (xz+wy)*s.z, (yz-wx)*s.z, (1.0-(xx+yy))*s.z, 0.0, t.x, t.y, t.z, 1.0 ]}
     }
+    #[inline] pub fn from_trs(t: Vec3, r: Quat, s: Vec3) -> Self { Self::set_trs(t, r, s) }
     #[inline] pub fn from_translation(t: Vec3) -> Self { Self::set_trs(t, Quat::IDENTITY, Vec3::ONE) }
     #[inline] pub fn from_scale(s: Vec3) -> Self { Self::set_trs(Vec3::ZERO, Quat::IDENTITY, s) }
     #[inline] pub fn from_quat(r: Quat) -> Self { Self::set_trs(Vec3::ZERO, r, Vec3::ONE) }
@@ -347,6 +466,19 @@ impl Mat4 {
             (self.data[8]*self.data[8] + self.data[9]*self.data[9] + self.data[10]*self.data[10]).sqrt(),
         )
     }
+    /// Uraikan matriks TRS menjadi (translasi, rotasi, skala).
+    /// Determinan negatif (mirror) dipindahkan ke skala X agar rotasi tetap valid.
+    pub fn decompose(&self) -> (Vec3, Quat, Vec3) {
+        let t = self.get_translation();
+        let mut s = self.get_scale();
+        let det = self.determinant();
+        if det < 0.0 { s.x = -s.x; }
+        if s.x.abs() < 1e-8 || s.y.abs() < 1e-8 || s.z.abs() < 1e-8 {
+            return (t, Quat::IDENTITY, s);
+        }
+        (t, Quat::from_mat4(self), s)
+    }
+
     #[inline] pub fn transpose(&self) -> Self {
         let m = &self.data;
         Self { data: [m[0],m[4],m[8],m[12], m[1],m[5],m[9],m[13], m[2],m[6],m[10],m[14], m[3],m[7],m[11],m[15]] }
@@ -360,6 +492,9 @@ impl Mat4 {
         b00*b11 - b01*b10 + b02*b09 + b03*b08 - b04*b07 + b05*b06
     }
     #[inline] pub fn is_finite(&self) -> bool { self.data.iter().all(|v| v.is_finite()) }
+    #[inline] pub fn is_identity(&self) -> bool {
+        self.data.iter().enumerate().all(|(i, v)| (*v - if i % 5 == 0 { 1.0 } else { 0.0 }).abs() <= 1e-6)
+    }
 
     /// Invers matriks 4x4 (diperlukan untuk Skin Matrix: World * InvBind).
     /// Matriks singular mengembalikan IDENTITY agar pipeline tetap jalan tanpa NaN.
@@ -431,6 +566,12 @@ impl Aabb {
 
     pub fn new(min: Vec3, max: Vec3) -> Self { Self { min, max } }
 
+    /// Dari pusat + setengah-ukuran.
+    pub fn from_center_extents(center: Vec3, half: Vec3) -> Self {
+        let half = half.abs();
+        Self { min: center - half, max: center + half }
+    }
+
     /// Bangun dari titik-titik; nilai non-finite dilewati agar hasilnya tetap valid.
     pub fn from_points<I: IntoIterator<Item = Vec3>>(points: I) -> Self {
         let mut box3 = Self::EMPTY;
@@ -441,12 +582,24 @@ impl Aabb {
     #[inline] pub fn is_empty(&self) -> bool { self.min.x > self.max.x || self.min.y > self.max.y || self.min.z > self.max.z }
     #[inline] pub fn center(&self) -> Vec3 { if self.is_empty() { Vec3::ZERO } else { (self.min + self.max) * 0.5 } }
     #[inline] pub fn extents(&self) -> Vec3 { if self.is_empty() { Vec3::ZERO } else { (self.max - self.min) * 0.5 } }
+    /// Ukuran penuh (max - min).
+    #[inline] pub fn size(&self) -> Vec3 { if self.is_empty() { Vec3::ZERO } else { self.max - self.min } }
+    /// Sumbu terpanjang (dipakai untuk memilih bidang pemisah/LOD).
+    #[inline] pub fn max_extent(&self) -> f32 { let s = self.size(); s.x.max(s.y).max(s.z) }
     pub fn radius(&self) -> f32 { self.extents().length() }
+    /// Radius bola yang melingkupi seluruh kotak (dari pusat AABB).
+    #[inline] pub fn bounding_sphere(&self) -> (Vec3, f32) { (self.center(), self.extents().length()) }
     pub fn union_point(&self, p: Vec3) -> Self { Self { min: self.min.min(&p), max: self.max.max(&p) } }
     pub fn union(&self, other: &Self) -> Self {
         if self.is_empty() { return *other; }
         if other.is_empty() { return *self; }
         Self { min: self.min.min(&other.min), max: self.max.max(&other.max) }
+    }
+    /// Perbesar kotak ke segala arah sebesar `amount`.
+    pub fn expand(&self, amount: f32) -> Self {
+        if self.is_empty() || !amount.is_finite() { return *self; }
+        let e = Vec3::splat(amount.abs());
+        Self { min: self.min - e, max: self.max + e }
     }
     pub fn contains_point(&self, p: Vec3) -> bool {
         !self.is_empty()
@@ -463,6 +616,84 @@ impl Aabb {
             center.z.clamp(self.min.z, self.max.z),
         );
         center.distance_squared(&closest) <= radius * radius
+    }
+    /// Uji AABB-vs-AABB (dipakai untuk broadphase/overlap seleksi).
+    pub fn intersects_aabb(&self, other: &Self) -> bool {
+        if self.is_empty() || other.is_empty() { return false; }
+        self.min.x <= other.max.x && self.max.x >= other.min.x
+            && self.min.y <= other.max.y && self.max.y >= other.min.y
+            && self.min.z <= other.max.z && self.max.z >= other.min.z
+    }
+    /// Kotak baru setelah seluruh 8 sudut ditransformasi (rotasi/skala ikut dihitung).
+    pub fn transformed(&self, m: &Mat4) -> Self {
+        if self.is_empty() { return Self::EMPTY; }
+        let (x0, y0, z0) = (self.min.x, self.min.y, self.min.z);
+        let (x1, y1, z1) = (self.max.x, self.max.y, self.max.z);
+        Self::from_points([
+            m.transform_point(Vec3::new(x0, y0, z0)),
+            m.transform_point(Vec3::new(x1, y0, z0)),
+            m.transform_point(Vec3::new(x0, y1, z0)),
+            m.transform_point(Vec3::new(x1, y1, z0)),
+            m.transform_point(Vec3::new(x0, y0, z1)),
+            m.transform_point(Vec3::new(x1, y0, z1)),
+            m.transform_point(Vec3::new(x0, y1, z1)),
+            m.transform_point(Vec3::new(x1, y1, z1)),
+        ])
+    }
+}
+
+/// Frustum kamera hasil ekstraksi matriks view-projection (Gribb-Hartmann).
+/// Dipakai untuk culling objek di luar layar sebelum draw call dikirim ke GPU.
+#[derive(Debug, Clone, Copy)]
+pub struct Frustum { pub planes: [[f32; 4]; 6] }
+impl Default for Frustum { fn default() -> Self { Self { planes: [[0.0, 0.0, 0.0, 1.0]; 6] } } }
+impl Frustum {
+    /// Frustum "tak terbatas": semua uji bola/AABB lolos (untuk mematikan culling).
+    pub const INFINITE: Self = Self { planes: [[0.0, 0.0, 0.0, 1.0]; 6] };
+
+    /// Ekstrak 6 bidang dari `proj * view`. Urutan: kiri, kanan, bawah, atas, near, far.
+    /// Bidang dinormalisasi agar jarak bersatuan dan toleransi radius konsisten.
+    pub fn from_view_projection(vp: &Mat4) -> Self {
+        let row = |i: usize| [vp.data[i], vp.data[4 + i], vp.data[8 + i], vp.data[12 + i]];
+        let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+        let add = |a: [f32; 4], b: [f32; 4]| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
+        let sub = |a: [f32; 4], b: [f32; 4]| [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+
+        let mut planes = [add(r3, r0), sub(r3, r0), add(r3, r1), sub(r3, r1), add(r3, r2), sub(r3, r2)];
+        for p in planes.iter_mut() {
+            let len = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            if len > 1e-8 {
+                let inv = 1.0 / len;
+                p[0] *= inv; p[1] *= inv; p[2] *= inv; p[3] *= inv;
+            } else {
+                // Bidang rusak tidak boleh meng-cull segalanya: jadikan netral.
+                *p = [0.0, 0.0, 0.0, 1.0];
+            }
+        }
+        Self { planes }
+    }
+
+    /// `true` bila bola masih menyentuh frustum (di luar satu bidang pun berarti tidak terlihat).
+    pub fn contains_sphere(&self, center: Vec3, radius: f32) -> bool {
+        if !center.is_finite() { return false; }
+        let r = if radius.is_finite() { radius.abs() } else { 0.0 };
+        for p in &self.planes {
+            if p[0] * center.x + p[1] * center.y + p[2] * center.z + p[3] < -r { return false; }
+        }
+        true
+    }
+
+    /// Uji AABB memakai "p-vertex" (titik terjauh searah normal bidang).
+    pub fn contains_aabb(&self, a: &Aabb) -> bool {
+        if a.is_empty() { return true; }
+        for p in &self.planes {
+            let (nx, ny, nz, d) = (p[0], p[1], p[2], p[3]);
+            let px = if nx >= 0.0 { a.max.x } else { a.min.x };
+            let py = if ny >= 0.0 { a.max.y } else { a.min.y };
+            let pz = if nz >= 0.0 { a.max.z } else { a.min.z };
+            if nx * px + ny * py + nz * pz + d < 0.0 { return false; }
+        }
+        true
     }
 }
 
@@ -487,16 +718,17 @@ impl Texture {
     #[inline] pub fn is_valid(&self) -> bool { self.width > 0 && self.height > 0 }
 }
 
-/// Vertex 32-byte standar + 2 atribut tambahan untuk skinning.
-/// Tata letak ini dipakai langsung oleh `vertex_attrib_pointer` di backend; jangan diubah urutannya.
+/// Vertex 56-byte: 32 byte atribut dasar (posisi/normal/uv) + 24 byte atribut skinning.
+/// Tata letak ini dipakai langsung oleh `vertex_attrib_pointer` di backend (offset-nya
+/// diambil dari `offset_of!`), jangan diubah urutannya.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
-    pub position: [f32; 3], // 12 bytes
-    pub normal: [f32; 3],   // 12 bytes
-    pub uv: [f32; 2],       // 8 bytes
-    pub joints: [u16; 4],   // 8 bytes (indeks tulang, max 4 per vertex)
-    pub weights: [f32; 4],  // 16 bytes (bobot, total 1.0)
+    pub position: [f32; 3], // offset 0,  12 bytes
+    pub normal: [f32; 3],   // offset 12, 12 bytes
+    pub uv: [f32; 2],       // offset 24,  8 bytes
+    pub joints: [u16; 4],   // offset 32,  8 bytes (indeks tulang, max 4 per vertex)
+    pub weights: [f32; 4],  // offset 40, 16 bytes (bobot, total 1.0)
 }
 impl Vertex {
     /// Vertex statis (tanpa skinning).
@@ -505,8 +737,43 @@ impl Vertex {
     }
     /// Apakah vertex ini benar-benar dipengaruhi tulang (total bobot > 0).
     #[inline] pub fn is_skinned(&self) -> bool { self.weights.iter().sum::<f32>() > 0.0 }
+    /// Total bobot skin (1.0 untuk vertex yang sudah dinormalisasi).
+    #[inline] pub fn total_weight(&self) -> f32 { self.weights.iter().sum() }
+    /// Indeks joint tertinggi yang dipakai, `None` bila vertex statis.
+    pub fn max_joint_index(&self) -> Option<u16> {
+        let mut max_joint = None;
+        for (i, w) in self.weights.iter().enumerate() {
+            if *w > 0.0 { max_joint = Some(max_joint.map_or(self.joints[i], |m: u16| m.max(self.joints[i]))); }
+        }
+        max_joint
+    }
     #[inline] pub fn is_finite(&self) -> bool {
         self.position.iter().all(|v| v.is_finite()) && self.normal.iter().all(|v| v.is_finite()) && self.uv.iter().all(|v| v.is_finite())
+    }
+    /// Normalisasi bobot skin + saring indeks joint di luar kapasitas shader.
+    /// Vertex tanpa bobot (statis) dibiarkan apa adanya.
+    fn sanitize_skinning(&mut self) {
+        let total: f32 = self.weights.iter().sum();
+        if !total.is_finite() || total <= 0.0 {
+            self.joints = [0; 4];
+            self.weights = [0.0; 4];
+            return;
+        }
+        // Bobot negatif/NaN dijadikan nol, lalu seluruh bobot diskalakan agar berjumlah 1.0.
+        let mut valid_total = 0.0;
+        for w in self.weights.iter_mut() {
+            if !w.is_finite() || *w < 0.0 { *w = 0.0; }
+            valid_total += *w;
+        }
+        if valid_total <= 0.0 {
+            self.joints = [0; 4];
+            self.weights = [0.0; 4];
+            return;
+        }
+        let inv = 1.0 / valid_total;
+        for w in self.weights.iter_mut() { *w *= inv; }
+        // Indeks joint >= MAX_SKIN_JOINTS akan membaca di luar array uniform di GPU.
+        for j in self.joints.iter_mut() { if *j as usize >= MAX_SKIN_JOINTS { *j = 0; } }
     }
 }
 
@@ -523,6 +790,8 @@ impl IndexData {
     #[inline] pub fn is_u16(&self) -> bool { matches!(self, IndexData::U16(_)) }
     /// Indeks maksimum (0 bila kosong) — dipakai untuk validasi & pemilihan tipe buffer.
     pub fn max_index(&self) -> u32 { match self { IndexData::U16(v) => v.iter().copied().max().unwrap_or(0) as u32, IndexData::U32(v) => v.iter().copied().max().unwrap_or(0) } }
+    /// Salinan seluruh indeks sebagai u32 (dipakai untuk validasi winding & split mesh).
+    pub fn to_u32_vec(&self) -> Vec<u32> { match self { IndexData::U16(v) => v.iter().map(|i| *i as u32).collect(), IndexData::U32(v) => v.clone() } }
 }
 #[derive(Debug, Clone)] pub struct IndexBuffer { pub data: IndexData, pub usage: BufferUsage }
 impl IndexBuffer {
@@ -532,9 +801,22 @@ impl IndexBuffer {
 }
 
 #[derive(Debug, Clone)]
-pub struct Mesh { pub name: String, pub vertex_buffer: VertexBuffer, pub index_buffer: IndexBuffer, pub bounding_radius: f32 }
+pub struct Mesh {
+    pub name: String,
+    pub vertex_buffer: VertexBuffer,
+    pub index_buffer: IndexBuffer,
+    pub bounding_radius: f32,
+    /// AABB lokal yang dihitung sekali saat mesh dibuat (dipakai untuk culling & framing).
+    /// Tidak ikut berubah bila `vertex_buffer` dimodifikasi manual — panggil
+    /// `recompute_bounds()` setelah mengubah vertex di luar konstruktor.
+    pub local_aabb: Aabb,
+}
 impl Mesh {
-    pub fn new(name: &str, vertices: Vec<Vertex>, indices_u32: Vec<u32>) -> Self {
+    pub fn new(name: &str, mut vertices: Vec<Vertex>, indices_u32: Vec<u32>) -> Self {
+        // Bobot skin dinormalisasi & indeks joint disaring agar shader tidak membaca
+        // di luar `u_skinMatrices[128]` dan vertex tidak "meledak" ke origin.
+        for v in vertices.iter_mut() { v.sanitize_skinning(); }
+
         // Hitung pusat AABB hanya dari vertex finite, lalu radius = jarak terjauh dari pusat itu.
         let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
         let mut max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -543,10 +825,11 @@ impl Mesh {
             min = min.min(&Vec3::new(v.position[0], v.position[1], v.position[2]));
             max = max.max(&Vec3::new(v.position[0], v.position[1], v.position[2]));
         }
-        let bounding_radius = if min.x > max.x {
+        let local_aabb = if min.x > max.x { Aabb::EMPTY } else { Aabb::new(min, max) };
+        let bounding_radius = if local_aabb.is_empty() {
             0.0 // tidak ada vertex valid
         } else {
-            let center = (min + max) * 0.5;
+            let center = local_aabb.center();
             let mut max_r_sq = 0.0f32;
             for v in &vertices {
                 let dx = v.position[0] - center.x; let dy = v.position[1] - center.y; let dz = v.position[2] - center.z;
@@ -558,16 +841,48 @@ impl Mesh {
 
         let max_idx = indices_u32.iter().copied().max().unwrap_or(0);
         let index_data = if max_idx <= u16::MAX as u32 { IndexData::U16(indices_u32.into_iter().map(|i| i as u16).collect()) } else { IndexData::U32(indices_u32) };
-        Self { name: name.to_string(), vertex_buffer: VertexBuffer { usage: BufferUsage::Static, vertices }, index_buffer: IndexBuffer { data: index_data, usage: BufferUsage::Static }, bounding_radius }
+        Self { name: name.to_string(), vertex_buffer: VertexBuffer { usage: BufferUsage::Static, vertices }, index_buffer: IndexBuffer { data: index_data, usage: BufferUsage::Static }, bounding_radius, local_aabb }
     }
 
     #[inline] pub fn vertex_count(&self) -> usize { self.vertex_buffer.vertices.len() }
     #[inline] pub fn triangle_count(&self) -> usize { self.index_buffer.len() / 3 }
     #[inline] pub fn is_empty(&self) -> bool { self.vertex_buffer.vertices.is_empty() || self.index_buffer.is_empty() }
 
-    /// AABB lokal (dihitung ulang dari posisi vertex; O(n) — cache sendiri bila dipanggil per frame).
-    pub fn aabb(&self) -> Aabb {
-        Aabb::from_points(self.vertex_buffer.vertices.iter().map(|v| Vec3::new(v.position[0], v.position[1], v.position[2])))
+    /// AABB lokal (di-cache saat konstruksi; O(1) sehingga aman dipanggil per frame).
+    #[inline] pub fn aabb(&self) -> Aabb { self.local_aabb }
+
+    /// Pusat geometri lokal (pusat AABB). Dipakai sebagai pivot rotasi/kamera.
+    #[inline] pub fn center(&self) -> Vec3 { self.local_aabb.center() }
+
+    /// Hitung ulang AABB + radius setelah vertex diubah manual (mis. hasil edit vertex).
+    pub fn recompute_bounds(&mut self) {
+        self.local_aabb = Aabb::from_points(self.vertex_buffer.vertices.iter().map(|v| Vec3::new(v.position[0], v.position[1], v.position[2])));
+        self.bounding_radius = if self.local_aabb.is_empty() {
+            0.0
+        } else {
+            let c = self.local_aabb.center();
+            self.vertex_buffer.vertices.iter()
+                .map(|v| Vec3::new(v.position[0], v.position[1], v.position[2]).distance(&c))
+                .filter(|d| d.is_finite())
+                .fold(0.0f32, f32::max)
+        };
+    }
+
+    /// Sidik jari geometri 64-bit (FNV-1a). Backend GLES meng-cache buffer GPU
+    /// berdasarkan `name`; hash ini memungkinkan cache yang benar untuk mesh
+    /// berukuran sama tetapi berbeda isi (mis. dua sphere radius berbeda).
+    pub fn content_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |bytes: &[u8]| { for b in bytes { h ^= *b as u64; h = h.wrapping_mul(0x0000_0100_0000_01b3); } };
+        mix(&(self.vertex_count() as u64).to_le_bytes());
+        mix(&(self.index_buffer.len() as u64).to_le_bytes());
+        mix(&self.bounding_radius.to_bits().to_le_bytes());
+        for v in self.vertex_buffer.vertices.iter().take(8).chain(self.vertex_buffer.vertices.iter().rev().take(8)) {
+            mix(&v.position[0].to_bits().to_le_bytes());
+            mix(&v.position[1].to_bits().to_le_bytes());
+            mix(&v.position[2].to_bits().to_le_bytes());
+        }
+        h
     }
 
     /// Radius dunia setelah skala non-seragam (dipakai untuk culling jarak).
@@ -593,6 +908,16 @@ impl Mesh {
             if !v.is_finite() {
                 if issues.len() < 8 { issues.push(format!("vertex {} mengandung nilai non-finite", i)); }
                 else { break; }
+            }
+            // Weight 0 dengan joint tidak nol tidak berbahaya, tetapi weight > 0 dengan
+            // joint di luar kapasitas shader akan membaca uniform di luar batas.
+            if let Some(j) = v.max_joint_index() {
+                if j as usize >= MAX_SKIN_JOINTS && issues.len() < 8 {
+                    issues.push(format!("vertex {} memakai joint {} (maks {})", i, j, MAX_SKIN_JOINTS - 1));
+                }
+            }
+            if v.is_skinned() && (v.total_weight() - 1.0).abs() > 1e-3 && issues.len() < 8 {
+                issues.push(format!("vertex {} total bobot skin {} (harus 1.0)", i, v.total_weight()));
             }
         }
         if !self.bounding_radius.is_finite() {
@@ -640,6 +965,106 @@ impl Mesh {
         }
         Self::new("SpherePrimitive", v, idx)
     }
+
+    /// Silinder tegak pada sumbu Y, dengan tutup atas/bawah (watertight).
+    /// Vertex rim tutup diduplikasi agar normal tutup tetap rata (+Y/-Y).
+    pub fn create_cylinder(radius: f32, height: f32, radial_segments: u32) -> Self {
+        let r = if radius.is_finite() && radius > 0.0 { radius } else { 1.0 };
+        let h = if height.is_finite() && height.abs() > 1e-6 { height.abs() } else { 1.0 };
+        let seg = radial_segments.max(3);
+        let half = h * 0.5;
+        let stride = seg + 1;
+
+        let mut v: Vec<Vertex> = Vec::with_capacity((stride * 4 + 2) as usize);
+        // Sisi: ring atas lalu ring bawah (normal radial), urutan atas->bawah seperti sphere.
+        for y in [half, -half] {
+            for lon in 0..=seg {
+                let phi = (lon as f32) * 2.0 * PI / (seg as f32);
+                let (sp, cp) = phi.sin_cos();
+                v.push(Vertex::new([cp * r, y, sp * r], [cp, 0.0, sp], [lon as f32 / seg as f32, if y > 0.0 { 1.0 } else { 0.0 }]));
+            }
+        }
+        // Rim tutup atas (+Y) dan bawah (-Y), posisi sama tetapi normal rata.
+        for y in [half, -half] {
+            for lon in 0..=seg {
+                let phi = (lon as f32) * 2.0 * PI / (seg as f32);
+                let (sp, cp) = phi.sin_cos();
+                let ny = if y > 0.0 { 1.0 } else { -1.0 };
+                v.push(Vertex::new([cp * r, y, sp * r], [0.0, ny, 0.0], [0.5 + 0.5 * cp, 0.5 + 0.5 * sp * ny]));
+            }
+        }
+        let top_center = v.len() as u32; v.push(Vertex::new([0.0, half, 0.0], [0.0, 1.0, 0.0], [0.5, 0.5]));
+        let bot_center = v.len() as u32; v.push(Vertex::new([0.0, -half, 0.0], [0.0, -1.0, 0.0], [0.5, 0.5]));
+
+        let cap_top = stride * 2; // indeks awal ring rim atas
+        let cap_bot = stride * 3; // indeks awal ring rim bawah
+        let mut idx: Vec<u32> = Vec::with_capacity((seg * 12) as usize);
+        for lon in 0..seg {
+            let (t0, t1) = (lon, lon + 1);
+            let (b0, b1) = (stride + lon, stride + lon + 1);
+            // Sisi: (atas[phi], atas[phi+d], bawah[phi]) menghadap keluar.
+            idx.extend_from_slice(&[t0 as u32, t1 as u32, b0 as u32]);
+            idx.extend_from_slice(&[t1 as u32, b1 as u32, b0 as u32]);
+            // Tutup: kipas dari pusat. Rim +Y diurutkan phi+d -> phi, rim -Y sebaliknya,
+            // supaya normal geometri searah dengan normal vertex (keluar dari silinder).
+            idx.extend_from_slice(&[top_center, cap_top + lon + 1, cap_top + lon]);
+            idx.extend_from_slice(&[bot_center, cap_bot + lon, cap_bot + lon + 1]);
+        }
+        Self::new("CylinderPrimitive", v, idx)
+    }
+
+    /// Kapsul tegak pada sumbu Y: `height` = panjang bagian silinder saja
+    /// (tinggi total = height + 2 * radius). Dibentuk sebagai sapuan profil
+    /// setengah bola + silinder + setengah bola dengan normal analitis.
+    pub fn create_capsule(radius: f32, height: f32, radial_segments: u32, cap_segments: u32) -> Self {
+        let r = if radius.is_finite() && radius > 0.0 { radius } else { 1.0 };
+        let h = if height.is_finite() && height.abs() > 1e-6 { height.abs() } else { r * 0.02 };
+        let seg = radial_segments.max(3);
+        let cap = cap_segments.max(1);
+        let half = h * 0.5;
+        let stride = seg + 1;
+
+        // Daftar ring: (y, sudut polar). Sudut +PI/2 (kutub atas) turun ke -PI/2 (kutub bawah),
+        // sehingga urutan ring sama dengan sphere dan pola indeksnya bisa dipakai ulang.
+        let mut rings: Vec<(f32, f32)> = Vec::with_capacity((2 * cap + 2) as usize);
+        for k in 0..=cap {
+            let ang = PI * 0.5 * (1.0 - k as f32 / cap as f32); // +PI/2 .. 0
+            rings.push((half + r * ang.sin(), ang));
+        }
+        for k in 0..=cap {
+            let ang = -PI * 0.5 * (k as f32 / cap as f32); // 0 .. -PI/2
+            rings.push((-half + r * ang.sin(), ang));
+        }
+
+        let mut v: Vec<Vertex> = Vec::with_capacity((rings.len() as u32 * stride) as usize);
+        let last = rings.len() as f32 - 1.0;
+        for (ri, (y, ang)) in rings.iter().enumerate() {
+            let (sa, ca) = ang.sin_cos(); // ca = cos(ang) >= 0
+            let ring_r = r * ca;
+            for lon in 0..=seg {
+                let phi = (lon as f32) * 2.0 * PI / (seg as f32);
+                let (sp, cp) = phi.sin_cos();
+                v.push(Vertex::new(
+                    [ring_r * cp, *y, ring_r * sp],
+                    [ca * cp, sa, ca * sp],
+                    [lon as f32 / seg as f32, 1.0 - ri as f32 / last],
+                ));
+            }
+        }
+
+        let bands = rings.len() - 1;
+        let last_band = bands as u32 - 1;
+        let mut idx: Vec<u32> = Vec::with_capacity(bands * seg as usize * 6);
+        for lat in 0..bands as u32 {
+            for lon in 0..seg {
+                let f = lat * stride + lon;
+                let s = f + stride;
+                if lat != 0 { idx.extend_from_slice(&[f + 1, s, f]); }
+                if lat != last_band { idx.extend_from_slice(&[f + 1, s + 1, s]); }
+            }
+        }
+        Self::new("CapsulePrimitive", v, idx)
+    }
 }
 
 // ============================================================================
@@ -651,7 +1076,12 @@ impl Mesh {
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum FogType { None, Linear, Exp, Exp2 }
 
 #[derive(Debug, Clone)] pub struct Shader { pub name: String, pub vertex_code: String, pub fragment_code: String, pub ready: bool }
-impl Shader { pub fn new(n: &str, v: &str, f: &str) -> Self { Self { name: n.to_string(), vertex_code: v.to_string(), fragment_code: f.to_string(), ready: true } } }
+impl Shader {
+    pub fn new(n: &str, v: &str, f: &str) -> Self { Self { name: n.to_string(), vertex_code: v.to_string(), fragment_code: f.to_string(), ready: true } }
+    /// Shader yang gagal dikompilasi di backend ditandai tidak siap; objek yang
+    /// memakainya dilewati agar tidak menghasilkan draw call dengan program invalid.
+    pub fn mark_not_ready(&mut self) { self.ready = false; }
+}
 
 #[derive(Debug, Clone)]
 pub struct StandardMaterial { pub name: String, pub shader_name: String, pub diffuse: Color, pub metalness: f32, pub gloss: f32, pub clear_coat: f32, pub sheen: Color, pub iridescence: f32, pub diffuse_map: Option<Arc<Texture>>, pub normal_map: Option<Arc<Texture>>, pub cull: CullMode, pub blend_type: BlendType }
@@ -661,6 +1091,15 @@ impl Default for StandardMaterial {
 impl StandardMaterial {
     /// Material campuran (perlu diurutkan dari jauh ke dekat).
     #[inline] pub fn is_transparent(&self) -> bool { self.blend_type != BlendType::None || self.diffuse.a < 1.0 }
+    /// Apakah ada nilai yang perlu dijepit/dibersihkan sebelum dikirim ke GPU.
+    /// Pemeriksaan murah (tanpa alokasi) supaya bisa dipanggil tiap draw.
+    #[inline] pub fn needs_sanitize(&self) -> bool {
+        !self.metalness.is_finite() || !(0.0..=1.0).contains(&self.metalness)
+            || !self.gloss.is_finite() || !(0.0..=1.0).contains(&self.gloss)
+            || !self.clear_coat.is_finite() || !(0.0..=1.0).contains(&self.clear_coat)
+            || !self.iridescence.is_finite() || !(0.0..=1.0).contains(&self.iridescence)
+            || !self.diffuse.is_finite() || !self.sheen.is_finite()
+    }
     /// Nilai material yang tidak masuk akal dijepit agar shader tidak menghasilkan NaN.
     pub fn sanitized(&self) -> Self {
         let mut m = self.clone();
@@ -669,6 +1108,7 @@ impl StandardMaterial {
         m.clear_coat = if m.clear_coat.is_finite() { m.clear_coat.clamp(0.0, 1.0) } else { 0.0 };
         m.iridescence = if m.iridescence.is_finite() { m.iridescence.clamp(0.0, 1.0) } else { 0.0 };
         if !m.diffuse.is_finite() { m.diffuse = Color::WHITE; }
+        if !m.sheen.is_finite() { m.sheen = Color::BLACK; }
         m
     }
 }
@@ -680,6 +1120,11 @@ impl SceneLightUniform {
     /// Arah cahaya ternormalisasi (aman untuk directional maupun point light).
     pub fn light_direction(&self) -> Vec3 {
         if self.is_directional { self.direction_or_pos.normalized() } else { Vec3::ZERO }
+    }
+    /// Warna x intensitas yang dikirim ke shader.
+    #[inline] pub fn radiance(&self) -> Vec3 {
+        let i = if self.intensity.is_finite() { self.intensity.max(0.0) } else { 0.0 };
+        Vec3::new(self.color.r, self.color.g, self.color.b).mul_scalar(i)
     }
 }
 
@@ -696,12 +1141,31 @@ pub struct FrameStats {
     pub state_changes: u32,
     pub culled_entities: u32,
     pub triangles_rendered: usize,
+    /// Entitas yang benar-benar dikirim ke backend (setelah culling & validasi).
+    pub visible_entities: u32,
+    /// Draw yang dilewati karena shader belum siap / material invalid.
+    pub skipped_draws: u32,
 }
 
-pub struct GraphicsDevice { pub backend: GraphicsBackend, pub width: u32, pub height: u32, pub samples: u32, pub afbc_enabled: bool, pub astc_supported: bool, pub supports_clustered_lighting: bool, pub draw_calls: u32, pub state_changes: u32, pub culled_entities: u32, pub triangles_rendered: usize, active_shader: Option<String>, active_blend: Option<BlendType>, active_cull: Option<CullMode> }
+pub struct GraphicsDevice { pub backend: GraphicsBackend, pub width: u32, pub height: u32, pub samples: u32, pub afbc_enabled: bool, pub astc_supported: bool, pub supports_clustered_lighting: bool, pub frustum_culling: bool, pub draw_calls: u32, pub state_changes: u32, pub culled_entities: u32, pub triangles_rendered: usize, pub visible_entities: u32, pub skipped_draws: u32, active_shader: Option<String>, active_blend: Option<BlendType>, active_cull: Option<CullMode> }
 impl GraphicsDevice {
-    pub fn new(b: GraphicsBackend, w: u32, h: u32) -> Self { Self { backend: b, width: w, height: h, samples: 2, afbc_enabled: true, astc_supported: true, supports_clustered_lighting: b==GraphicsBackend::Vulkan, draw_calls: 0, state_changes: 0, culled_entities: 0, triangles_rendered: 0, active_shader: None, active_blend: None, active_cull: None } }
-    pub fn begin_render_pass(&mut self, _c: Option<Color>) { self.draw_calls=0; self.state_changes=0; self.culled_entities=0; self.triangles_rendered=0; self.active_shader=None; self.active_blend=None; self.active_cull=None; }
+    pub fn new(b: GraphicsBackend, w: u32, h: u32) -> Self {
+        Self {
+            backend: b, width: w.max(1), height: h.max(1), samples: 2, afbc_enabled: true, astc_supported: true,
+            supports_clustered_lighting: b == GraphicsBackend::Vulkan, frustum_culling: true,
+            draw_calls: 0, state_changes: 0, culled_entities: 0, triangles_rendered: 0, visible_entities: 0, skipped_draws: 0,
+            active_shader: None, active_blend: None, active_cull: None,
+        }
+    }
+    /// Ukuran viewport (aspek dipakai untuk frustum culling di core).
+    /// Panggil ini saat surface Android berubah ukuran agar culling ikut menyesuaikan.
+    pub fn set_viewport(&mut self, w: u32, h: u32) { self.width = w.max(1); self.height = h.max(1); }
+    #[inline] pub fn aspect(&self) -> f32 { self.width as f32 / self.height.max(1) as f32 }
+    pub fn begin_render_pass(&mut self, _c: Option<Color>) {
+        self.draw_calls = 0; self.state_changes = 0; self.culled_entities = 0; self.triangles_rendered = 0;
+        self.visible_entities = 0; self.skipped_draws = 0;
+        self.active_shader = None; self.active_blend = None; self.active_cull = None;
+    }
     pub fn record_draw_call(&mut self, m: &Mesh, mat: &StandardMaterial, s: &Shader, _sc: &Scene, _wm: &Mat4) {
         self.draw_calls+=1; self.triangles_rendered+=m.index_buffer.len()/3;
         if self.active_shader.as_deref()!=Some(s.name.as_str()) { self.active_shader=Some(s.name.clone()); self.state_changes+=1; }
@@ -710,7 +1174,10 @@ impl GraphicsDevice {
     }
     /// Snapshot statistik frame berjalan.
     #[inline] pub fn stats(&self) -> FrameStats {
-        FrameStats { draw_calls: self.draw_calls, state_changes: self.state_changes, culled_entities: self.culled_entities, triangles_rendered: self.triangles_rendered }
+        FrameStats {
+            draw_calls: self.draw_calls, state_changes: self.state_changes, culled_entities: self.culled_entities,
+            triangles_rendered: self.triangles_rendered, visible_entities: self.visible_entities, skipped_draws: self.skipped_draws,
+        }
     }
     /// Rasio piksel efektif vs resolusi (berguna saat memantau dynamic resolution).
     #[inline] pub fn pixel_count(&self) -> u64 { (self.width as u64) * (self.height as u64) }
@@ -738,6 +1205,16 @@ impl InputSystem {
     pub fn is_mouse_pressed(&self, b: MouseButton) -> bool { self.mouse_buttons.contains(&b) }
     pub fn set_pad_button(&mut self, b: PadButton, p: bool) { if p { self.pad_buttons.insert(b); } else { self.pad_buttons.remove(&b); } }
     pub fn is_pad_pressed(&self, b: PadButton) -> bool { self.pad_buttons.contains(&b) }
+    /// Pindahkan kursor dan akumulasikan `mouse_delta` (dipakai orbit kamera).
+    /// Delta dikumpulkan dalam satu frame lalu direset oleh `begin_frame`.
+    pub fn set_mouse_position(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() { return; }
+        let p = Vec2::new(x, y);
+        self.mouse_delta += p - self.mouse_pos;
+        self.mouse_pos = p;
+    }
+    /// Tambahkan putaran roda (zoom) pada frame berjalan.
+    pub fn add_wheel(&mut self, delta: f32) { if delta.is_finite() { self.wheel_delta += delta; } }
     /// Vektor WASD ternormalisasi (panjang maksimum 1, diagonal tidak lebih cepat).
     pub fn movement_axis(&self) -> Vec2 {
         let mut x = 0.0; let mut y = 0.0;
@@ -748,7 +1225,10 @@ impl InputSystem {
         Vec2::new(x, y).normalized()
     }
     /// Lepas semua tombol (dipakai saat aplikasi kehilangan fokus, mis. onPause Android).
-    pub fn release_all(&mut self) { self.keys_down.clear(); self.mouse_buttons.clear(); self.pad_buttons.clear(); self.mouse_delta = Vec2::ZERO; self.wheel_delta = 0.0; }
+    pub fn release_all(&mut self) {
+        self.keys_down.clear(); self.mouse_buttons.clear(); self.pad_buttons.clear();
+        self.pad_left_stick = Vec2::ZERO; self.mouse_delta = Vec2::ZERO; self.wheel_delta = 0.0;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum DistanceModel { Linear, Inverse, Exponential }
@@ -768,6 +1248,9 @@ pub struct SoundManager { pub master_volume: f32, pub listener_position: Vec3, p
 impl Default for SoundManager { fn default() -> Self { Self::new() } }
 impl SoundManager {
     pub fn new() -> Self { Self { master_volume: 1.0, listener_position: Vec3::ZERO, active_sounds: Vec::new() } }
+    /// Posisi pendengar (biasanya kamera). Tidak ditimpa otomatis kecuali pemanggil
+    /// memakai listener kamera lewat `Application::update`.
+    #[inline] pub fn set_listener(&mut self, position: Vec3) { if position.is_finite() { self.listener_position = position; } }
     pub fn play_sound_3d(&mut self, s: SoundAsset, p: Vec3, l: bool) { let mut i = SoundInstance3D::new(s, p); i.loop_sound = l; self.active_sounds.push(i); }
     pub fn update(&mut self, dt: f32) {
         let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
@@ -792,17 +1275,37 @@ impl SoundManager {
 impl Default for CameraComponent { fn default() -> Self { Self { fov: 45.0, far_clip: 100.0, clear_color: Some(Color::new(0.08,0.1,0.14,1.0)) } } }
 impl CameraComponent {
     /// Matriks proyeksi untuk aspek layar tertentu (parameter dijepit di mat4_perspective_gl).
-    #[inline] pub fn projection_matrix(&self, aspect: f32) -> Mat4 { mat4_perspective_gl(self.fov, aspect, 0.1, self.far_clip) }
+    #[inline] pub fn projection_matrix(&self, aspect: f32) -> Mat4 { mat4_perspective_gl(self.fov, aspect, NEAR_CLIP, self.far_clip) }
     /// Matriks view untuk posisi mata + target. Konvensi engine: kamera melihat target,
     /// sumbu -Z kamera mengarah ke target.
     #[inline] pub fn view_matrix(&self, eye: Vec3, target: Vec3) -> Mat4 { Mat4::look_at(eye, target, Vec3::UP) }
 }
+
+/// Jarak near clip yang dipakai backend GLES (`begin_pass` memakai 0.1).
+pub const NEAR_CLIP: f32 = 0.1;
 
 #[derive(Debug, Clone)] pub struct RenderComponent { pub mesh: Arc<Mesh>, pub material: StandardMaterial, pub cast_shadows: bool, pub skin_matrices: Vec<Mat4> }
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum LightType { Directional, Omni, Spot }
 #[derive(Debug, Clone)] pub struct LightComponent { pub light_type: LightType, pub color: Color, pub intensity: f32, pub range: f32, pub cast_shadows: bool }
 pub struct Scene { pub ambient_light: Color, pub fog_type: FogType, pub fog_color: Color, pub fog_density: f32, pub skybox_intensity: f32 }
 impl Default for Scene { fn default() -> Self { Self { ambient_light: Color::new(0.2,0.2,0.25,1.0), fog_type: FogType::None, fog_color: Color::BLACK, fog_density: 0.01, skybox_intensity: 1.0 } } }
+impl Scene {
+    /// Faktor kabut 0..1 untuk jarak tertentu; rumusnya identik dengan fragment shader
+    /// sehingga nilai di CPU (mis. fade audio/particle) konsisten dengan yang digambar.
+    pub fn fog_factor(&self, distance: f32) -> f32 {
+        if self.fog_type == FogType::None || !distance.is_finite() { return 1.0; }
+        let density = if self.fog_density.is_finite() { self.fog_density.max(0.0) } else { 0.0 };
+        match self.fog_type {
+            FogType::None => 1.0,
+            FogType::Linear => (1.0 - distance * density).clamp(0.0, 1.0),
+            FogType::Exp => (-distance * density).exp().clamp(0.0, 1.0),
+            FogType::Exp2 => {
+                let d = distance * density;
+                (-d * d * 1.442_695).exp().clamp(0.0, 1.0)
+            }
+        }
+    }
+}
 
 pub struct Entity { pub id: u64, pub name: String, pub position: Vec3, pub rotation: Quat, pub scale: Vec3, pub enabled: bool, pub camera: Option<CameraComponent>, pub render: Option<RenderComponent>, pub light: Option<LightComponent> }
 impl Entity {
@@ -811,23 +1314,55 @@ impl Entity {
     /// Transform lokal dibangun dari TRS lalu dipakai untuk menempatkan titik lokal ke dunia.
     #[inline] pub fn local_to_world(&self, p: Vec3) -> Vec3 { self.get_world_transform().transform_point(p) }
     #[inline] pub fn is_renderable(&self) -> bool { self.enabled && self.render.is_some() }
+    /// Arah pandang objek (-Z lokal) di ruang dunia.
+    #[inline] pub fn forward(&self) -> Vec3 { self.rotation.transform_vector(Vec3::FORWARD).normalized() }
+    /// Putar objek agar -Z lokal mengarah ke `target` (dipakai kamera & lampu sorot).
+    pub fn look_at(&mut self, target: Vec3) {
+        let dir = target - self.position;
+        if dir.length_squared() < 1e-12 { return; }
+        self.rotation = Quat::from_two_vectors(Vec3::FORWARD, dir);
+    }
     /// Radius bola dunia (mesh radius x skala terbesar), atau None bila bukan objek render.
     pub fn world_bounding_radius(&self) -> Option<f32> {
         self.render.as_ref().map(|r| r.mesh.world_bounding_radius(self.scale))
     }
+    /// Pusat geometri di ruang dunia (pusat AABB lokal yang ikut transformasi).
+    pub fn world_center(&self) -> Vec3 {
+        match self.render.as_ref() {
+            Some(rc) if !rc.mesh.local_aabb.is_empty() => self.get_world_transform().transform_point(rc.mesh.local_aabb.center()),
+            _ => self.position,
+        }
+    }
+    /// AABB dunia hasil transformasi seluruh sudut (untuk culling/pemilihan presisi).
+    pub fn world_aabb(&self) -> Aabb {
+        match self.render.as_ref() {
+            Some(rc) => rc.mesh.local_aabb.transformed(&self.get_world_transform()),
+            None => Aabb::new(self.position, self.position),
+        }
+    }
     /// Jarak maksimum yang masih terlihat dari `cam_pos` terhadap far clip kamera.
     pub fn is_within_far_clip(&self, cam_pos: Vec3, far_clip: f32) -> bool {
         match self.world_bounding_radius() {
-            Some(radius) => { let max_dist = far_clip.max(0.0) + radius; self.position.distance_squared(&cam_pos) <= max_dist * max_dist }
+            Some(radius) => {
+                let max_dist = far_clip.max(0.0) + radius;
+                self.world_center().distance_squared(&cam_pos) <= max_dist * max_dist
+            }
             None => true,
         }
     }
 }
 
+/// Satu entri antrean gambar: kunci urutan sudah dihitung sekali agar comparator
+/// tidak perlu membandingkan string (deterministik & murah).
+#[derive(Debug, Clone, Copy)]
+struct DrawItem { entity_index: usize, blend: BlendType, shader_rank: u32, dist_sq: f32, entity_id: u64 }
+
 pub struct Application {
     pub graphics_device: GraphicsDevice, pub input: InputSystem, pub sound_manager: SoundManager,
     pub scene: Scene, pub events: EventHandler, pub shaders: HashMap<String, Shader>,
-    pub entities: Vec<Entity>, render_queue: Vec<(usize, f32)>, next_entity_id: u64, pub time: f32,
+    pub entities: Vec<Entity>, render_queue: Vec<DrawItem>, shader_ranks: HashMap<String, u32>, next_entity_id: u64, pub time: f32,
+    /// Jumlah frame yang sudah dirender (dipakai untuk animasi berbasis frame).
+    pub frame_count: u64,
     /// Buffer payload event "update" yang dipakai ulang agar tidak alokasi tiap frame.
     update_payload: String,
 }
@@ -835,7 +1370,7 @@ pub struct Application {
 impl Application {
     pub fn new(backend: GraphicsBackend, width: u32, height: u32) -> Self {
         let mut app = Self {
-            graphics_device: GraphicsDevice::new(backend, width, height), input: InputSystem::new(), sound_manager: SoundManager::new(), scene: Scene::default(), events: EventHandler::new(), shaders: HashMap::new(), entities: Vec::new(), render_queue: Vec::with_capacity(64), next_entity_id: 1, time: 0.0, update_payload: String::with_capacity(32),
+            graphics_device: GraphicsDevice::new(backend, width, height), input: InputSystem::new(), sound_manager: SoundManager::new(), scene: Scene::default(), events: EventHandler::new(), shaders: HashMap::new(), entities: Vec::new(), render_queue: Vec::with_capacity(64), shader_ranks: HashMap::new(), next_entity_id: 1, time: 0.0, frame_count: 0, update_payload: String::with_capacity(32),
         };
 
         // Vertex Shader dengan dukungan SKINNING (up to 128 bones)
@@ -898,11 +1433,13 @@ impl Application {
     }
 
     pub fn create_entity(&mut self, name: &str) -> Entity { let id = self.next_entity_id; self.next_entity_id += 1; Entity::new(id, name) }
-    pub fn add_entity(&mut self, entity: Entity) { self.entities.push(entity); }
+    /// Tambahkan entitas dan kembalikan id-nya (id berguna untuk relasi/undo).
+    pub fn add_entity(&mut self, entity: Entity) -> u64 { let id = entity.id; self.entities.push(entity); id }
     #[inline] pub fn entity_count(&self) -> usize { self.entities.len() }
     pub fn find_entity(&self, name: &str) -> Option<&Entity> { self.entities.iter().find(|e| e.name == name) }
     pub fn find_entity_mut(&mut self, name: &str) -> Option<&mut Entity> { self.entities.iter_mut().find(|e| e.name == name) }
     pub fn entity_by_id(&self, id: u64) -> Option<&Entity> { self.entities.iter().find(|e| e.id == id) }
+    pub fn entity_by_id_mut(&mut self, id: u64) -> Option<&mut Entity> { self.entities.iter_mut().find(|e| e.id == id) }
     /// Hapus entitas berdasarkan id. `true` bila ada yang terhapus.
     pub fn remove_entity(&mut self, id: u64) -> bool {
         let before = self.entities.len();
@@ -911,18 +1448,33 @@ impl Application {
     }
     pub fn clear_entities(&mut self) { self.entities.clear(); }
 
+    /// Kamera aktif pertama (entitas enabled dengan CameraComponent).
+    pub fn active_camera(&self) -> Option<(&Entity, &CameraComponent)> {
+        self.entities.iter().filter(|e| e.enabled).find_map(|e| e.camera.as_ref().map(|c| (e, c)))
+    }
+    /// Posisi kamera aktif; `None` bila scene belum punya kamera.
+    pub fn active_camera_position(&self) -> Option<Vec3> { self.active_camera().map(|(e, _)| e.position) }
+    /// Samakan ukuran viewport core dengan surface backend (memengaruhi frustum culling).
+    pub fn set_viewport_size(&mut self, width: u32, height: u32) { self.graphics_device.set_viewport(width, height); }
+
     pub fn update(&mut self, dt: f32) {
         // dt negatif/NaN (mis. setelah context loss) tidak boleh merusak animasi.
         let dt = if dt.is_finite() && dt > 0.0 { dt.min(0.25) } else { 0.0 };
         self.input.begin_frame();
         self.time += dt;
+        self.frame_count = self.frame_count.wrapping_add(1);
         self.update_payload.clear();
         let _ = write!(self.update_payload, "dt={:.4}", dt);
         self.events.fire("update", &self.update_payload);
-        self.sound_manager.listener_position = Vec3::ZERO;
+        // Pendengar audio mengikuti kamera aktif; sebelumnya nilai ini selalu
+        // dipaksa ke origin sehingga semua suara 3D terdengar dari titik nol.
+        if let Some(cam_pos) = self.active_camera_position() { self.sound_manager.listener_position = cam_pos; }
         self.sound_manager.update(dt);
     }
 
+    /// Urutan gambar: opaque lebih dulu (dikelompokkan per shader lalu jarak), baru
+    /// transparan dari jauh ke dekat. Kunci urutan memakai `entity_id` sebagai
+    /// tiebreak agar hasilnya deterministik antar frame dan antar platform.
     pub fn render_with<B: RenderBackend>(&mut self, backend: &mut B) {
         self.events.fire("prerender", "");
 
@@ -952,62 +1504,108 @@ impl Application {
         self.graphics_device.begin_render_pass(clear_color);
         backend.begin_pass(clear_color, cam_pos, fov, far_clip, self.scene.ambient_light, primary_light);
 
-        // --- Kumpulkan objek yang lolos uji jarak (kasar tapi murah, tanpa frustum AABB) ---
+        // --- Frustum untuk culling. Backend membangun view `look_at(cam, ZERO, UP)`
+        // (gles3_mali_backend.rs:228) dan proyeksi dengan aspek surface; core memakai
+        // konvensi sama. Aspek diberi kelonggaran supaya beda ukuran surface vs
+        // `graphics_device` tidak memotong objek di tepi layar.
+        let frustum = if self.graphics_device.frustum_culling {
+            let view = Mat4::look_at(cam_pos, Vec3::ZERO, Vec3::UP);
+            let proj = mat4_perspective_gl(fov, self.cull_aspect(), NEAR_CLIP, far_clip);
+            Frustum::from_view_projection(&mat4_mul(&proj, &view))
+        } else {
+            Frustum::INFINITE
+        };
+
+        // --- Kumpulkan objek yang lolos uji jarak + frustum ---
         self.render_queue.clear();
+        self.shader_ranks.clear();
         for (idx, entity) in self.entities.iter().enumerate() {
             if !entity.enabled { continue; }
             let Some(render_comp) = entity.render.as_ref() else { continue };
             if render_comp.mesh.index_buffer.is_empty() { continue; }
             if render_comp.material.cull == CullMode::FrontAndBack { self.graphics_device.culled_entities += 1; continue; }
+
             let world_radius = render_comp.mesh.world_bounding_radius(entity.scale);
             let max_dist = far_clip + world_radius;
-            let dist_sq = entity.position.distance_squared(&cam_pos);
-            if dist_sq.is_finite() && dist_sq <= max_dist * max_dist {
-                self.render_queue.push((idx, dist_sq));
-            } else {
+            let center = entity.world_center();
+            let dist_sq = center.distance_squared(&cam_pos);
+            // Uji jarak murah dulu (menolak objek di luar far clip), lalu frustum.
+            if !dist_sq.is_finite() || dist_sq > max_dist * max_dist || !frustum.contains_sphere(center, world_radius) {
                 self.graphics_device.culled_entities += 1;
+                continue;
             }
+
+            let shader_name = render_comp.material.shader_name.as_str();
+            // `.copied()` mengakhiri pinjaman sebelum insert, jadi tidak ada String
+            // baru yang dialokasikan untuk shader yang sudah dikenal.
+            let shader_rank = match self.shader_ranks.get(shader_name).copied() {
+                Some(rank) => rank,
+                None => {
+                    let rank = self.shader_ranks.len() as u32;
+                    self.shader_ranks.insert(shader_name.to_string(), rank);
+                    rank
+                }
+            };
+            let blend = if render_comp.material.is_transparent() { render_comp.material.blend_type.max(BlendType::Normal) } else { BlendType::None };
+            self.render_queue.push(DrawItem { entity_index: idx, blend, shader_rank, dist_sq, entity_id: entity.id });
         }
 
         // Urutan gambar: opaque dulu (dekat -> jauh, memaksimalkan early-Z), lalu material
         // transparan dari jauh -> dekat. Shader yang sama dikelompokkan agar state change minim.
-        {
-            let entities = &self.entities;
-            self.render_queue.sort_unstable_by(|&(idx_a, dist_a), &(idx_b, dist_b)| {
-                let mat_a = entities[idx_a].render.as_ref().map(|r| &r.material);
-                let mat_b = entities[idx_b].render.as_ref().map(|r| &r.material);
-                let (blend_a, blend_b) = (mat_a.map(|m| m.blend_type).unwrap_or(BlendType::None), mat_b.map(|m| m.blend_type).unwrap_or(BlendType::None));
-                let (shader_a, shader_b) = (mat_a.map(|m| m.shader_name.as_str()).unwrap_or(""), mat_b.map(|m| m.shader_name.as_str()).unwrap_or(""));
-                blend_a.cmp(&blend_b)
-                    .then_with(|| shader_a.cmp(shader_b))
-                    .then_with(|| {
-                        if blend_a != BlendType::None { dist_b.partial_cmp(&dist_a).unwrap_or(std::cmp::Ordering::Equal) }
-                        else { dist_a.partial_cmp(&dist_b).unwrap_or(std::cmp::Ordering::Equal) }
-                    })
-            });
-        }
+        self.render_queue.sort_by(|a, b| {
+            a.blend.cmp(&b.blend)
+                .then_with(|| a.shader_rank.cmp(&b.shader_rank))
+                .then_with(|| {
+                    if a.blend != BlendType::None { b.dist_sq.partial_cmp(&a.dist_sq).unwrap_or(std::cmp::Ordering::Equal) }
+                    else { a.dist_sq.partial_cmp(&b.dist_sq).unwrap_or(std::cmp::Ordering::Equal) }
+                })
+                .then_with(|| a.entity_id.cmp(&b.entity_id))
+        });
 
         let queue = std::mem::take(&mut self.render_queue);
-        for &(idx, _) in &queue {
-            let Some(entity) = self.entities.get(idx) else { continue };
+        for item in &queue {
+            let Some(entity) = self.entities.get(item.entity_index) else { continue };
             let Some(render_comp) = entity.render.as_ref() else { continue };
             let world_mat = entity.get_world_transform();
             if !world_mat.is_finite() { continue; }
+
+            // Shader yang belum siap (gagal compile) tidak boleh dipakai; `FallbackUnlit`
+            // hanya dipakai bila shader yang diminta benar-benar tidak terdaftar.
             let shader = match self.shaders.get(&render_comp.material.shader_name) {
-                Some(s) => s,
-                None => match self.shaders.get("FallbackUnlit") {
-                    Some(s) => s,
-                    None => continue,
-                },
+                Some(s) if s.ready => Some(s),
+                Some(_) => None,
+                None => self.shaders.get("FallbackUnlit").filter(|s| s.ready),
             };
-            self.graphics_device.record_draw_call(&render_comp.mesh, &render_comp.material, shader, &self.scene, &world_mat);
-            backend.execute_draw(&render_comp.mesh, &render_comp.material, shader, &self.scene, &world_mat, &render_comp.skin_matrices);
+            let Some(shader) = shader else { self.graphics_device.skipped_draws += 1; continue };
+
+            // Material dengan nilai NaN/out-of-range dijepit sebelum masuk uniform.
+            let sanitized;
+            let material = if render_comp.material.needs_sanitize() {
+                sanitized = render_comp.material.sanitized();
+                &sanitized
+            } else {
+                &render_comp.material
+            };
+
+            self.graphics_device.visible_entities += 1;
+            self.graphics_device.record_draw_call(&render_comp.mesh, material, shader, &self.scene, &world_mat);
+            backend.execute_draw(&render_comp.mesh, material, shader, &self.scene, &world_mat, &render_comp.skin_matrices);
         }
         self.render_queue = queue;
         self.render_queue.clear();
+        self.shader_ranks.clear();
 
         backend.end_pass();
         self.events.fire("postrender", "");
+    }
+
+    /// Aspek untuk frustum culling. Diberi kelonggaran 1.3x karena backend memakai
+    /// aspek surface EGL yang bisa berbeda dari `graphics_device` (mis. 20:9 vs 16:9);
+    /// tanpa kelonggaran, objek di tepi kiri/kanan layar bisa ikut ter-cull.
+    #[inline]
+    fn cull_aspect(&self) -> f32 {
+        let aspect = self.graphics_device.aspect();
+        if aspect.is_finite() && aspect > 0.0 { aspect * 1.3 } else { 1.3 }
     }
 }
 
@@ -1051,6 +1649,20 @@ mod tests {
         fn begin_pass(&mut self, _: Option<Color>, _: Vec3, _: f32, _: f32, _: Color, _: SceneLightUniform) {}
         fn execute_draw(&mut self, mesh: &Mesh, _: &StandardMaterial, _: &Shader, _: &Scene, _: &Mat4, _: &[Mat4]) { self.draws.push(mesh.name.clone()); }
         fn end_pass(&mut self) {}
+    }
+
+    /// Kamera di +Z menghadap origin, sama seperti konfigurasi backend Android.
+    fn app_with_camera(fov: f32, far_clip: f32) -> Application {
+        let mut app = Application::new(GraphicsBackend::GLES3, 640, 360);
+        let mut cam = app.create_entity("cam");
+        cam.position = Vec3::new(0.0, 0.0, 5.0);
+        cam.camera = Some(CameraComponent { fov, far_clip, clear_color: None });
+        app.add_entity(cam);
+        app
+    }
+
+    fn tri_mesh(name: &str) -> Arc<Mesh> {
+        Arc::new(Mesh::new(name, vec![Vertex::new([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0]); 3], vec![0, 1, 2]))
     }
 
     #[test]
@@ -1203,7 +1815,7 @@ mod tests {
         assert!(mesh.validate().is_empty(), "primitive box harus valid: {:?}", mesh.validate());
 
         let v = &mesh.vertex_buffer.vertices;
-        let idx: Vec<u32> = match &mesh.index_buffer.data { IndexData::U16(d) => d.iter().map(|x| *x as u32).collect(), IndexData::U32(d) => d.clone() };
+        let idx = mesh.index_buffer.data.to_u32_vec();
         for t in idx.chunks(3) {
             let (a, b, c) = (v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]);
             let pa = Vec3::new(a.position[0], a.position[1], a.position[2]);
@@ -1222,7 +1834,7 @@ mod tests {
         assert!(mesh.validate().is_empty(), "primitive sphere harus valid: {:?}", mesh.validate());
 
         let v = &mesh.vertex_buffer.vertices;
-        let idx: Vec<u32> = match &mesh.index_buffer.data { IndexData::U16(d) => d.iter().map(|x| *x as u32).collect(), IndexData::U32(d) => d.clone() };
+        let idx = mesh.index_buffer.data.to_u32_vec();
         for t in idx.chunks(3) {
             let (a, b, c) = (v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]);
             let pa = Vec3::new(a.position[0], a.position[1], a.position[2]);
@@ -1271,10 +1883,7 @@ mod tests {
 
     #[test]
     fn render_culls_entities_beyond_far_clip() {
-        let mut app = Application::new(GraphicsBackend::GLES3, 640, 360);
-        let mut cam = app.create_entity("cam");
-        cam.camera = Some(CameraComponent { fov: 45.0, far_clip: 10.0, clear_color: None });
-        app.add_entity(cam);
+        let mut app = app_with_camera(45.0, 10.0);
 
         let mut near = app.create_entity("near");
         near.position = Vec3::new(0.0, 0.0, 2.0);
@@ -1295,20 +1904,17 @@ mod tests {
 
     #[test]
     fn render_draws_opaque_before_transparent() {
-        let mut app = Application::new(GraphicsBackend::GLES3, 640, 360);
-        let mut cam = app.create_entity("cam");
-        cam.camera = Some(CameraComponent::default());
-        app.add_entity(cam);
+        let mut app = app_with_camera(45.0, 100.0);
 
         // Transparan lebih dekat, opaque lebih jauh: opaque tetap harus digambar lebih dulu.
         let mut glass = app.create_entity("glass");
         glass.position = Vec3::new(0.0, 0.0, 1.0);
-        glass.render = Some(RenderComponent { mesh: Arc::new(Mesh::new("glass", vec![Vertex::new([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0]); 3], vec![0, 1, 2])), material: StandardMaterial { blend_type: BlendType::Normal, ..Default::default() }, cast_shadows: false, skin_matrices: Vec::new() });
+        glass.render = Some(RenderComponent { mesh: tri_mesh("glass"), material: StandardMaterial { blend_type: BlendType::Normal, ..Default::default() }, cast_shadows: false, skin_matrices: Vec::new() });
         app.add_entity(glass);
 
         let mut wall = app.create_entity("wall");
         wall.position = Vec3::new(0.0, 0.0, -3.0);
-        wall.render = Some(RenderComponent { mesh: Arc::new(Mesh::new("wall", vec![Vertex::new([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0]); 3], vec![0, 1, 2])), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
+        wall.render = Some(RenderComponent { mesh: tri_mesh("wall"), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
         app.add_entity(wall);
 
         let mut backend = RecordingBackend { draws: Vec::new() };
@@ -1364,5 +1970,428 @@ mod tests {
         e.position = Vec3::new(0.0, 0.0, 100.0);
         assert!(!e.is_within_far_clip(Vec3::ZERO, 10.0));
         assert!(e.local_to_world(Vec3::ZERO).z > 99.0);
+    }
+
+    // ------------------------------------------------------------------
+    // Culling & render pipeline
+    // ------------------------------------------------------------------
+    #[test]
+    fn frustum_rejects_objects_behind_the_camera() {
+        let eye = Vec3::new(0.0, 0.0, 5.0);
+        let view = Mat4::look_at(eye, Vec3::ZERO, Vec3::UP);
+        let proj = mat4_perspective_gl(45.0, 16.0 / 9.0, NEAR_CLIP, 100.0);
+        let frustum = Frustum::from_view_projection(&mat4_proj_view(&proj, &view));
+
+        assert!(frustum.contains_sphere(Vec3::ZERO, 1.0), "objek di depan kamera harus lolos");
+        assert!(!frustum.contains_sphere(Vec3::new(0.0, 0.0, 20.0), 0.5), "objek di belakang kamera harus ter-cull");
+        assert!(frustum.contains_sphere(Vec3::new(0.0, 0.0, 20.0), 30.0), "bola besar yang menembus frustum harus lolos");
+    }
+
+    #[test]
+    fn frustum_rejects_objects_far_outside_the_field_of_view() {
+        let eye = Vec3::new(0.0, 0.0, 5.0);
+        let view = Mat4::look_at(eye, Vec3::ZERO, Vec3::UP);
+        let proj = mat4_perspective_gl(45.0, 16.0 / 9.0, NEAR_CLIP, 100.0);
+        let frustum = Frustum::from_view_projection(&mat4_proj_view(&proj, &view));
+
+        assert!(!frustum.contains_sphere(Vec3::new(500.0, 0.0, 0.0), 1.0), "objek jauh di samping harus ter-cull");
+        let box_far_right = Aabb::from_center_extents(Vec3::new(500.0, 0.0, 0.0), Vec3::splat(1.0));
+        assert!(!frustum.contains_aabb(&box_far_right));
+        let box_center = Aabb::from_center_extents(Vec3::ZERO, Vec3::splat(1.0));
+        assert!(frustum.contains_aabb(&box_center));
+    }
+
+    #[test]
+    fn infinite_frustum_accepts_everything() {
+        assert!(Frustum::INFINITE.contains_sphere(Vec3::new(1e30, 0.0, 0.0), 1.0));
+        assert!(Frustum::INFINITE.contains_aabb(&Aabb::new(Vec3::ZERO, Vec3::ONE)));
+    }
+
+    #[test]
+    fn render_skips_entities_outside_the_view() {
+        let mut app = app_with_camera(45.0, 100.0);
+        let mut visible = app.create_entity("visible");
+        visible.position = Vec3::ZERO;
+        visible.render = Some(RenderComponent { mesh: tri_mesh("visible"), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
+        app.add_entity(visible);
+
+        let mut behind = app.create_entity("behind");
+        behind.position = Vec3::new(0.0, 0.0, 30.0);
+        behind.render = Some(RenderComponent { mesh: tri_mesh("behind"), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
+        app.add_entity(behind);
+
+        let mut side = app.create_entity("side");
+        side.position = Vec3::new(400.0, 0.0, 0.0);
+        side.render = Some(RenderComponent { mesh: tri_mesh("side"), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
+        app.add_entity(side);
+
+        let mut backend = RecordingBackend { draws: Vec::new() };
+        app.render_with(&mut backend);
+        assert_eq!(backend.draws, vec!["visible".to_string()]);
+        assert_eq!(app.graphics_device.culled_entities, 2);
+        assert_eq!(app.graphics_device.stats().visible_entities, 1);
+    }
+
+    #[test]
+    fn frustum_culling_can_be_disabled() {
+        let mut app = app_with_camera(45.0, 100.0);
+        app.graphics_device.frustum_culling = false;
+        let mut behind = app.create_entity("behind");
+        behind.position = Vec3::new(0.0, 0.0, 30.0);
+        behind.render = Some(RenderComponent { mesh: tri_mesh("behind"), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
+        app.add_entity(behind);
+
+        let mut backend = RecordingBackend { draws: Vec::new() };
+        app.render_with(&mut backend);
+        assert_eq!(backend.draws, vec!["behind".to_string()], "culling dimatikan: semua objek dalam far clip digambar");
+    }
+
+    #[test]
+    fn render_order_is_deterministic_for_equal_keys() {
+        let mut app = app_with_camera(45.0, 100.0);
+        for name in ["alpha", "beta", "gamma"] {
+            let mut e = app.create_entity(name);
+            e.position = Vec3::ZERO;
+            e.render = Some(RenderComponent { mesh: tri_mesh(name), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
+            app.add_entity(e);
+        }
+        let mut backend = RecordingBackend { draws: Vec::new() };
+        app.render_with(&mut backend);
+        assert_eq!(backend.draws, vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()], "urutan harus mengikuti id entitas (stabil)");
+    }
+
+    #[test]
+    fn render_skips_shader_that_is_not_ready() {
+        let mut app = app_with_camera(45.0, 100.0);
+        app.shaders.get_mut("StandardPBRMobile").unwrap().mark_not_ready();
+        let mut e = app.create_entity("obj");
+        e.position = Vec3::ZERO;
+        e.render = Some(RenderComponent { mesh: tri_mesh("obj"), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
+        app.add_entity(e);
+
+        let mut backend = RecordingBackend { draws: Vec::new() };
+        app.render_with(&mut backend);
+        assert!(backend.draws.is_empty(), "shader gagal compile tidak boleh dipakai");
+        assert_eq!(app.graphics_device.stats().skipped_draws, 1);
+    }
+
+    #[test]
+    fn render_uses_fallback_when_shader_name_unknown() {
+        let mut app = app_with_camera(45.0, 100.0);
+        let mut e = app.create_entity("obj");
+        e.position = Vec3::ZERO;
+        e.render = Some(RenderComponent { mesh: tri_mesh("obj"), material: StandardMaterial { shader_name: "TidakAda".into(), ..Default::default() }, cast_shadows: false, skin_matrices: Vec::new() });
+        app.add_entity(e);
+
+        let mut backend = RecordingBackend { draws: Vec::new() };
+        app.render_with(&mut backend);
+        assert_eq!(backend.draws, vec!["obj".to_string()], "shader tidak dikenal memakai FallbackUnlit");
+        assert_eq!(app.graphics_device.stats().skipped_draws, 0);
+    }
+
+    fn mat4_proj_view(proj: &Mat4, view: &Mat4) -> Mat4 { mat4_mul(proj, view) }
+
+    // ------------------------------------------------------------------
+    // Audio & input
+    // ------------------------------------------------------------------
+    #[test]
+    fn audio_listener_follows_the_active_camera() {
+        let mut app = Application::new(GraphicsBackend::GLES3, 320, 240);
+        let mut cam = app.create_entity("cam");
+        cam.position = Vec3::new(1.0, 2.0, 3.0);
+        cam.camera = Some(CameraComponent::default());
+        app.add_entity(cam);
+
+        app.update(0.016);
+        assert_eq!(app.sound_manager.listener_position, Vec3::new(1.0, 2.0, 3.0), "pendengar harus ikut kamera, bukan selalu origin");
+    }
+
+    #[test]
+    fn audio_listener_position_is_preserved_without_a_camera() {
+        let mut app = Application::new(GraphicsBackend::GLES3, 320, 240);
+        app.sound_manager.set_listener(Vec3::new(4.0, 0.0, -2.0));
+        app.update(0.016);
+        assert_eq!(app.sound_manager.listener_position, Vec3::new(4.0, 0.0, -2.0));
+    }
+
+    #[test]
+    fn mouse_position_produces_delta_and_release_clears_it() {
+        let mut input = InputSystem::new();
+        input.set_mouse_position(10.0, 5.0);
+        input.set_mouse_position(12.0, 1.0);
+        assert!(approx_vec2(input.mouse_delta, Vec2::new(12.0, 1.0), 1e-5), "delta harus akumulatif dalam satu frame: {:?}", input.mouse_delta);
+        input.add_wheel(2.0);
+        assert!(approx(input.wheel_delta, 2.0, 1e-6));
+
+        input.release_all();
+        assert_eq!(input.mouse_delta, Vec2::ZERO);
+        assert_eq!(input.pad_left_stick, Vec2::ZERO);
+
+        input.set_mouse_position(f32::NAN, 0.0);
+        assert_eq!(input.mouse_pos, Vec2::new(12.0, 1.0), "input NaN harus diabaikan");
+    }
+
+    fn approx_vec2(a: Vec2, b: Vec2, eps: f32) -> bool { approx(a.x, b.x, eps) && approx(a.y, b.y, eps) }
+
+    // ------------------------------------------------------------------
+    // Math tambahan
+    // ------------------------------------------------------------------
+    #[test]
+    fn quat_from_mat4_roundtrips_rotation_under_scale() {
+        let q = Quat::from_euler_angles(20.0, -45.0, 130.0);
+        let m = Mat4::set_trs(Vec3::new(3.0, -1.0, 7.0), q, Vec3::new(2.0, 0.5, 1.5));
+        let extracted = Quat::from_mat4(&m);
+        assert!(approx(extracted.length(), 1.0, 1e-5));
+        let v = Vec3::new(0.3, 0.9, -0.4);
+        assert!(approx_vec(extracted.transform_vector(v), q.transform_vector(v), 1e-4),
+            "rotasi hasil ekstraksi {:?} != {:?}", extracted.transform_vector(v), q.transform_vector(v));
+    }
+
+    #[test]
+    fn quat_from_mat4_handles_mirrored_matrix_without_nan() {
+        let m = Mat4::set_trs(Vec3::ZERO, Quat::from_euler_angles(0.0, 30.0, 0.0), Vec3::new(-1.0, 1.0, 1.0));
+        let q = Quat::from_mat4(&m);
+        assert!(q.is_finite(), "matriks bercermin tidak boleh menghasilkan NaN");
+        assert!(approx(q.length(), 1.0, 1e-5));
+    }
+
+    #[test]
+    fn mat4_decompose_roundtrips_trs() {
+        let t = Vec3::new(-2.0, 0.25, 6.0);
+        let r = Quat::from_euler_angles(10.0, 25.0, -60.0);
+        let s = Vec3::new(1.5, 2.0, 0.75);
+        let m = Mat4::set_trs(t, r, s);
+        let (dt, dr, ds) = m.decompose();
+        assert!(approx_vec(dt, t, 1e-5), "translasi {:?} != {:?}", dt, t);
+        assert!(approx_vec(ds, s, 1e-4), "skala {:?} != {:?}", ds, s);
+        let v = Vec3::new(1.0, -2.0, 0.5);
+        assert!(approx_vec(dr.transform_vector(v), r.transform_vector(v), 1e-4), "rotasi hasil dekomposisi salah");
+    }
+
+    #[test]
+    fn quat_euler_roundtrip_preserves_rotation_matrix() {
+        for angles in [(0.0, 0.0, 0.0), (15.0, -40.0, 80.0), (-120.0, 35.0, 5.0), (90.0, 90.0, 45.0)] {
+            let q = Quat::from_euler_angles(angles.0, angles.1, angles.2);
+            let e = q.to_euler_angles();
+            let q2 = Quat::from_euler_angles(e.x, e.y, e.z);
+            let a = q.transform_vector(Vec3::new(0.2, 0.5, -0.8));
+            let b = q2.transform_vector(Vec3::new(0.2, 0.5, -0.8));
+            assert!(approx_vec(a, b, 1e-4), "euler {:?} -> {:?} tidak mengembalikan rotasi yang sama", angles, e);
+        }
+    }
+
+    #[test]
+    fn quat_from_two_vectors_aligns_directions() {
+        let q = Quat::from_two_vectors(Vec3::FORWARD, Vec3::new(0.0, 0.0, 1.0));
+        assert!(approx_vec(q.transform_vector(Vec3::FORWARD), Vec3::new(0.0, 0.0, 1.0), 1e-5));
+        // 180° dan vektor nol tidak boleh menghasilkan NaN.
+        let opposite = Quat::from_two_vectors(Vec3::UP, Vec3::DOWN);
+        assert!(opposite.is_finite() && approx(opposite.length(), 1.0, 1e-5));
+        assert_eq!(Quat::from_two_vectors(Vec3::ZERO, Vec3::UP), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn vec3_reflect_and_project_are_correct() {
+        let d = Vec3::new(1.0, -1.0, 0.0).normalized();
+        let r = d.reflect(&Vec3::UP);
+        assert!(approx_vec(r, Vec3::new(1.0, 1.0, 0.0).normalized(), 1e-5), "pantulan {:?}", r);
+        let p = Vec3::new(1.0, 2.0, 3.0).project_on(&Vec3::UP);
+        assert!(approx_vec(p, Vec3::new(0.0, 2.0, 0.0), 1e-5));
+        assert_eq!(Vec3::ONE.project_on(&Vec3::ZERO), Vec3::ZERO);
+    }
+
+    #[test]
+    fn aabb_transformed_uses_rotated_corners() {
+        // Kotak 2x2x2 dirotasi 45° mengelilingi Y: lebar AABB harus membesar.
+        let a = Aabb::from_center_extents(Vec3::ZERO, Vec3::splat(1.0));
+        let m = Mat4::from_quat(Quat::from_euler_angles(0.0, 45.0, 0.0));
+        let b = a.transformed(&m);
+        let expected_half_width = 2.0f32.sqrt();
+        assert!(approx(b.max.x, expected_half_width, 1e-4), "setengah lebar {} != {}", b.max.x, expected_half_width);
+        assert!(approx(b.max.y, 1.0, 1e-5), "rotasi Y tidak mengubah tinggi");
+        assert!(Aabb::EMPTY.transformed(&m).is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // Mesh: skinning, primitives, cache key
+    // ------------------------------------------------------------------
+    #[test]
+    fn mesh_normalizes_skin_weights_and_clamps_joint_indices() {
+        let mut v = Vertex::new([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0]);
+        v.joints = [3, 200, 0, 0];
+        v.weights = [0.5, 0.5, 0.0, 0.0]; // total 1 tapi joint 200 di luar batas
+        let mesh = Mesh::new("skin", vec![v; 3], vec![0, 1, 2]);
+        let saved = &mesh.vertex_buffer.vertices[0];
+        assert!(approx(saved.total_weight(), 1.0, 1e-5));
+        assert!(saved.joints[1] < MAX_SKIN_JOINTS as u16, "joint di luar batas harus disaring: {}", saved.joints[1]);
+        assert_eq!(saved.joints[0], 3, "joint valid tidak boleh diubah");
+
+        // Bobot yang tidak berjumlah 1 dinormalisasi.
+        let mut w = Vertex::new([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0]);
+        w.joints = [1, 2, 0, 0];
+        w.weights = [0.5, 0.5, 0.5, 0.0];
+        let m2 = Mesh::new("skin2", vec![w; 3], vec![0, 1, 2]);
+        assert!(approx(m2.vertex_buffer.vertices[0].total_weight(), 1.0, 1e-5));
+        assert!(approx(m2.vertex_buffer.vertices[0].weights[0], 1.0 / 3.0, 1e-5));
+        assert!(m2.validate().is_empty(), "mesh hasil sanitasi harus bersih: {:?}", m2.validate());
+    }
+
+    #[test]
+    fn mesh_keeps_static_vertices_untouched() {
+        let v = Vertex::new([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [0.0, 0.0]);
+        let mesh = Mesh::new("static", vec![v; 3], vec![0, 1, 2]);
+        assert!(!mesh.vertex_buffer.vertices[0].is_skinned());
+        assert_eq!(mesh.vertex_buffer.vertices[0].weights, [0.0; 4]);
+        assert_eq!(mesh.vertex_buffer.vertices[0].joints, [0; 4]);
+    }
+
+    #[test]
+    fn mesh_caches_aabb_and_center() {
+        let mesh = Mesh::create_box(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(mesh.aabb(), Aabb::new(Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(mesh.center(), Vec3::ZERO);
+        let shifted = Mesh::new("shifted", vec![Vertex::new([5.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0]); 3], vec![0, 1, 2]);
+        assert_eq!(shifted.center(), Vec3::new(5.0, 0.0, 0.0));
+        assert!(approx(shifted.bounding_radius, 0.0, 1e-6));
+    }
+
+    #[test]
+    fn mesh_content_hash_separates_different_geometry() {
+        let a = Mesh::create_sphere(1.0, 8, 12);
+        let b = Mesh::create_sphere(2.0, 8, 12);
+        assert_ne!(a.content_hash(), b.content_hash(), "sphere radius berbeda harus punya hash berbeda");
+        let a2 = Mesh::create_sphere(1.0, 8, 12);
+        assert_eq!(a.content_hash(), a2.content_hash(), "geometri identik harus stabil");
+    }
+
+    #[test]
+    fn cylinder_is_valid_with_outward_winding_including_caps() {
+        let mesh = Mesh::create_cylinder(1.0, 2.0, 16);
+        assert!(mesh.validate().is_empty(), "silinder harus valid: {:?}", mesh.validate());
+        // 4 ring (2 sisi + 2 rim tutup) x (seg+1) vertex + 2 pusat tutup.
+        assert_eq!(mesh.vertex_count(), 4 * 17 + 2);
+        // Sisi 2 segitiga + tutup atas 1 + tutup bawah 1, per segmen.
+        assert_eq!(mesh.triangle_count(), 16 * 4);
+        assert!(approx(mesh.aabb().max.y, 1.0, 1e-5));
+
+        let v = &mesh.vertex_buffer.vertices;
+        for t in mesh.index_buffer.data.to_u32_vec().chunks(3) {
+            let (a, b, c) = (v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]);
+            let pa = Vec3::from_array(a.position); let pb = Vec3::from_array(b.position); let pc = Vec3::from_array(c.position);
+            let geo = pb.sub(&pa).cross(&pc.sub(&pa));
+            assert!(geo.length() > 1e-7, "silinder tidak boleh punya segitiga degenerat");
+            let stored = Vec3::from_array(a.normal);
+            assert!(geo.dot(&stored) > 0.0, "winding silinder berlawanan dengan normal");
+        }
+    }
+
+    #[test]
+    fn capsule_is_valid_and_bounded_by_height_plus_radius() {
+        let (r, h) = (0.5f32, 2.0f32);
+        let mesh = Mesh::create_capsule(r, h, 16, 6);
+        assert!(mesh.validate().is_empty(), "kapsul harus valid: {:?}", mesh.validate());
+        let aabb = mesh.aabb();
+        assert!(approx(aabb.max.y, h * 0.5 + r, 1e-5), "puncak kapsul {} != {}", aabb.max.y, h * 0.5 + r);
+        assert!(approx(aabb.min.y, -(h * 0.5 + r), 1e-5));
+        assert!(approx(aabb.max.x, r, 1e-4), "lebar kapsul harus sama dengan radius");
+        // Radius maksimum = puncak kapsul (h/2 + r), bukan diagonal AABB.
+        assert!(approx(mesh.bounding_radius, h * 0.5 + r, 1e-4));
+
+        let v = &mesh.vertex_buffer.vertices;
+        for t in mesh.index_buffer.data.to_u32_vec().chunks(3) {
+            let (a, b, c) = (v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]);
+            let pa = Vec3::from_array(a.position); let pb = Vec3::from_array(b.position); let pc = Vec3::from_array(c.position);
+            let geo = pb.sub(&pa).cross(&pc.sub(&pa));
+            assert!(geo.length() > 1e-8, "kapsul tidak boleh punya segitiga degenerat");
+            let stored = Vec3::from_array(a.normal);
+            assert!(geo.dot(&stored) > 0.0, "winding kapsul berlawanan dengan normal");
+        }
+    }
+
+    #[test]
+    fn capsule_normals_are_unit_length() {
+        let mesh = Mesh::create_capsule(1.0, 1.0, 12, 4);
+        for v in &mesh.vertex_buffer.vertices {
+            let n = Vec3::from_array(v.normal);
+            assert!(approx(n.length(), 1.0, 1e-4), "normal kapsul tidak ternormalisasi: {:?}", n);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Material & scene helpers
+    // ------------------------------------------------------------------
+    #[test]
+    fn material_needs_sanitize_detects_bad_values_only_when_present() {
+        let ok = StandardMaterial::default();
+        assert!(!ok.needs_sanitize());
+        let bad = StandardMaterial { metalness: f32::NAN, ..Default::default() };
+        assert!(bad.needs_sanitize());
+        let out_of_range = StandardMaterial { gloss: 4.0, ..Default::default() };
+        assert!(out_of_range.needs_sanitize());
+        let fixed = bad.sanitized();
+        assert!(!fixed.needs_sanitize());
+        assert_eq!(fixed.metalness, 0.0);
+    }
+
+    #[test]
+    fn scene_fog_factor_matches_shader_formulas() {
+        let mut scene = Scene::default();
+        assert_eq!(scene.fog_factor(50.0), 1.0, "fog None harus 1.0");
+        scene.fog_type = FogType::Linear;
+        scene.fog_density = 0.01;
+        assert!(approx(scene.fog_factor(50.0), 0.5, 1e-5));
+        assert_eq!(scene.fog_factor(1e9), 0.0, "fog linear tidak boleh negatif");
+        scene.fog_type = FogType::Exp;
+        assert!(approx(scene.fog_factor(100.0), (-1.0f32).exp(), 1e-5));
+    }
+
+    #[test]
+    fn color_helpers_convert_from_hex_and_rgb8() {
+        assert_eq!(Color::from_hex(0xFF0000), Color::RED);
+        // Nilai di atas 0x00FFFFFF dibaca sebagai RGBA (0xRRGGBBAA).
+        let c = Color::from_hex(0xFF000080);
+        assert!(approx(c.a, 128.0 / 255.0, 1e-6), "alpha 8-bit harus terbaca, dapat {}", c.a);
+        assert!(approx(c.r, 1.0, 1e-6) && approx(c.g, 0.0, 1e-6));
+        assert_eq!(Color::from_rgb8(0, 255, 0), Color::GREEN);
+        let mid = Color::lerp(&Color::BLACK, &Color::WHITE, 0.5);
+        assert!(approx(mid.r, 0.5, 1e-6));
+    }
+
+    #[test]
+    fn viewport_size_controls_cull_aspect() {
+        let mut app = Application::new(GraphicsBackend::GLES3, 1600, 900);
+        assert!(approx(app.graphics_device.aspect(), 1600.0 / 900.0, 1e-5));
+        app.set_viewport_size(2400, 1080);
+        assert!(approx(app.graphics_device.aspect(), 2400.0 / 1080.0, 1e-5));
+        app.set_viewport_size(0, 0);
+        assert_eq!(app.graphics_device.width, 1, "ukuran nol dijepit ke 1");
+    }
+
+    #[test]
+    fn entity_look_at_points_forward_at_target() {
+        let mut e = Entity::new(1, "cam");
+        e.position = Vec3::new(0.0, 0.0, 5.0);
+        e.look_at(Vec3::ZERO);
+        assert!(approx_vec(e.forward(), Vec3::new(0.0, 0.0, -1.0), 1e-5), "arah depan {:?}", e.forward());
+        // Target sama dengan posisi: tidak boleh mengubah rotasi menjadi NaN.
+        let before = e.rotation;
+        e.look_at(e.position);
+        assert_eq!(e.rotation, before);
+    }
+
+    #[test]
+    fn frame_stats_report_visible_and_skipped_counts() {
+        let mut app = app_with_camera(45.0, 100.0);
+        let mut e = app.create_entity("obj");
+        e.position = Vec3::ZERO;
+        e.render = Some(RenderComponent { mesh: tri_mesh("obj"), material: StandardMaterial::default(), cast_shadows: false, skin_matrices: Vec::new() });
+        app.add_entity(e);
+        let mut backend = RecordingBackend { draws: Vec::new() };
+        app.render_with(&mut backend);
+        let stats = app.graphics_device.stats();
+        assert_eq!(stats.draw_calls, 1);
+        assert_eq!(stats.visible_entities, 1);
+        assert_eq!(stats.skipped_draws, 0);
+        assert_eq!(stats.triangles_rendered, 1);
     }
 }
