@@ -119,8 +119,18 @@ impl Quat {
     }
     pub fn transform_vector(&self, v: Vec3) -> Vec3 {
         let qv = Vec3::new(self.x, self.y, self.z);
-        let tx = 2.0 * (qv.y * v.z - qv.z * v.y); let ty = 2.0 * (qv.z * v.x - qv.x * v.z); let tz = 2.0 * (qv.x * v.y - qv.y * v.x);
-        Vec3::new(v.x + self.w*tx + (qv.y*tz - qv.z*ty), v.y + self.w*ty + (qv.z*tx - qv.x*tz), v.z + self.w*tz + (qv.x*ty - qv.y*tx))
+        // t = qv × v; rumus rotasi v' = v + 2*(w*t + qv × t).
+        let tx = qv.y * v.z - qv.z * v.y;
+        let ty = qv.z * v.x - qv.x * v.z;
+        let tz = qv.x * v.y - qv.y * v.x;
+        let cx = qv.y * tz - qv.z * ty;
+        let cy = qv.z * tx - qv.x * tz;
+        let cz = qv.x * ty - qv.y * tx;
+        Vec3::new(
+            v.x + 2.0 * (self.w * tx + cx),
+            v.y + 2.0 * (self.w * ty + cy),
+            v.z + 2.0 * (self.w * tz + cz),
+        )
     }
 }
 
@@ -240,7 +250,7 @@ impl Mesh {
             let dx = v.position[0]-center.x; let dy = v.position[1]-center.y; let dz = v.position[2]-center.z;
             max_r_sq = max_r_sq.max(dx*dx+dy*dy+dz*dz);
         }
-        let bounding_radius = max_r_sq.sqrt();
+        let bounding_radius = if vertices.is_empty() { 0.0 } else { max_r_sq.sqrt() };
         let max_idx = indices_u32.iter().copied().max().unwrap_or(0);
         let index_data = if max_idx <= u16::MAX as u32 { IndexData::U16(indices_u32.into_iter().map(|i| i as u16).collect()) } else { IndexData::U32(indices_u32) };
         Self { name: name.to_string(), vertex_buffer: VertexBuffer { usage: BufferUsage::Static, vertices }, index_buffer: IndexBuffer { data: index_data, usage: BufferUsage::Static }, bounding_radius }
@@ -527,4 +537,51 @@ fn main() {
     let dt = 1.0 / 60.0;
     for f in 1..=2 { println!("\n=== FRAME {} ===", f); app.update(dt); app.render_with(&mut NullBackend); }
     app.events.off("postrender", token);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quat_y90_transforms_right_to_negative_z() {
+        let q = Quat::from_euler_angles(0.0, 90.0, 0.0);
+        let v = q.transform_vector(Vec3::RIGHT);
+        assert!(v.x.abs() < 1e-6, "x harus mendekati nol, dapat {}", v.x);
+        assert!(v.y.abs() < 1e-6, "y harus mendekati nol, dapat {}", v.y);
+        assert!((v.z + 1.0).abs() < 1e-6, "z harus -1 untuk rotasi Y 90°, dapat {}", v.z);
+    }
+
+    #[test]
+    fn empty_mesh_has_zero_finite_bounding_radius() {
+        let mesh = Mesh::new("Empty", Vec::new(), Vec::new());
+        assert_eq!(mesh.bounding_radius, 0.0);
+        assert!(mesh.bounding_radius.is_finite());
+        assert!(mesh.index_buffer.is_empty());
+    }
+
+    #[test]
+    fn identity_inverse_remains_identity() {
+        let inverse = Mat4::IDENTITY.inverse();
+        assert_eq!(inverse.data, Mat4::IDENTITY.data);
+        assert!(inverse.data.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn sound_at_or_beyond_max_distance_is_silent() {
+        let sound = SoundInstance3D {
+            sound: SoundAsset { name: "t.wav".into(), duration: 1.0 },
+            position: Vec3::new(10.0, 0.0, 0.0),
+            volume: 1.0,
+            pitch: 1.0,
+            loop_sound: false,
+            min_distance: 1.0,
+            max_distance: 10.0,
+            roll_off_factor: 1.0,
+            distance_model: DistanceModel::Linear,
+            elapsed_time: 0.0,
+            is_playing: true,
+        };
+        assert_eq!(sound.compute_attenuated_volume(Vec3::ZERO, 1.0), 0.0);
+    }
 }
