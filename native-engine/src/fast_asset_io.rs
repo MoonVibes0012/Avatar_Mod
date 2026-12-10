@@ -3,12 +3,13 @@
 //! ============================================================================
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::Path;
 use crate::playcanvas_core::{Mesh, Vertex, IndexData};
 
 const MAGIC: &[u8; 4] = b"VTFM";
 const VERSION: u32 = 1;
 
-pub fn export_mesh_fast(path: &str, mesh: &Mesh) -> Result<(), String> {
+pub fn export_mesh_fast(path: impl AsRef<Path>, mesh: &Mesh) -> Result<(), String> {
     let file = File::create(path).map_err(|e| format!("Gagal membuat file: {}", e))?;
     let mut writer = BufWriter::new(file);
 
@@ -46,7 +47,7 @@ pub fn export_mesh_fast(path: &str, mesh: &Mesh) -> Result<(), String> {
     Ok(())
 }
 
-pub fn import_mesh_fast(path: &str) -> Result<Mesh, String> {
+pub fn import_mesh_fast(path: impl AsRef<Path>) -> Result<Mesh, String> {
     let file = File::open(path).map_err(|e| format!("Gagal membuka file: {}", e))?;
     let mut reader = BufReader::new(file);
 
@@ -92,6 +93,35 @@ pub fn import_mesh_fast(path: &str) -> Result<Mesh, String> {
         indices.push(u32::from_le_bytes(u32_buf));
     }
 
-    println!("[FAST IO] Mesh berhasil diimpor dari {} ({} vertices)", path, vert_count);
+    println!("[FAST IO] Mesh berhasil diimpor dari {} ({} vertices)", path.as_ref().display(), vert_count);
     Ok(Mesh::new("ImportedMesh", vertices, indices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_mesh_roundtrips_position_normal_uv() {
+        let path = std::env::temp_dir().join(format!("vtfm_roundtrip_{}.vtfmesh", std::process::id()));
+        let vertices = vec![Vertex {
+            position: [1.0, 2.0, 3.0],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.25, 0.75],
+            joints: [0; 4],
+            weights: [0.0; 4];
+            3
+        }];
+        let mesh = Mesh::new("Roundtrip", vertices, vec![0u32, 1, 2]);
+
+        export_mesh_fast(&path, &mesh).expect("export static mesh");
+        let loaded = import_mesh_fast(&path).expect("import static mesh");
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(loaded.vertex_buffer.vertices.len(), 3);
+        let v = &loaded.vertex_buffer.vertices[0];
+        assert_eq!(v.position, [1.0, 2.0, 3.0]);
+        assert_eq!(v.normal, [0.0, 1.0, 0.0]);
+        assert_eq!(v.uv, [0.25, 0.75]);
+    }
 }
