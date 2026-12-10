@@ -25,16 +25,43 @@ impl Skeleton {
     }
 
     /// Menghitung posisi absolut semua tulang berdasarkan hierarki (Parent -> Child).
-    /// Wajib dipanggil setiap frame SETELAH animasi mengubah `local_transform`.
+    /// Urutan joint di glTF tidak menjamin parent muncul lebih dulu, jadi proses ini
+    /// diselesaikan secara topologis dan tidak berasumsi indeks parent lebih kecil.
     pub fn update_world_transforms(&mut self) {
-        for i in 0..self.bones.len() {
-            let parent_world = if let Some(p_idx) = self.bones[i].parent_index {
-                self.bones[p_idx].world_transform
-            } else {
-                Mat4::IDENTITY
-            };
-            // Rumus: World = ParentWorld * Local
-            self.bones[i].world_transform = mat4_mul(&parent_world, &self.bones[i].local_transform);
+        let bone_count = self.bones.len();
+        let mut resolved = vec![false; bone_count];
+
+        for _ in 0..=bone_count {
+            for i in 0..bone_count {
+                if resolved[i] {
+                    continue;
+                }
+
+                let parent_ready = match self.bones[i].parent_index {
+                    None => true,
+                    Some(parent) if parent >= bone_count => false,
+                    Some(parent) => resolved[parent],
+                };
+                if !parent_ready {
+                    continue;
+                }
+
+                let parent_world = match self.bones[i].parent_index {
+                    Some(parent) if parent < bone_count => self.bones[parent].world_transform,
+                    _ => Mat4::IDENTITY,
+                };
+                // Rumus: World = ParentWorld * Local
+                self.bones[i].world_transform = mat4_mul(&parent_world, &self.bones[i].local_transform);
+                resolved[i] = true;
+            }
+        }
+
+        // Hierarki cacat (misalnya siklus/parent keluar rentang) tidak boleh diam-diam
+        // memakai world frame tulang lain; pakai local transform sebagai fallback.
+        for i in 0..bone_count {
+            if !resolved[i] {
+                self.bones[i].world_transform = self.bones[i].local_transform;
+            }
         }
     }
 
@@ -47,5 +74,61 @@ impl Skeleton {
             matrices.push(skin_matrix);
         }
         matrices
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playcanvas_core::{Mat4, Quat, Vec3};
+
+    fn local_translation(x: f32) -> Mat4 {
+        Mat4::set_trs(Vec3::new(x, 0.0, 0.0), Quat::IDENTITY, Vec3::ONE)
+    }
+
+    #[test]
+    fn child_before_parent_still_uses_parent_world() {
+        let mut skeleton = Skeleton::new();
+        skeleton.bones.push(Bone {
+            name: "child".into(),
+            parent_index: Some(1),
+            local_transform: local_translation(1.0),
+            world_transform: Mat4::IDENTITY,
+            bind_pose_inverse: Mat4::IDENTITY,
+        });
+        skeleton.bones.push(Bone {
+            name: "parent".into(),
+            parent_index: None,
+            local_transform: local_translation(2.0),
+            world_transform: Mat4::IDENTITY,
+            bind_pose_inverse: Mat4::IDENTITY,
+        });
+
+        skeleton.update_world_transforms();
+
+        assert!((skeleton.bones[0].world_transform.data[12] - 3.0).abs() < 1e-6);
+        assert!((skeleton.bones[1].world_transform.data[12] - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn invalid_parent_falls_back_to_local_without_panic() {
+        let mut skeleton = Skeleton::new();
+        skeleton.bones.push(Bone {
+            name: "orphan".into(),
+            parent_index: Some(99),
+            local_transform: local_translation(4.0),
+            world_transform: Mat4::IDENTITY,
+            bind_pose_inverse: Mat4::IDENTITY,
+        });
+
+        skeleton.update_world_transforms();
+
+        assert!((skeleton.bones[0].world_transform.data[12] - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn skin_matrices_count_matches_bones() {
+        let skeleton = Skeleton::new();
+        assert!(skeleton.get_skinning_matrices().is_empty());
     }
 }
