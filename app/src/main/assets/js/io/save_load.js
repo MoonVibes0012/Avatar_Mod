@@ -164,7 +164,13 @@
                         ? window.loadState(text, false)
                         : false;
                     if (ok) {
-                        if (typeof window.saveState === 'function') window.saveState();
+                        // Scene baru dimuat = titik putus riwayat. Reset baseline supaya Undo
+                        // tidak melompat ke snapshot milik scene sebelumnya.
+                        if (typeof window.resetHistoryBaseline === 'function') {
+                            window.resetHistoryBaseline('load-scene');
+                        } else if (typeof window.saveState === 'function') {
+                            window.saveState();
+                        }
                         if (!hasVrmSnapshot) {
                             setSaveLoadStatus("✓ Scene dimuat dari: " + file.name);
                         }
