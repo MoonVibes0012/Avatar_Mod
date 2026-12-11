@@ -24,6 +24,31 @@
         </div>
     </div>
 
+    <!-- Kartu selamat datang: muncul saat scene masih kosong supaya layar tidak
+         terasa seperti kertas kosong. -->
+    <div id="welcome" class="welcome" hidden>
+        <div class="welcome-card">
+            <div class="welcome-kicker">MULAI DARI SINI</div>
+            <h1 class="welcome-title">Scene masih kosong</h1>
+            <p class="welcome-sub">Pilih salah satu langkah cepat berikut. Semua fitur bisa dipakai tanpa internet.</p>
+            <div class="welcome-actions">
+                <button type="button" id="wcAvatar" class="wc-btn wc-primary">
+                    <span class="wc-ico">◕</span>
+                    <span class="wc-txt"><b>Buat avatar dasar</b><small>Karakter siap pakai + shape wajah</small></span>
+                </button>
+                <button type="button" id="wcImport" class="wc-btn">
+                    <span class="wc-ico">↥</span>
+                    <span class="wc-txt"><b>Import model</b><small>.VRM / .GLB / .OBJ / tekstur</small></span>
+                </button>
+                <button type="button" id="wcPrimitive" class="wc-btn">
+                    <span class="wc-ico">▣</span>
+                    <span class="wc-txt"><b>Objek primitif</b><small>Box · Sphere · Capsule · Bone</small></span>
+                </button>
+            </div>
+            <button type="button" id="wcClose" class="wc-close">Tutup panduan</button>
+        </div>
+    </div>
+
     <header class="top" role="banner">
         <div class="brand">
             <span class="brand-logo" aria-hidden="true">V</span>
@@ -103,11 +128,12 @@
     <div id="status" class="status-pill" role="status" aria-live="polite">Siap!</div>
 
     <div id="debugOverlay"></div>
-    <input type="file" id="file" accept=".glb,.vrm,.obj,.dds,image/vnd-ms.dds" hidden>
+    <input type="file" id="file" accept=".glb,.vrm,.obj,.dds,.png,.jpg,.jpeg,.webp,image/vnd-ms.dds,image/*" hidden>
     <input type="file" id="jsonFile" accept=".json" hidden>
 
     <!-- PlayCanvas + MediaPipe + Kalidokit Lokal -->
     <script src="js/playcanvas.min.js"></script>
+    <script src="js/core/mesh_io.js"></script>
     <script src="js/face_mesh.js"></script>
     <script src="js/kalidokit.umd.js"></script>
 
@@ -131,6 +157,7 @@
 
     <!-- Entities & Editing -->
     <script src="js/entities/create.js"></script>
+    <script src="js/entities/quick_avatar.js"></script>
     <script src="js/entities/select.js"></script>
     <script src="js/entities/split.js"></script>
     <script src="js/entities/group_clone_ops.js"></script>
@@ -146,6 +173,7 @@
     <script src="js/io/dds5_decoder.js"></script>
     <script src="js/io/dds_loader.js"></script>
     <script src="js/io/glb_loader.js"></script>
+    <script src="js/morph/morph_studio.js"></script>
     <script src="js/io/import.js"></script>
     <script src="js/io/native_pick.js"></script>
     <script src="js/io/export.js"></script>
@@ -173,6 +201,7 @@
     <script src="js/ui/motion_controls.js"></script>
     <script src="js/ui/toolbar.js"></script>
     <script src="js/ui/gpu_settings_ui.js"></script>
+    <script src="js/ui/onboarding.js"></script>
     <script src="js/ui/boot.js"></script>
 </body>
 </html>
