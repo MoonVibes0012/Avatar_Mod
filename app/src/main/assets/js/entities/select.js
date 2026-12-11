@@ -302,8 +302,44 @@
                         };
                     });
                 } else {
-                    morphSection.style.display = 'none';
+                    // Objek tanpa morph: tampilkan jalan keluar, jangan biarkan panel kosong.
+                    morphSection.style.display = 'block';
                     if (expressionSection) expressionSection.style.display = 'none';
+                    var vcount = 0;
+                    try {
+                        var rc0 = (typeof S.selected.findComponents === 'function') ? S.selected.findComponents('render') : [];
+                        rc0.forEach(function (c) {
+                            (c.meshInstances || []).forEach(function (mi) {
+                                if (mi && mi.mesh && mi.mesh.vertexBuffer) {
+                                    vcount = Math.max(vcount, mi.mesh.vertexBuffer.numVertices || 0);
+                                }
+                            });
+                        });
+                    } catch (e) {}
+                    if (vcount >= 300) {
+                        morphControls.innerHTML =
+                            '<div style="font-size:11px;opacity:.7;line-height:1.5;margin-bottom:6px;">'
+                            + 'Objek ini belum punya shape. Buat 6 shape wajah otomatis (Blink, Mouth, Smile, Brow, Squint) lalu ekstrak jadi objek baru.'
+                            + '</div>'
+                            + '<button type="button" id="morphQuickGen" style="width:100%;">Buat Shape Wajah</button>';
+                    } else {
+                        morphControls.innerHTML =
+                            '<div style="font-size:11px;opacity:.7;line-height:1.5;">'
+                            + 'Objek ini terlalu sederhana (' + vcount + ' vertex) untuk shape wajah. '
+                            + 'Impor model VRM/GLB dengan mesh padat, atau pakai <b>Buat avatar dasar</b> dari menu kosong.'
+                            + '</div>';
+                    }
+                    const quickGen = document.getElementById('morphQuickGen');
+                    if (quickGen) {
+                        quickGen.onclick = function () {
+                            if (window.VtfMorphStudio && typeof window.VtfMorphStudio.generateFaceShapes === 'function') {
+                                window.VtfMorphStudio.generateFaceShapes(S.selected);
+                                selectObject(S.selected);
+                            } else {
+                                setStatusSafe('⚠ Modul Morph Lab belum siap.');
+                            }
+                        };
+                    }
                 }
             }
 
