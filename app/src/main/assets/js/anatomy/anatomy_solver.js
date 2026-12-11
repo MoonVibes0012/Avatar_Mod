@@ -15,9 +15,21 @@
 
     function setSolverStatus(msg) {
         try {
+            // Jangan menimpa pesan status global saat Mode Anatomi tidak aktif.
+            // Tanpa ini, setiap kali objek dipilih, status berubah menjadi
+            // "⚠ Pose tulang tidak tersedia..." sehingga aplikasi terasa rusak.
+            if (!isAnatomyUiActive()) return;
             const el = document.getElementById('status');
             if (el) el.textContent = msg;
         } catch (e) {}
+    }
+
+    function isAnatomyUiActive() {
+        if (window.__vtfAnatomyActive) return true;
+        if (window.AnatomyBridgeUI && typeof window.AnatomyBridgeUI.isActive === 'function') {
+            try { return !!window.AnatomyBridgeUI.isActive(); } catch (e) {}
+        }
+        return false;
     }
 
     function isFaceTrackingActive() {
