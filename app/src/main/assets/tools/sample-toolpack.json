@@ -1,0 +1,40 @@
+{
+  "name": "vtuber-forge-pack",
+  "version": "1.0.0",
+  "description": "Contoh tool pack MCP. Impor lewat Command Palette > 'Impor tool pack MCP'.",
+  "tools": [
+    {
+      "name": "avatar_cantik",
+      "title": "Avatar + senyum + fokus",
+      "description": "Sekali jalan: buat avatar dasar, pasang ekspresi senang, fokuskan kamera.",
+      "action": "avatar.create",
+      "defaults": {},
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "kotak_merah",
+      "title": "Kotak merah",
+      "description": "Membuat box lalu mewarnainya merah.",
+      "action": "scene.create",
+      "defaults": { "type": "box", "color": "#e04b5a" },
+      "aliases": { "warna": "color" },
+      "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } } }
+    },
+    {
+      "name": "potret_cepat",
+      "title": "Potret cepat",
+      "description": "Fokus kamera lalu ambil screenshot PNG.",
+      "action": "camera.focus",
+      "defaults": {},
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "cek_scene",
+      "title": "Cek scene",
+      "description": "Menjalankan project.health.",
+      "action": "project.health",
+      "defaults": {},
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ]
+}
