@@ -1,0 +1,442 @@
+/* ===== VTuber Forge — css/ai.css =====
+   Animasi UI (halus, profesional) + popup chat AI + command palette.
+   Semua durasi 120–260ms, easing cubic-bezier, dan dimatikan otomatis bila
+   pengguna mengaktifkan "reduce motion" di Android. */
+
+:root {
+    --vtf-ease-out: cubic-bezier(.22, .61, .36, 1);
+    --vtf-ease-in-out: cubic-bezier(.4, 0, .2, 1);
+    --vtf-ease-spring: cubic-bezier(.16, 1, .3, 1);
+    --vtf-t-fast: 120ms;
+    --vtf-t-base: 180ms;
+    --vtf-t-slow: 260ms;
+    --vtf-ai-bg: #0b0f18;
+    --vtf-ai-panel: #121826;
+    --vtf-ai-line: rgba(140, 160, 200, .18);
+    --vtf-ai-accent: #7c6cf0;
+    --vtf-ai-accent-2: #35d3b6;
+    --vtf-ai-text: #e6ebf5;
+    --vtf-ai-dim: #8b96ad;
+}
+
+/* ---------- 1. Micro-interaction global ---------- */
+.panel,
+.dock,
+.top,
+.status-pill,
+.welcome-card,
+details.sec {
+    will-change: transform, opacity;
+}
+
+button,
+.dock-item,
+.tb {
+    transition: transform var(--vtf-t-fast) var(--vtf-ease-out),
+                background-color var(--vtf-t-base) var(--vtf-ease-out),
+                border-color var(--vtf-t-base) var(--vtf-ease-out),
+                box-shadow var(--vtf-t-base) var(--vtf-ease-out),
+                opacity var(--vtf-t-fast) linear;
+}
+
+button:active:not(:disabled),
+.dock-item:active,
+.tb:active {
+    transform: scale(.965);
+}
+
+/* Panel masuk/keluar (dipakai drawer kiri & kanan) */
+.panel {
+    transition: transform var(--vtf-t-slow) var(--vtf-ease-spring),
+                opacity var(--vtf-t-slow) var(--vtf-ease-out);
+}
+.panel:not(.open) {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* Baris daftar muncul bertahap */
+.vtf-stagger > * {
+    animation: vtf-row-in var(--vtf-t-slow) var(--vtf-ease-out) both;
+}
+.vtf-stagger > *:nth-child(1) { animation-delay: 12ms; }
+.vtf-stagger > *:nth-child(2) { animation-delay: 36ms; }
+.vtf-stagger > *:nth-child(3) { animation-delay: 60ms; }
+.vtf-stagger > *:nth-child(4) { animation-delay: 84ms; }
+.vtf-stagger > *:nth-child(5) { animation-delay: 108ms; }
+.vtf-stagger > *:nth-child(6) { animation-delay: 132ms; }
+.vtf-stagger > *:nth-child(n+7) { animation-delay: 150ms; }
+
+@keyframes vtf-row-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: none; }
+}
+
+/* Status pill: berkedip halus saat teks berubah */
+.status-pill.vtf-pulse {
+    animation: vtf-pill var(--vtf-t-slow) var(--vtf-ease-out);
+}
+@keyframes vtf-pill {
+    0%   { transform: translateY(4px); opacity: .35; }
+    100% { transform: none; opacity: 1; }
+}
+
+/* Toast */
+#vtfToastHost {
+    position: fixed;
+    left: 50%;
+    bottom: 92px;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 90;
+    pointer-events: none;
+}
+.vtf-toast {
+    background: rgba(18, 24, 38, .96);
+    border: 1px solid var(--vtf-ai-line);
+    color: var(--vtf-ai-text);
+    font-size: 12.5px;
+    padding: 9px 14px;
+    border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+    animation: vtf-toast-in var(--vtf-t-base) var(--vtf-ease-spring) both;
+    max-width: 78vw;
+}
+.vtf-toast.out { animation: vtf-toast-out var(--vtf-t-base) var(--vtf-ease-in-out) both; }
+@keyframes vtf-toast-in {
+    from { opacity: 0; transform: translateY(10px) scale(.98); }
+    to   { opacity: 1; transform: none; }
+}
+@keyframes vtf-toast-out {
+    to { opacity: 0; transform: translateY(6px) scale(.98); }
+}
+
+/* Skeleton shimmer (dipakai saat pindai morph / import) */
+.vtf-skeleton {
+    background: linear-gradient(100deg, rgba(255,255,255,.04) 30%, rgba(255,255,255,.12) 50%, rgba(255,255,255,.04) 70%);
+    background-size: 220% 100%;
+    animation: vtf-shimmer 1.4s linear infinite;
+    border-radius: 8px;
+    min-height: 12px;
+}
+@keyframes vtf-shimmer {
+    from { background-position: 180% 0; }
+    to   { background-position: -80% 0; }
+}
+
+/* ---------- 2. Tombol AI di dock ---------- */
+.dock-item.vtf-ai-btn .vtf-ai-dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--vtf-ai-accent-2);
+    box-shadow: 0 0 0 0 rgba(53, 211, 182, .55);
+    animation: vtf-ai-breathe 3.2s var(--vtf-ease-in-out) infinite;
+}
+@keyframes vtf-ai-breathe {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(53, 211, 182, .45); opacity: .85; }
+    50%      { box-shadow: 0 0 0 6px rgba(53, 211, 182, 0); opacity: 1; }
+}
+
+/* ---------- 3. Popup chat ---------- */
+#vtfChat {
+    position: fixed;
+    z-index: 95;
+    display: flex;
+    flex-direction: column;
+    width: 344px;
+    height: 460px;
+    min-width: 280px;
+    min-height: 300px;
+    background: linear-gradient(180deg, var(--vtf-ai-panel), var(--vtf-ai-bg) 65%);
+    border: 1px solid var(--vtf-ai-line);
+    border-radius: 18px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255,255,255,.04);
+    color: var(--vtf-ai-text);
+    overflow: hidden;
+    transform-origin: bottom right;
+    animation: vtf-pop-in 220ms var(--vtf-ease-spring) both;
+    touch-action: none;
+}
+#vtfChat.vtf-hidden { display: none; }
+#vtfChat.vtf-closing { animation: vtf-pop-out 160ms var(--vtf-ease-in-out) both; }
+#vtfChat.vtf-dragging { transition: none !important; }
+
+@keyframes vtf-pop-in {
+    from { opacity: 0; transform: translateY(14px) scale(.96); }
+    to   { opacity: 1; transform: none; }
+}
+@keyframes vtf-pop-out {
+    to { opacity: 0; transform: translateY(10px) scale(.97); }
+}
+
+.vtf-chat-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 10px 10px 12px;
+    cursor: grab;
+    user-select: none;
+    background: linear-gradient(180deg, rgba(124,108,240,.16), transparent);
+    border-bottom: 1px solid var(--vtf-ai-line);
+}
+.vtf-chat-head:active { cursor: grabbing; }
+.vtf-chat-avatar {
+    width: 26px; height: 26px; border-radius: 9px;
+    background: linear-gradient(150deg, var(--vtf-ai-accent), #4a3fb0);
+    display: grid; place-items: center;
+    font-size: 12px; font-weight: 700; letter-spacing: .3px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.25);
+}
+.vtf-chat-title { flex: 1; min-width: 0; line-height: 1.15; }
+.vtf-chat-title b { display: block; font-size: 12.5px; font-weight: 650; }
+.vtf-chat-title small { display: block; font-size: 10px; color: var(--vtf-ai-dim); }
+.vtf-chat-btn {
+    width: 26px; height: 26px; border-radius: 8px;
+    border: 1px solid transparent;
+    background: rgba(255,255,255,.05);
+    color: var(--vtf-ai-text);
+    font-size: 13px; line-height: 1;
+    display: grid; place-items: center;
+    cursor: pointer;
+}
+.vtf-chat-btn:hover { background: rgba(255,255,255,.1); }
+.vtf-chat-btn:active { transform: scale(.92); }
+
+.vtf-chat-log {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+}
+
+.vtf-msg {
+    max-width: 88%;
+    font-size: 12.5px;
+    line-height: 1.5;
+    padding: 9px 11px;
+    border-radius: 13px;
+    animation: vtf-msg-in 180ms var(--vtf-ease-out) both;
+    word-wrap: break-word;
+    white-space: pre-wrap;
+}
+@keyframes vtf-msg-in {
+    from { opacity: 0; transform: translateY(5px); }
+    to   { opacity: 1; transform: none; }
+}
+.vtf-msg.user {
+    align-self: flex-end;
+    background: linear-gradient(160deg, #6d5ce8, #5344c4);
+    color: #fff;
+    border-bottom-right-radius: 5px;
+}
+.vtf-msg.bot {
+    align-self: flex-start;
+    background: rgba(255,255,255,.055);
+    border: 1px solid var(--vtf-ai-line);
+    border-bottom-left-radius: 5px;
+}
+.vtf-msg.sys {
+    align-self: center;
+    font-size: 11px;
+    color: var(--vtf-ai-dim);
+    background: transparent;
+    padding: 2px;
+}
+
+/* Kartu tool-call */
+.vtf-tool {
+    align-self: flex-start;
+    max-width: 92%;
+    border: 1px solid var(--vtf-ai-line);
+    border-left: 2px solid var(--vtf-ai-accent-2);
+    background: rgba(53, 211, 182, .07);
+    border-radius: 10px;
+    padding: 7px 10px;
+    font-size: 11px;
+    color: #bfeee4;
+    animation: vtf-msg-in 180ms var(--vtf-ease-out) both;
+}
+.vtf-tool .n { font-family: ui-monospace, monospace; color: #fff; }
+.vtf-tool .s { color: var(--vtf-ai-dim); }
+
+.vtf-typing {
+    align-self: flex-start;
+    display: inline-flex;
+    gap: 4px;
+    padding: 10px 12px;
+    background: rgba(255,255,255,.055);
+    border: 1px solid var(--vtf-ai-line);
+    border-radius: 13px;
+}
+.vtf-typing i {
+    width: 5px; height: 5px; border-radius: 50%;
+    background: #9aa6c2;
+    animation: vtf-dot 1.05s var(--vtf-ease-in-out) infinite;
+}
+.vtf-typing i:nth-child(2) { animation-delay: .15s; }
+.vtf-typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes vtf-dot {
+    0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+    30%           { transform: translateY(-3px); opacity: 1; }
+}
+
+.vtf-chat-foot {
+    border-top: 1px solid var(--vtf-ai-line);
+    padding: 8px;
+    display: flex;
+    gap: 6px;
+    background: rgba(0,0,0,.18);
+}
+.vtf-chat-input {
+    flex: 1;
+    min-width: 0;
+    resize: none;
+    height: 36px;
+    max-height: 96px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--vtf-ai-line);
+    background: rgba(255,255,255,.04);
+    color: var(--vtf-ai-text);
+    font-size: 12.5px;
+    line-height: 1.35;
+    outline: none;
+    transition: border-color var(--vtf-t-base) var(--vtf-ease-out), background var(--vtf-t-base);
+}
+.vtf-chat-input:focus { border-color: rgba(124,108,240,.7); background: rgba(255,255,255,.06); }
+.vtf-chat-send {
+    width: 36px; height: 36px; flex: none;
+    border-radius: 10px;
+    border: 1px solid rgba(124,108,240,.45);
+    background: linear-gradient(160deg, #6d5ce8, #5344c4);
+    color: #fff; font-size: 14px;
+    display: grid; place-items: center;
+    cursor: pointer;
+}
+.vtf-chat-send:disabled { opacity: .45; }
+
+.vtf-resize {
+    position: absolute;
+    right: 0; bottom: 0;
+    width: 22px; height: 22px;
+    cursor: nwse-resize;
+    background:
+      linear-gradient(135deg, transparent 46%, rgba(255,255,255,.28) 47%, rgba(255,255,255,.28) 52%, transparent 53%),
+      linear-gradient(135deg, transparent 64%, rgba(255,255,255,.18) 65%, rgba(255,255,255,.18) 70%, transparent 71%);
+    border-bottom-right-radius: 18px;
+    touch-action: none;
+}
+
+/* Quick chips */
+.vtf-chips {
+    display: flex; gap: 6px; flex-wrap: wrap;
+    padding: 0 12px 10px;
+}
+.vtf-chip {
+    font-size: 11px;
+    padding: 5px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--vtf-ai-line);
+    background: rgba(255,255,255,.04);
+    color: #c9d3e6;
+    cursor: pointer;
+    transition: background var(--vtf-t-base), transform var(--vtf-t-fast), border-color var(--vtf-t-base);
+}
+.vtf-chip:hover { background: rgba(124,108,240,.18); border-color: rgba(124,108,240,.5); }
+.vtf-chip:active { transform: scale(.96); }
+
+/* Saat layar sempit: popup jadi bottom sheet */
+@media (max-width: 520px) {
+    #vtfChat.vtf-sheet {
+        left: 8px !important;
+        right: 8px !important;
+        width: auto !important;
+        bottom: 78px !important;
+        height: 58vh !important;
+        max-height: 70vh;
+    }
+    #vtfChat.vtf-sheet .vtf-resize { display: none; }
+}
+
+/* ---------- 4. Command palette ---------- */
+#vtfPalette {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 12vh 14px 0;
+    background: rgba(4, 6, 12, .55);
+    backdrop-filter: blur(3px);
+    animation: vtf-fade-in 140ms var(--vtf-ease-out) both;
+}
+#vtfPalette[hidden] { display: none; }
+@keyframes vtf-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+.vtf-pal {
+    width: 100%;
+    max-width: 480px;
+    background: var(--vtf-ai-panel);
+    border: 1px solid var(--vtf-ai-line);
+    border-radius: 16px;
+    box-shadow: 0 30px 70px rgba(0,0,0,.6);
+    overflow: hidden;
+    animation: vtf-pal-in 200ms var(--vtf-ease-spring) both;
+}
+@keyframes vtf-pal-in {
+    from { opacity: 0; transform: translateY(-10px) scale(.985); }
+    to   { opacity: 1; transform: none; }
+}
+.vtf-pal input {
+    width: 100%;
+    border: 0;
+    border-bottom: 1px solid var(--vtf-ai-line);
+    background: transparent;
+    color: var(--vtf-ai-text);
+    font-size: 14px;
+    padding: 14px 16px;
+    outline: none;
+}
+.vtf-pal ul {
+    list-style: none;
+    margin: 0;
+    padding: 6px;
+    max-height: 46vh;
+    overflow-y: auto;
+}
+.vtf-pal li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    color: #d7dfef;
+    cursor: pointer;
+}
+.vtf-pal li .k {
+    font-family: ui-monospace, monospace;
+    font-size: 9.5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(255,255,255,.07);
+    color: var(--vtf-ai-dim);
+}
+.vtf-pal li .t { flex: 1; }
+.vtf-pal li.on { background: rgba(124,108,240,.22); }
+.vtf-pal li .g { color: var(--vtf-ai-dim); font-size: 10.5px; }
+
+/* ---------- 5. Kurangi gerak ---------- */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 1ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 1ms !important;
+    }
+}
