@@ -1,0 +1,846 @@
+/* ===== VTuber Forge — js/ai/mcp.js =====
+ * Implementasi Model Context Protocol (MCP) versi ringan, 100% offline.
+ *
+ * Tidak ada server HTTP/WebSocket dan tidak ada socket: transport-nya
+ * "in-process" (fungsi `dispatch()` + `window.postMessage` opsional untuk
+ * jembatan native). Jadi seluruh protokol JSON-RPC 2.0 tetap sama seperti MCP
+ * biasa, tetapi berjalan di dalam WebView.
+ *
+ * Yang disediakan:
+ *  - initialize / ping / tools/list / tools/call / resources/list /
+ *    resources/read / prompts/list
+ *  - registry tool + JSON Schema untuk tiap tool
+ *  - manifest import (.vtfmcp.json) supaya tool bisa ditambah tanpa ubah kode
+ *
+ * Pemakaian:
+ *   const r = await VtfMcp.client.request('tools/list', {});
+ *   await VtfMcp.client.callTool('scene.create', { type: 'box' });
+ */
+(function () {
+    'use strict';
+
+    var PROTOCOL_VERSION = '2025-06-18';
+    var SERVER_INFO = { name: 'vtuber-forge', title: 'VTuber Forge Editor', version: '1.1.0' };
+
+    var tools = Object.create(null);
+    var resources = Object.create(null);
+    var prompts = Object.create(null);
+    var rpcId = 0;
+    var listeners = [];
+
+    // ------------------------------------------------------------------ util
+
+    function status(msg) {
+        try {
+            var el = document.getElementById('status');
+            if (el) el.textContent = msg;
+        } catch (e) {}
+        if (window.VtfMotion && typeof window.VtfMotion.toast === 'function') {
+            try { window.VtfMotion.toast(msg); } catch (e2) {}
+        }
+    }
+
+    function num(v, dflt) {
+        var n = Number(v);
+        return isFinite(n) ? n : dflt;
+    }
+
+    function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+    function selected() {
+        return (window.S && window.S.selected) || null;
+    }
+
+    function objects() {
+        return (window.S && window.S.objects) ? window.S.objects : [];
+    }
+
+    function findEntity(name) {
+        if (!name) return selected();
+        var list = objects();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].name === name) return list[i];
+        }
+        var lower = String(name).toLowerCase();
+        for (var j = 0; j < list.length; j++) {
+            if (list[j] && String(list[j].name).toLowerCase().indexOf(lower) !== -1) return list[j];
+        }
+        return null;
+    }
+
+    function snapshot() {
+        if (typeof window.saveState === 'function') {
+            try { window.saveState(); } catch (e) {}
+        }
+    }
+
+    function ok(text, data) {
+        var res = { content: [{ type: 'text', text: String(text) }] };
+        if (data !== undefined) {
+            try { res.structuredContent = data; } catch (e) {}
+        }
+        return res;
+    }
+
+    function fail(text) {
+        return { isError: true, content: [{ type: 'text', text: String(text) }] };
+    }
+
+    function requireSelection() {
+        var ent = selected();
+        if (!ent) return { error: 'Belum ada objek terpilih. Pilih objek di viewport atau jalankan scene.select.' };
+        return { entity: ent };
+    }
+
+    // ------------------------------------------------------- tool definition
+
+    function tool(name, spec, handler) {
+        tools[name] = {
+            name: name,
+            title: spec.title || name,
+            description: spec.description || '',
+            group: spec.group || 'umum',
+            inputSchema: spec.inputSchema || { type: 'object', properties: {} },
+            handler: handler
+        };
+    }
+
+    function listTools() {
+        return Object.keys(tools).map(function (k) {
+            var t = tools[k];
+            return {
+                name: t.name,
+                title: t.title,
+                description: t.description,
+                inputSchema: t.inputSchema,
+                annotations: { group: t.group, readOnlyHint: !!t.readOnly }
+            };
+        });
+    }
+
+    // ----------------------------------------------------------------- tools
+
+    /* --- Scene ------------------------------------------------------- */
+
+    tool('scene.create', {
+        title: 'Tambah objek', group: 'scene',
+        description: 'Menambahkan primitif ke scene. type: box|sphere|capsule|cylinder|plane|bone|body|head|eye|hair.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                type: { type: 'string', enum: ['box', 'sphere', 'capsule', 'cylinder', 'plane', 'bone', 'body', 'head', 'eye', 'hair'] },
+                name: { type: 'string' }
+            },
+            required: ['type']
+        }
+    }, function (a) {
+        if (typeof window.addObj !== 'function') return fail('addObj() tidak tersedia.');
+        var e = window.addObj(a.type || 'box', a.name);
+        if (!e) return fail('Gagal menambah objek.');
+        snapshot();
+        return ok('Objek "' + e.name + '" dibuat.', { name: e.name, type: a.type });
+    });
+
+    tool('scene.list', {
+        title: 'Daftar objek', group: 'scene', readOnly: true,
+        description: 'Mengembalikan semua objek di scene beserta jumlah vertex.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var list = objects().map(function (e, i) {
+            var v = 0;
+            try { v = (e.render && e.render.mesh) ? e.render.mesh.numVertices : 0; } catch (err) {}
+            return {
+                i: i, name: e.name, verts: v,
+                selected: e === selected(),
+                children: e.children ? e.children.length : 0
+            };
+        });
+        var text = list.length
+            ? list.map(function (o) { return (o.selected ? '* ' : '- ') + o.name + ' (' + o.verts + ' v)'; }).join('\n')
+            : 'Scene kosong.';
+        return ok(text, { objects: list, count: list.length });
+    });
+
+    tool('scene.select', {
+        title: 'Pilih objek', group: 'scene',
+        description: 'Memilih objek berdasarkan nama (pencocokan sebagian, tidak peka huruf besar).',
+        inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }
+    }, function (a) {
+        var e = findEntity(a.name);
+        if (!e) return fail('Objek "' + a.name + '" tidak ditemukan.');
+        if (typeof window.selectObject === 'function') window.selectObject(e);
+        return ok('Terpilih: ' + e.name, { name: e.name });
+    });
+
+    tool('scene.delete', {
+        title: 'Hapus objek', group: 'scene',
+        description: 'Menghapus objek terpilih, atau objek dengan nama tertentu.',
+        inputSchema: { type: 'object', properties: { name: { type: 'string' } } }
+    }, function (a) {
+        var e = a.name ? findEntity(a.name) : selected();
+        if (!e) return fail('Tidak ada objek untuk dihapus.');
+        var name = e.name;
+        snapshot();
+        try {
+            if (typeof window.deleteObject === 'function') window.deleteObject(e);
+            else { e.destroy(); var arr = objects(); var i = arr.indexOf(e); if (i >= 0) arr.splice(i, 1); }
+        } catch (err) { return fail('Gagal menghapus: ' + err.message); }
+        if (typeof window.updateTree === 'function') window.updateTree();
+        return ok('Dihapus: ' + name, { name: name });
+    });
+
+    tool('scene.duplicate', {
+        title: 'Duplikat objek', group: 'scene',
+        description: 'Menduplikasi objek terpilih (mesh statis).',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var ent = requireSelection();
+        if (ent.error) return fail(ent.error);
+        if (typeof window.duplicateObject !== 'function') return fail('duplicateObject() tidak tersedia.');
+        var before = objects().length;
+        window.duplicateObject();
+        var after = objects().length;
+        if (after <= before) return fail('Duplikasi tidak menghasilkan objek baru (mesh skinned tidak didukung).');
+        var copy = objects()[after - 1];
+        return ok('Duplikat dibuat: ' + (copy ? copy.name : '?'), { name: copy && copy.name });
+    });
+
+    tool('scene.clear', {
+        title: 'Scene baru', group: 'scene',
+        description: 'Menghapus semua objek dari scene.',
+        inputSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } }
+    }, function (a) {
+        if (a.confirm !== true) return fail('Butuh konfirmasi: kirim { "confirm": true }.');
+        snapshot();
+        var arr = objects().slice();
+        arr.forEach(function (e) { try { e.destroy(); } catch (err) {} });
+        if (window.S) { window.S.objects = []; window.S.selected = null; }
+        if (typeof window.updateTree === 'function') window.updateTree();
+        if (typeof window.clearSelection === 'function') window.clearSelection();
+        return ok('Scene dikosongkan.');
+    });
+
+    /* --- Transform --------------------------------------------------- */
+
+    tool('transform.set', {
+        title: 'Atur transform', group: 'transform',
+        description: 'Mengatur posisi (x,y,z), rotasi derajat (rx,ry,rz), dan skala objek terpilih. Semua argumen opsional.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                x: { type: 'number' }, y: { type: 'number' }, z: { type: 'number' },
+                rx: { type: 'number' }, ry: { type: 'number' }, rz: { type: 'number' },
+                scale: { type: 'number' }
+            }
+        }
+    }, function (a) {
+        var r = requireSelection();
+        if (r.error) return fail(r.error);
+        var e = r.entity;
+        var p = e.getPosition().clone();
+        var rot = e.getEulerAngles().clone();
+        var s = e.getLocalScale().clone();
+        if (a.x !== undefined) p.x = num(a.x, p.x);
+        if (a.y !== undefined) p.y = num(a.y, p.y);
+        if (a.z !== undefined) p.z = num(a.z, p.z);
+        if (a.rx !== undefined) rot.x = num(a.rx, rot.x);
+        if (a.ry !== undefined) rot.y = num(a.ry, rot.y);
+        if (a.rz !== undefined) rot.z = num(a.rz, rot.z);
+        if (a.scale !== undefined) { var k = num(a.scale, 1); s.set(k, k, k); }
+        e.setPosition(p);
+        e.setEulerAngles(rot);
+        e.setLocalScale(s);
+        if (typeof window.updateTransformInputs === 'function') {
+            try { window.updateTransformInputs(e); } catch (err) {}
+        }
+        return ok('Transform "' + e.name + '" diperbarui.', {
+            pos: [p.x, p.y, p.z], rot: [rot.x, rot.y, rot.z], scale: [s.x, s.y, s.z]
+        });
+    });
+
+    tool('transform.nudge', {
+        title: 'Geser objek', group: 'transform',
+        description: 'Menggeser objek terpilih sebesar dx/dy/dz.',
+        inputSchema: {
+            type: 'object',
+            properties: { dx: { type: 'number' }, dy: { type: 'number' }, dz: { type: 'number' } }
+        }
+    }, function (a) {
+        var r = requireSelection();
+        if (r.error) return fail(r.error);
+        var p = r.entity.getPosition().clone();
+        p.x += num(a.dx, 0); p.y += num(a.dy, 0); p.z += num(a.dz, 0);
+        r.entity.setPosition(p);
+        return ok('Digeser ke (' + p.x.toFixed(2) + ', ' + p.y.toFixed(2) + ', ' + p.z.toFixed(2) + ')');
+    });
+
+    tool('transform.reset', {
+        title: 'Reset transform', group: 'transform',
+        description: 'Mengembalikan posisi/rotasi/skala objek ke kondisi dasar.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var r = requireSelection();
+        if (r.error) return fail(r.error);
+        var e = r.entity;
+        e.setPosition(0, 0, 0);
+        e.setEulerAngles(0, 0, 0);
+        if (e._baseScale && e._baseScale.clone) e.setLocalScale(e._baseScale.clone());
+        else e.setLocalScale(1, 1, 1);
+        return ok('Transform "' + e.name + '" direset.');
+    });
+
+    /* --- Material ---------------------------------------------------- */
+
+    tool('material.set', {
+        title: 'Atur material', group: 'material',
+        description: 'Mengubah warna (#rrggbb atau nama), gloss 0..1, metalness 0..1, dan skala tekstur objek terpilih.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                color: { type: 'string' }, gloss: { type: 'number' }, metal: { type: 'number' }, texScale: { type: 'number' }
+            }
+        }
+    }, function (a) {
+        var r = requireSelection();
+        if (r.error) return fail(r.error);
+        var e = r.entity;
+        if (!e.render || !e.render.material) return fail('Objek ini tidak punya material.');
+        var m = e.render.material;
+        if (a.color) {
+            var hex = String(a.color).trim();
+            var named = { merah: '#e04b5a', biru: '#4b7be0', hijau: '#3fbf7f', kuning: '#e8c15a', ungu: '#8c73d9', hitam: '#1b1e26', putih: '#f0f3fa', pink: '#e87ab0', oranye: '#e88a3c' };
+            if (named[hex.toLowerCase()]) hex = named[hex.toLowerCase()];
+            var v = window.rgbToHex ? null : null;
+            var rgb = /^#?([0-9a-f]{6})$/i.exec(hex);
+            if (rgb) {
+                var intv = parseInt(rgb[1], 16);
+                m.diffuse = new pc.Color(((intv >> 16) & 255) / 255, ((intv >> 8) & 255) / 255, (intv & 255) / 255);
+            } else if (window.pc && m.diffuse) {
+                var c = new pc.Color(); c.fromString ? c.fromString(hex) : null; m.diffuse = c;
+            }
+        }
+        if (a.gloss !== undefined) m.gloss = clamp(num(a.gloss, 0.5), 0, 1);
+        if (a.metal !== undefined) m.metalness = clamp(num(a.metal, 0), 0, 1);
+        if (a.texScale !== undefined && m.diffuseMap) {
+            try { m.diffuseMapTiling = new pc.Vec2(num(a.texScale, 1), num(a.texScale, 1)); } catch (err) {}
+        }
+        if (typeof m.update === 'function') m.update();
+        var col = m.diffuse ? (window.rgbToHex ? window.rgbToHex(m.diffuse.r, m.diffuse.g, m.diffuse.b) : '') : '';
+        return ok('Material diperbarui' + (col ? ' → ' + col : '') + '.', { color: col, gloss: m.gloss, metal: m.metalness });
+    });
+
+    /* --- Kamera ------------------------------------------------------ */
+
+    tool('camera.focus', {
+        title: 'Fokus kamera', group: 'camera',
+        description: 'Memusatkan kamera ke objek terpilih.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        if (typeof window.focusCamera === 'function') { window.focusCamera(); return ok('Kamera difokuskan.'); }
+        var btn = document.getElementById('focusBtn');
+        if (!btn) return fail('Kontrol fokus kamera tidak ditemukan.');
+        btn.click();
+        return ok('Kamera difokuskan.');
+    });
+
+    /* --- Avatar ------------------------------------------------------ */
+
+    tool('avatar.create', {
+        title: 'Buat avatar dasar', group: 'avatar',
+        description: 'Membuat karakter dasar lengkap (kepala, mata, badan, lengan, kaki) + 6 shape wajah prosedural.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        if (typeof window.createQuickAvatar !== 'function') return fail('createQuickAvatar() tidak tersedia.');
+        window.createQuickAvatar();
+        snapshot();
+        return ok('Avatar dasar dibuat.');
+    });
+
+    tool('avatar.expression', {
+        title: 'Ekspresi wajah', group: 'avatar',
+        description: 'Menerapkan ekspresi: neutral|happy|angry|sad|surprised|blink. intensity 0..1.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                preset: { type: 'string', enum: ['neutral', 'happy', 'angry', 'sad', 'surprised', 'blink', 'smile', 'wink'] },
+                intensity: { type: 'number' }
+            },
+            required: ['preset']
+        }
+    }, function (a) {
+        if (typeof window.applyExpression !== 'function') return fail('applyExpression() tidak tersedia.');
+        var res = window.applyExpression(a.preset, a.intensity === undefined ? 1 : a.intensity);
+        return ok(res && res.message ? res.message : ('Ekspresi: ' + a.preset), res);
+    });
+
+    /* --- Morph ------------------------------------------------------- */
+
+    tool('morph.scan', {
+        title: 'Pindai morph', group: 'morph', readOnly: true,
+        description: 'Memindai blendshape/morph target pada objek terpilih.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var r = requireSelection();
+        if (r.error) return fail(r.error);
+        var M = window.VtfMorphStudio;
+        if (!M) return fail('Morph Lab tidak tersedia.');
+        var slots = M.scan ? M.scan(r.entity) : M.getSlots(r.entity);
+        var list = (slots || []).map(function (s, i) { return { i: i, name: s.name || ('shape' + i), weight: s.weight || 0 }; });
+        return ok(list.length ? list.length + ' morph ditemukan.' : 'Tidak ada morph target.', { shapes: list });
+    });
+
+    tool('morph.set', {
+        title: 'Atur bobot morph', group: 'morph',
+        description: 'Mengatur bobot satu shape berdasarkan nama atau indeks.',
+        inputSchema: {
+            type: 'object',
+            properties: { name: { type: 'string' }, index: { type: 'number' }, weight: { type: 'number' } },
+            required: ['weight']
+        }
+    }, function (a) {
+        var r = requireSelection();
+        if (r.error) return fail(r.error);
+        var M = window.VtfMorphStudio;
+        if (!M) return fail('Morph Lab tidak tersedia.');
+        var slots = M.getSlots(r.entity) || [];
+        var idx = a.index;
+        if (idx === undefined && a.name) {
+            for (var i = 0; i < slots.length; i++) {
+                if (String(slots[i].name).toLowerCase().indexOf(String(a.name).toLowerCase()) !== -1) { idx = i; break; }
+            }
+        }
+        if (idx === undefined || idx < 0 || idx >= slots.length) return fail('Shape tidak ditemukan.');
+        M.setWeight(r.entity, idx, clamp(num(a.weight, 0), 0, 1));
+        if (M.refreshUi) M.refreshUi(r.entity);
+        return ok('Bobot "' + slots[idx].name + '" = ' + clamp(num(a.weight, 0), 0, 1));
+    });
+
+    tool('morph.face_shapes', {
+        title: 'Buat shape wajah', group: 'morph',
+        description: 'Membuat 6 shape wajah prosedural (Blink L/R, Mouth A, Smile, Brow Up, Squint) tanpa blendshape dari file.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var r = requireSelection();
+        var head = r.entity || findEntity('Kepala') || findEntity('head');
+        if (!head) return fail('Pilih mesh kepala dulu.');
+        var M = window.VtfMorphStudio;
+        if (!M || !M.generateFaceShapes) return fail('generateFaceShapes() tidak tersedia.');
+        var n = M.generateFaceShapes(head);
+        return ok('Shape wajah dibuat: ' + (n && n.count !== undefined ? n.count : n) + '', { result: n });
+    });
+
+    tool('morph.bake', {
+        title: 'Bekukan morph', group: 'morph',
+        description: 'Mengekstrak deformasi morph aktif menjadi objek mesh statis baru.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var r = requireSelection();
+        if (r.error) return fail(r.error);
+        var M = window.VtfMorphStudio;
+        if (!M || !M.bakeToEntity) return fail('bakeToEntity() tidak tersedia.');
+        var out = M.bakeToEntity(r.entity);
+        return ok('Morph dibekukan.', { result: out && out.name });
+    });
+
+    /* --- Animasi ----------------------------------------------------- */
+
+    tool('anim.procedural', {
+        title: 'Animasi prosedural', group: 'anim',
+        description: 'Menyalakan/mematikan animasi prosedural: spin|pulse|wobble|autoBlink|breathing.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                kind: { type: 'string', enum: ['spin', 'pulse', 'wobble', 'autoBlink', 'breathing'] },
+                on: { type: 'boolean' }
+            },
+            required: ['kind']
+        }
+    }, function (a) {
+        var fn = typeof window.toggleProcedural === 'function' ? window.toggleProcedural : null;
+        if (fn) {
+            var res = fn(a.kind, a.on);
+            return ok((res && res.message) || ('Animasi ' + a.kind + ' diperbarui.'), res);
+        }
+        var btn = document.getElementById('anim' + a.kind.charAt(0).toUpperCase() + a.kind.slice(1));
+        if (btn) { btn.click(); return ok('Animasi ' + a.kind + ' di-toggle.'); }
+        return fail('Kontrol animasi "' + a.kind + '" tidak ditemukan.');
+    });
+
+    tool('anim.clip', {
+        title: 'Kontrol clip', group: 'anim',
+        description: 'Memutar/menjeda/menghentikan clip animasi pada objek terpilih: play|pause|stop.',
+        inputSchema: {
+            type: 'object',
+            properties: { action: { type: 'string', enum: ['play', 'pause', 'stop'] } },
+            required: ['action']
+        }
+    }, function (a) {
+        var id = { play: 'animPlay', pause: 'animPause', stop: 'animStop' }[a.action];
+        var el = id && document.getElementById(id);
+        if (!el) return fail('Kontrol clip tidak ditemukan.');
+        el.click();
+        return ok('Clip: ' + a.action);
+    });
+
+    /* --- Editing ----------------------------------------------------- */
+
+    tool('edit.mode', {
+        title: 'Mode editing', group: 'edit',
+        description: 'Mengganti mode editing: object|vertex|bone.',
+        inputSchema: {
+            type: 'object',
+            properties: { mode: { type: 'string', enum: ['object', 'vertex', 'bone'] } },
+            required: ['mode']
+        }
+    }, function (a) {
+        if (typeof window.setMode !== 'function') return fail('setMode() tidak tersedia.');
+        var res = window.setMode(a.mode);
+        return ok((res && res.message) || ('Mode: ' + a.mode), { mode: a.mode });
+    });
+
+    tool('edit.smooth', {
+        title: 'Haluskan mesh', group: 'edit',
+        description: 'Menjalankan smoothing Laplacian pada objek terpilih.',
+        inputSchema: { type: 'object', properties: { iterations: { type: 'number' } } }
+    }, function () {
+        var el = document.getElementById('smooth');
+        if (!el) return fail('Tombol smooth tidak ada.');
+        el.click();
+        return ok('Smoothing dijalankan.');
+    });
+
+    tool('edit.split', {
+        title: 'Pisah mesh', group: 'edit',
+        description: 'Memisahkan mesh berdasarkan connected component atau material.',
+        inputSchema: {
+            type: 'object',
+            properties: { by: { type: 'string', enum: ['connected', 'material'] } },
+            required: ['by']
+        }
+    }, function (a) {
+        var el = document.getElementById(a.by === 'material' ? 'splitMaterial' : 'splitConnected');
+        if (!el) return fail('Tombol split tidak ada.');
+        el.click();
+        return ok('Split dijalankan (' + a.by + ').');
+    });
+
+    /* --- Export & simpan --------------------------------------------- */
+
+    tool('export.obj', {
+        title: 'Ekspor OBJ', group: 'export',
+        description: 'Mengekspor objek terpilih ke berkas .obj.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        if (typeof window.exportOBJ !== 'function') return fail('exportOBJ() tidak tersedia.');
+        window.exportOBJ();
+        return ok('Ekspor OBJ dimulai.');
+    });
+
+    tool('export.glb', {
+        title: 'Ekspor GLB', group: 'export',
+        description: 'Mengekspor scene ke GLB statis.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var fn = window.exportVRM || window.exportGLB;
+        if (typeof fn !== 'function') return fail('Fungsi ekspor GLB tidak tersedia.');
+        fn();
+        return ok('Ekspor GLB dimulai.');
+    });
+
+    tool('export.png', {
+        title: 'Screenshot viewport', group: 'export',
+        description: 'Menyimpan tangkapan viewport sebagai PNG.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        if (typeof window.takeScreenshot !== 'function') return fail('takeScreenshot() tidak tersedia.');
+        window.takeScreenshot();
+        return ok('Screenshot disimpan.');
+    });
+
+    tool('scene.save', {
+        title: 'Simpan scene', group: 'export',
+        description: 'Menyimpan scene ke berkas .vforge.json.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        if (typeof window.triggerSaveScene !== 'function') return fail('triggerSaveScene() tidak tersedia.');
+        window.triggerSaveScene();
+        return ok('Scene disimpan.');
+    });
+
+    tool('history.undo', {
+        title: 'Undo', group: 'history',
+        description: 'Membatalkan aksi terakhir.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var b = document.getElementById('btnUndo');
+        if (!b) return fail('Tombol undo tidak ada.');
+        b.click(); return ok('Undo.');
+    });
+
+    tool('history.redo', {
+        title: 'Redo', group: 'history',
+        description: 'Mengulang aksi yang dibatalkan.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var b = document.getElementById('btnRedo');
+        if (!b) return fail('Tombol redo tidak ada.');
+        b.click(); return ok('Redo.');
+    });
+
+    /* --- Project ----------------------------------------------------- */
+
+    tool('project.health', {
+        title: 'Cek kesehatan proyek', group: 'project', readOnly: true,
+        description: 'Menghitung objek, vertex, material, objek tanpa material, dan memberi saran.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var list = objects();
+        var verts = 0, noMat = 0, skinned = 0, mats = 0;
+        list.forEach(function (e) {
+            try {
+                if (e.render && e.render.mesh) verts += e.render.mesh.numVertices || 0;
+                if (e.render && !e.render.material) noMat++;
+                if (e.render && e.render.material) mats++;
+                if (e.render && e.render.meshInstances && e.render.meshInstances[0] && e.render.meshInstances[0].skinInstance) skinned++;
+            } catch (err) {}
+        });
+        var warn = [];
+        if (!list.length) warn.push('Scene kosong — coba "buat avatar dasar".');
+        if (noMat) warn.push(noMat + ' objek tanpa material.');
+        if (verts > 200000) warn.push('Vertex tinggi (' + verts + ') — pertimbangkan split.');
+        var data = { objects: list.length, vertices: verts, materials: mats, missingMaterial: noMat, skinned: skinned, warnings: warn };
+        var text = 'Objek: ' + list.length + ' · Vertex: ' + verts + ' · Material: ' + mats +
+            (skinned ? ' · Skinned: ' + skinned : '') + (warn.length ? '\n⚠ ' + warn.join('\n⚠ ') : '\n✓ Tidak ada masalah terdeteksi.');
+        return ok(text, data);
+    });
+
+    tool('ui.panel', {
+        title: 'Buka panel', group: 'ui',
+        description: 'Membuka/menutup panel: left|right|chat|palette|debug.',
+        inputSchema: {
+            type: 'object',
+            properties: { panel: { type: 'string', enum: ['left', 'right', 'chat', 'palette', 'debug'] }, open: { type: 'boolean' } }
+        }
+    }, function (a) {
+        var p = a.panel;
+        if (p === 'chat') {
+            if (window.VtfChat) { a.open === false ? window.VtfChat.close() : window.VtfChat.open(); return ok('Chat AI dibuka.'); }
+            return fail('Chat belum siap.');
+        }
+        if (p === 'palette') {
+            if (window.VtfPalette) { window.VtfPalette.open(); return ok('Command palette dibuka.'); }
+            return fail('Palette belum siap.');
+        }
+        var btn = document.getElementById(p === 'left' ? 'parts' : p === 'right' ? 'inspector' : 'btnDebug');
+        if (!btn) return fail('Panel tidak ditemukan.');
+        btn.click();
+        return ok('Panel ' + p + ' di-toggle.');
+    });
+
+    tool('mcp.import_manifest', {
+        title: 'Impor tool MCP', group: 'mcp',
+        description: 'Mengimpor manifest tool JSON. Setiap tool memakai "action" yang sudah ada di editor.',
+        inputSchema: {
+            type: 'object',
+            properties: { manifest: { type: 'object' }, replace: { type: 'boolean' } }
+        }
+    }, function (a) {
+        var res = importManifest(a.manifest, !!a.replace);
+        if (res.error) return fail(res.error);
+        return ok(res.count + ' tool diimpor: ' + res.names.join(', '), res);
+    });
+
+    // -------------------------------------------------- manifest importing
+
+    var ACTION_MAP = {
+        'scene.create': 'scene.create', 'scene.select': 'scene.select', 'scene.delete': 'scene.delete',
+        'transform.set': 'transform.set', 'transform.nudge': 'transform.nudge', 'material.set': 'material.set',
+        'camera.focus': 'camera.focus', 'avatar.expression': 'avatar.expression', 'anim.procedural': 'anim.procedural',
+        'edit.mode': 'edit.mode', 'project.health': 'project.health', 'export.png': 'export.png'
+    };
+
+    function importManifest(manifest, replace) {
+        if (!manifest || typeof manifest !== 'object') return { error: 'Manifest kosong / bukan objek JSON.' };
+        var incoming = manifest.tools || manifest;
+        if (!Array.isArray(incoming)) return { error: 'Manifest harus berisi array "tools".' };
+        if (replace) {
+            Object.keys(tools).forEach(function (k) { if (tools[k].imported) delete tools[k]; });
+        }
+        var names = [];
+        incoming.forEach(function (t) {
+            if (!t || !t.name) return;
+            var base = t.action || t.name;
+            var target = tools[ACTION_MAP[base] || base];
+            if (!target) return;
+            var wrapped = {
+                name: String(t.name).replace(/[^a-zA-Z0-9_.-]/g, '_'),
+                title: t.title || t.name,
+                description: t.description || target.description,
+                group: 'import',
+                inputSchema: t.inputSchema || target.inputSchema,
+                handler: (function (tgt, preset, aliases) {
+                    return function (args) {
+                        var merged = {};
+                        var k;
+                        for (k in preset) merged[k] = preset[k];
+                        for (k in (args || {})) merged[k] = args[k];
+                        if (aliases) {
+                            for (var ak in aliases) {
+                                if (merged[ak] !== undefined && merged[aliases[ak]] === undefined) merged[aliases[ak]] = merged[ak];
+                            }
+                        }
+                        return tgt.handler(merged);
+                    };
+                })(target, t.defaults || {}, t.aliases || {})
+            };
+            wrapped.imported = true;
+            tools[wrapped.name] = wrapped;
+            names.push(wrapped.name);
+        });
+        return { count: names.length, names: names, error: names.length ? null : 'Tidak ada tool yang cocok (periksa field "action").' };
+    }
+
+    // ------------------------------------------------ resources & prompts
+
+    resources['scene://graph'] = {
+        uri: 'scene://graph', name: 'Scene Graph', mimeType: 'application/json',
+        read: function () {
+            return {
+                uri: 'scene://graph', mimeType: 'application/json',
+                text: JSON.stringify(objects().map(function (e) {
+                    return { name: e.name, pos: e.getPosition(), scale: e.getLocalScale(), selected: e === selected() };
+                }), null, 2)
+            };
+        }
+    };
+
+    resources['project://health'] = {
+        uri: 'project://health', name: 'Project Health', mimeType: 'application/json',
+        read: function () { return { uri: 'project://health', mimeType: 'application/json', text: tools['project.health'].handler({}).content[0].text }; }
+    };
+
+    prompts['rapikan_scene'] = {
+        name: 'rapikan_scene', title: 'Rapikan scene',
+        description: 'Membersihkan scene: pilih objek, pusatkan, fokus kamera.',
+        messages: [{ role: 'user', content: { type: 'text', text: 'Rapikan scene ini dan laporkan hasilnya.' } }]
+    };
+
+    // ---------------------------------------------------------- JSON-RPC core
+
+    function rpcError(code, message, data) {
+        return { code: code, message: message, data: data };
+    }
+
+    async function dispatch(msg) {
+        if (!msg || typeof msg !== 'object') return { jsonrpc: '2.0', id: null, error: rpcError(-32600, 'Invalid Request') };
+        var isNotification = msg.id === undefined || msg.id === null;
+        var method = msg.method;
+        var params = msg.params || {};
+
+        function reply(result) {
+            if (isNotification) return null;
+            return { jsonrpc: '2.0', id: msg.id, result: result };
+        }
+        function error(code, message, data) {
+            if (isNotification) return null;
+            return { jsonrpc: '2.0', id: msg.id, error: rpcError(code, message, data) };
+        }
+
+        try {
+            switch (method) {
+                case 'initialize':
+                    return reply({
+                        protocolVersion: PROTOCOL_VERSION,
+                        capabilities: { tools: { listChanged: true }, resources: { subscribe: false }, prompts: {} },
+                        serverInfo: SERVER_INFO,
+                        instructions: 'Editor avatar offline. Gunakan tools untuk mengubah scene. Semua aksi lokal.'
+                    });
+                case 'ping':
+                    return reply({});
+                case 'tools/list':
+                    return reply({ tools: listTools() });
+                case 'tools/call': {
+                    var name = params.name;
+                    var t = tools[name];
+                    if (!t) return error(-32602, 'Tool tidak dikenal: ' + name);
+                    var out = await t.handler(params.arguments || {});
+                    return reply(out);
+                }
+                case 'resources/list':
+                    return reply({ resources: Object.keys(resources).map(function (k) {
+                        return { uri: resources[k].uri, name: resources[k].name, mimeType: resources[k].mimeType };
+                    }) });
+                case 'resources/read': {
+                    var r = resources[params.uri];
+                    if (!r) return error(-32602, 'Resource tidak dikenal: ' + params.uri);
+                    return reply({ contents: [r.read()] });
+                }
+                case 'prompts/list':
+                    return reply({ prompts: Object.keys(prompts).map(function (k) {
+                        return { name: prompts[k].name, title: prompts[k].title, description: prompts[k].description };
+                    }) });
+                case 'prompts/get': {
+                    var pr = prompts[params.name];
+                    if (!pr) return error(-32602, 'Prompt tidak dikenal.');
+                    return reply({ description: pr.description, messages: pr.messages });
+                }
+                default:
+                    return error(-32601, 'Method tidak didukung: ' + method);
+            }
+        } catch (err) {
+            return error(-32603, 'Internal error: ' + (err && err.message ? err.message : err));
+        }
+    }
+
+    var client = {
+        request: function (method, params) {
+            var id = ++rpcId;
+            return dispatch({ jsonrpc: '2.0', id: id, method: method, params: params || {} })
+                .then(function (res) {
+                    if (!res) return null;
+                    if (res.error) throw new Error(res.error.message);
+                    return res.result;
+                });
+        },
+        notify: function (method, params) {
+            return dispatch({ jsonrpc: '2.0', method: method, params: params || {} });
+        },
+        listTools: function () { return client.request('tools/list', {}); },
+        callTool: function (name, args) {
+            return client.request('tools/call', { name: name, arguments: args || {} });
+        }
+    };
+
+    // Transport tambahan: window.postMessage (tanpa server, untuk bridge native
+    // atau console debugging). Format: { __vtfMcp: true, payload: <jsonrpc> }
+    window.addEventListener('message', function (ev) {
+        var d = ev.data;
+        if (!d || d.__vtfMcp !== true) return;
+        dispatch(d.payload).then(function (res) {
+            if (res && ev.source && ev.source.postMessage) ev.source.postMessage({ __vtfMcpResponse: true, payload: res }, '*');
+        });
+    });
+
+    // Notifikasi sederhana ke listener lokal
+    function onEvent(fn) { listeners.push(fn); }
+    function emit(name, data) { listeners.forEach(function (f) { try { f(name, data); } catch (e) {} }); }
+
+    window.VtfMcp = {
+        protocolVersion: PROTOCOL_VERSION,
+        serverInfo: SERVER_INFO,
+        client: client,
+        dispatch: dispatch,
+        listTools: listTools,
+        callTool: client.callTool,
+        importManifest: importManifest,
+        on: onEvent,
+        emit: emit,
+        status: status
+    };
+
+    if (typeof window.dbg === 'function') {
+        try { window.dbg('[mcp] server siap — ' + Object.keys(tools).length + ' tool, transport in-process.'); } catch (e) {}
+    } else {
+        console.log('[mcp] server siap — ' + Object.keys(tools).length + ' tool.');
+    }
+})();
