@@ -107,8 +107,44 @@
         });
     }
 
+    /**
+     * Menentukan objek yang benar-benar punya morph/shape untuk ekspresi.
+     * Sebelumnya ekspresi hanya bekerja pada objek yang sedang terpilih, sehingga
+     * menekan "Happy" saat yang terpilih adalah bone/tangan tidak melakukan apa pun.
+     */
+    function resolveExpressionTarget() {
+        const api = getExprApi();
+        if (!api) return getSelectedModel();
+
+        const hasShapes = (ent) => {
+            if (!ent) return false;
+            try {
+                const slots = api.getMorphSlots(ent);
+                if (slots && slots.length) return true;
+                const av = api.getAvailableExpressions ? api.getAvailableExpressions(ent) : [];
+                return !!(av && av.length);
+            } catch (e) { return false; }
+        };
+
+        const current = getSelectedModel();
+        if (hasShapes(current)) return current;
+
+        const list = (window.S && window.S.objects) || [];
+        for (let i = 0; i < list.length; i++) {
+            if (hasShapes(list[i])) return list[i];
+        }
+
+        // Belum ada shape sama sekali: buat 6 shape wajah prosedural pada kepala.
+        const head = list.find(e => /kepala|head|wajah|face/i.test(String(e.name || ''))) || current;
+        if (head && window.VtfMorphStudio && typeof window.VtfMorphStudio.generateFaceShapes === 'function') {
+            try { window.VtfMorphStudio.generateFaceShapes(head); } catch (e) {}
+            if (hasShapes(head)) return head;
+        }
+        return current;
+    }
+
     function applyExpressionPreset(presetKey) {
-        const selected = getSelectedModel();
+        const selected = resolveExpressionTarget();
         if (!selected) {
             setExprStatus("⚠ Pilih model dulu sebelum menerapkan ekspresi!");
             return;
@@ -279,6 +315,21 @@
             logExpr("bindExpressionControls warning: " + err.message);
         }
     }
+
+    /**
+     * Pembungkus publik agar bisa dipanggil dari tool MCP `avatar.expression`.
+     * @returns {{message: string}}
+     */
+    function applyExpression(presetKey, intensity) {
+        try {
+            applyExpressionPreset(presetKey);
+        } catch (err) {
+            setExprStatus("⚠ Ekspresi gagal: " + err.message);
+        }
+        const el = byId('status');
+        return { message: el ? el.textContent : ('Ekspresi: ' + presetKey), preset: presetKey, intensity: intensity === undefined ? 1 : intensity };
+    }
+    window.applyExpression = applyExpression;
 
     bindExpressionControls();
     window.__vtfBindExpressionControls = bindExpressionControls;
