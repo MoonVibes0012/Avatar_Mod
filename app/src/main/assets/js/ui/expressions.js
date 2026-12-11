@@ -13,8 +13,40 @@
         blink:     { label: '😉 Blink',     vrmKeys: ['blink', 'blinkLeft', 'blinkRight'], fallbackTokens: ['blink', 'eye_close', 'eyeclose'] }
     };
 
-    let customExpressions = {};
+    const CUSTOM_EXPR_KEY = 'vtf.morph.presets.v1';
+
+    // Ekspresi kustom dibaca dari localStorage supaya tidak hilang saat aplikasi ditutup.
+    function loadCustomExpressions() {
+        try {
+            const raw = localStorage.getItem(CUSTOM_EXPR_KEY);
+            if (!raw) return {};
+            const parsed = JSON.parse(raw);
+            const out = {};
+            Object.keys(parsed || {}).forEach(function (name) {
+                const entry = parsed[name];
+                if (entry && Array.isArray(entry.weights)) out[name] = entry.weights;
+            });
+            return out;
+        } catch (e) {
+            return {};
+        }
+    }
+
+    let customExpressions = loadCustomExpressions();
     let activePresetKey = null;
+
+    function persistCustomExpressions() {
+        try {
+            const store = {};
+            Object.keys(customExpressions).forEach(function (name) {
+                store[name] = { createdAt: Date.now(), weights: customExpressions[name] };
+            });
+            localStorage.setItem(CUSTOM_EXPR_KEY, JSON.stringify(store));
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
 
     function byId(id) {
         try {
@@ -140,8 +172,23 @@
             }[c])));
 
         listEl.innerHTML = keys.map(name =>
-            `<button type="button" data-custom-expr="${safeEscape(name)}">★ ${safeEscape(name)}</button>`
+            `<div style="display:flex;gap:4px;align-items:stretch;">
+                <button type="button" data-custom-expr="${safeEscape(name)}" style="flex:1;min-width:0;">★ ${safeEscape(name)}</button>
+                <button type="button" data-del-expr="${safeEscape(name)}" title="Hapus ekspresi" style="flex:none;width:32px;color:#ff8a9a;">×</button>
+            </div>`
         ).join('');
+
+        listEl.querySelectorAll('button[data-del-expr]').forEach(btn => {
+            btn.onclick = (ev) => {
+                ev.stopPropagation();
+                const name = btn.getAttribute('data-del-expr');
+                if (!name || !customExpressions[name]) return;
+                delete customExpressions[name];
+                persistCustomExpressions();
+                renderCustomExpressions();
+                setExprStatus("🗑 Ekspresi kustom dihapus: " + name);
+            };
+        });
 
         listEl.querySelectorAll('button[data-custom-expr]').forEach(btn => {
             btn.onclick = () => {
@@ -187,6 +234,7 @@
         const weights = slots.map((_, idx) => api.getMorphWeight(selected, idx));
 
         customExpressions[rawName] = weights;
+        persistCustomExpressions();
         if (nameInput) nameInput.value = '';
         renderCustomExpressions();
         setExprStatus("✓ Ekspresi kustom disimpan: " + rawName);
