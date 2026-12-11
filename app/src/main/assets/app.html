@@ -7,6 +7,26 @@
     <meta name="color-scheme" content="dark">
     <title>VTuber Forge</title>
     <link rel="stylesheet" href="css/style.css" onerror="window.__vtfStyleFailed=true;">
+    <link rel="stylesheet" href="css/ai.css">
+
+    <script>
+        /* Android WebView tidak menampilkan alert(): panggilan alert() kembali
+           false tanpa dialog, sehingga tombol terasa "mati". Semua alert
+           dialihkan ke toast/status in-app supaya pengguna tetap melihat pesan. */
+        window.__vtfAlerts = [];
+        window.alert = function (msg) {
+            try {
+                window.__vtfAlerts.push(String(msg));
+                if (window.VtfMotion && typeof window.VtfMotion.toast === 'function') {
+                    window.VtfMotion.toast(msg, 3200);
+                } else {
+                    var s = document.getElementById('status');
+                    if (s) s.textContent = String(msg);
+                    console.log('[alert] ' + msg);
+                }
+            } catch (e) {}
+        };
+    </script>
 </head>
 <body>
     <canvas id="gl"></canvas>
@@ -202,6 +222,14 @@
     <script src="js/ui/toolbar.js"></script>
     <script src="js/ui/gpu_settings_ui.js"></script>
     <script src="js/ui/onboarding.js"></script>
+    <script src="js/ui/motion.js"></script>
+
+    <!-- AI lokal + MCP (in-process, tanpa server) -->
+    <script src="js/ai/mcp.js"></script>
+    <script src="js/ai/local_ai.js"></script>
+    <script src="js/ai/chat_popup.js"></script>
+    <script src="js/ui/extras.js"></script>
+
     <script src="js/ui/boot.js"></script>
 </body>
 </html>
