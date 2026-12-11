@@ -1,0 +1,364 @@
+/* ===== VTuber Forge — js/ai/local_ai.js =====
+ * Otak AI lokal untuk chat editor. Tiga tingkat, dipakai berurutan:
+ *
+ *  1. LLM di perangkat bila tersedia (window.ai / Prompt API Chrome, atau
+ *     jembatan native VtfNativeBridge.localLlm). Tidak ada jaringan.
+ *  2. NLU bawaan (di bawah): parser niat bahasa Indonesia + Inggris yang
+ *     memetakan kalimat ke tool MCP, lalu mengeksekusinya.
+ *  3. Fallback bantuan.
+ *
+ * Semua eksekusi tetap lewat MCP (js/ai/mcp.js), jadi AI tidak pernah
+ * menyentuh engine secara langsung — pola yang sama dengan MCP host biasa.
+ */
+(function () {
+    'use strict';
+
+    var NUMWORD = {
+        satu: 1, dua: 2, tiga: 3, empat: 4, lima: 5, enam: 6, tujuh: 7, delapan: 8, sembilan: 9, sepuluh: 10,
+        one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10
+    };
+
+    var COLORS = {
+        merah: '#e04b5a', red: '#e04b5a', biru: '#4b7be0', blue: '#4b7be0',
+        hijau: '#3fbf7f', green: '#3fbf7f', kuning: '#e8c15a', yellow: '#e8c15a',
+        ungu: '#8c73d9', purple: '#8c73d9', violet: '#8c73d9', pink: '#e87ab0',
+        oranye: '#e88a3c', orange: '#e88a3c', hitam: '#1b1e26', black: '#1b1e26',
+        putih: '#f0f3fa', white: '#f0f3fa', abu: '#9aa3b5', gray: '#9aa3b5', grey: '#9aa3b5'
+    };
+
+    var TYPES = [
+        [/kubus|kotak|box|cube/, 'box'],
+        [/bola|sphere|bulat/, 'sphere'],
+        [/kapsul|capsule/, 'capsule'],
+        [/silinder|tabung|cylinder/, 'cylinder'],
+        [/bidang|plane|dasar|lantai|floor/, 'plane'],
+        [/tulang|bone/, 'bone'],
+        [/kepala|head/, 'head'],
+        [/badan|tubuh|body/, 'body'],
+        [/mata|eye/, 'eye'],
+        [/rambut|hair/, 'hair']
+    ];
+
+    function pickType(s) {
+        for (var i = 0; i < TYPES.length; i++) if (TYPES[i][0].test(s)) return TYPES[i][1];
+        return null;
+    }
+
+    function numFrom(s, dflt) {
+        var m = /(-?\d+(?:[.,]\d+)?)/.exec(s);
+        if (m) return Number(m[1].replace(',', '.'));
+        var w = /\b(satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.exec(s);
+        if (w) return NUMWORD[w[1].toLowerCase()];
+        return dflt;
+    }
+
+    function pickColor(s) {
+        var hex = /#?([0-9a-f]{6})\b/i.exec(s);
+        if (hex) return '#' + hex[1];
+        for (var k in COLORS) {
+            if (new RegExp('\\b' + k + '\\b').test(s)) return COLORS[k];
+        }
+        return null;
+    }
+
+    function pickName(s) {
+        // Nama objek setelah kata "nama" atau di dalam tanda kutip.
+        var q = /["“']([^"”']{2,32})["”']/.exec(s);
+        if (q) return q[1];
+        var n = /nama(?:nya)?\s+([\w\- ]{2,32})/i.exec(s);
+        if (n) return n[1].trim();
+        return null;
+    }
+
+    // ------------------------------------------------------------ NLU plan
+
+    /**
+     * Mengubah satu kalimat menjadi daftar pemanggilan tool.
+     * @param {string} raw
+     * @returns {Array<{name:string,args:object}>}
+     */
+    function plan(raw) {
+        var s = ' ' + String(raw || '').toLowerCase().replace(/\s+/g, ' ') + ' ';
+        var calls = [];
+        var t = pickType(s);
+        var count = Math.max(1, Math.min(12, numFrom(s, 1)));
+        var color = pickColor(s);
+        var name = pickName(s);
+
+        // Bantuan / sosial
+        if (/^(halo|hai|hi|hey|pagi|siang|malam|assalam)/.test(s.trim()) && s.length < 30) {
+            return [{ name: '__reply', args: { text: 'Hai! Saya asisten lokal VTuber Forge. Saya bisa membuat objek, mengubah warna, mengatur ekspresi, memindai morph, sampai mengekspor berkas. Coba tulis "buat avatar dasar" atau tekan chip di bawah.' } }];
+        }
+        if (/^(terima kasih|makasih|thanks|thx)/.test(s.trim())) {
+            return [{ name: '__reply', args: { text: 'Siap. Kalau butuh langkah berikutnya, tinggal bilang.' } }];
+        }
+        if (/\b(bantuan|help|apa yang bisa|bisa apa|perintah)\b/.test(s)) {
+            return [{ name: '__reply', args: { text: [
+                'Contoh perintah yang dikenali:',
+                '• buat avatar dasar',
+                '• tambah 3 box berwarna merah',
+                '• warnai bola jadi biru',
+                '• perbesar 1.5 lalu geser ke atas',
+                '• ekspresi senang',
+                '• pindai morph · buat shape wajah',
+                '• ekspor obj · simpan scene · screenshot',
+                '• cek kesehatan proyek',
+                '• mode vertex · haluskan mesh · pisah material'
+            ].join('\n') } }];
+        }
+
+        // ---- Avatar
+        if (/(avatar|karakter)/.test(s) && /(buat|bikin|tambah|create|new)/.test(s)) {
+            calls.push({ name: 'avatar.create', args: {} });
+            return calls;
+        }
+
+        // ---- Ekspresi
+        var exprMap = [
+            [/senang|bahagia|happy|smile|tersenyum/, 'happy'],
+            [/marah|kesal|angry/, 'angry'],
+            [/sedih|sad|menangis/, 'sad'],
+            [/kaget|terkejut|surprise|shock/, 'surprised'],
+            [/kedip|blink|wink/, 'blink'],
+            [/netral|neutral|diam|reset wajah/, 'neutral']
+        ];
+        if (/(ekspresi|expression|muka|wajah|expression)/.test(s)) {
+            for (var i = 0; i < exprMap.length; i++) {
+                if (exprMap[i][0].test(s)) { calls.push({ name: 'avatar.expression', args: { preset: exprMap[i][1] } }); return calls; }
+            }
+        }
+
+        // ---- Morph
+        if (/pindai|scan/.test(s) && /morph|blend|shape/.test(s)) { calls.push({ name: 'morph.scan', args: {} }); return calls; }
+        if (/shape wajah|bentuk wajah|face shape/.test(s)) { calls.push({ name: 'morph.face_shapes', args: {} }); return calls; }
+        if (/bekukan|bake|ekstrak/.test(s) && /morph|shape/.test(s)) { calls.push({ name: 'morph.bake', args: {} }); return calls; }
+
+        // ---- Animasi
+        if (/spin|putar terus|auto.?spin/.test(s)) { calls.push({ name: 'anim.procedural', args: { kind: 'spin', on: !/matikan|stop|off/.test(s) } }); return calls; }
+        if (/pulse|denyut/.test(s)) { calls.push({ name: 'anim.procedural', args: { kind: 'pulse', on: !/matikan|stop|off/.test(s) } }); return calls; }
+        if (/wobble|goyang/.test(s)) { calls.push({ name: 'anim.procedural', args: { kind: 'wobble', on: !/matikan|stop|off/.test(s) } }); return calls; }
+        if (/^(play|putar clip|mainkan animasi)/.test(s.trim())) { calls.push({ name: 'anim.clip', args: { action: 'play' } }); return calls; }
+        if (/jeda|pause/.test(s)) { calls.push({ name: 'anim.clip', args: { action: 'pause' } }); return calls; }
+        if (/hentikan|stop animasi/.test(s)) { calls.push({ name: 'anim.clip', args: { action: 'stop' } }); return calls; }
+
+        // ---- Scene / objek
+        if (/hapus|delete|buang|hilangkan/.test(s)) { calls.push({ name: 'scene.delete', args: name ? { name: name } : {} }); return calls; }
+        if (/duplikat|duplicate|kopi|clone/.test(s)) { calls.push({ name: 'scene.duplicate', args: {} }); return calls; }
+        if (/(pilih|select|pilih objek)/.test(s) && name) { calls.push({ name: 'scene.select', args: { name: name } }); return calls; }
+        if (/(isi scene|daftar objek|list object|apa saja|scene apa)/.test(s)) { calls.push({ name: 'scene.list', args: {} }); return calls; }
+        if (/(bersihkan|kosongkan|scene baru|new scene)/.test(s)) { calls.push({ name: 'scene.clear', args: { confirm: true } }); return calls; }
+
+        if (t && /(buat|bikin|tambah|tambahkan|create|add|spawn)/.test(s)) {
+            for (var c = 0; c < count; c++) calls.push({ name: 'scene.create', args: { type: t, name: name || undefined } });
+            if (color) calls.push({ name: 'material.set', args: { color: color } });
+            return calls;
+        }
+
+        // ---- Material
+        if (/(warna|warnai|cat|color|material)/.test(s)) {
+            if (color) { calls.push({ name: 'material.set', args: { color: color } }); return calls; }
+            var g = /gloss\s*(\d+(?:[.,]\d+)?)/.exec(s);
+            if (g) { calls.push({ name: 'material.set', args: { gloss: Number(g[1].replace(',', '.')) } }); return calls; }
+        }
+
+        // ---- Transform
+        if (/(perbesar|besarkan|skala|scale|perkecil)/.test(s)) {
+            var k = numFrom(s, 1.25);
+            if (/perkecil|kecilkan|shrink/.test(s) && k === 1.25) k = 0.8;
+            calls.push({ name: 'transform.set', args: { scale: k } });
+            return calls;
+        }
+        if (/(naik|ke atas|up)\b/.test(s) && /(geser|pindah|move|angkat)/.test(s)) { calls.push({ name: 'transform.nudge', args: { dy: Math.abs(numFrom(s, 0.5)) } }); return calls; }
+        if (/(turun|ke bawah|down)\b/.test(s) && /(geser|pindah|move)/.test(s)) { calls.push({ name: 'transform.nudge', args: { dy: -Math.abs(numFrom(s, 0.5)) } }); return calls; }
+        if (/(kanan|right)\b/.test(s) && /(geser|pindah|move)/.test(s)) { calls.push({ name: 'transform.nudge', args: { dx: Math.abs(numFrom(s, 0.5)) } }); return calls; }
+        if (/(kiri|left)\b/.test(s) && /(geser|pindah|move)/.test(s)) { calls.push({ name: 'transform.nudge', args: { dx: -Math.abs(numFrom(s, 0.5)) } }); return calls; }
+        if (/rotasi|putar|rotate/.test(s)) {
+            var deg = numFrom(s, 45);
+            calls.push({ name: 'transform.set', args: { ry: deg } });
+            return calls;
+        }
+        if (/reset (posisi|transform)|kembalikan posisi/.test(s)) { calls.push({ name: 'transform.reset', args: {} }); return calls; }
+
+        // ---- Kamera
+        if (/fokus|focus|zoom|dekati/.test(s)) { calls.push({ name: 'camera.focus', args: {} }); return calls; }
+
+        // ---- Edit
+        if (/mode (vertex|titik)/.test(s)) { calls.push({ name: 'edit.mode', args: { mode: 'vertex' } }); return calls; }
+        if (/mode (bone|tulang)/.test(s)) { calls.push({ name: 'edit.mode', args: { mode: 'bone' } }); return calls; }
+        if (/mode (object|objek)/.test(s)) { calls.push({ name: 'edit.mode', args: { mode: 'object' } }); return calls; }
+        if (/halus|smooth/.test(s)) { calls.push({ name: 'edit.smooth', args: {} }); return calls; }
+        if (/pisah|split/.test(s)) { calls.push({ name: 'edit.split', args: { by: /material|warna/.test(s) ? 'material' : 'connected' } }); return calls; }
+
+        // ---- Export / simpan
+        if (/ekspor|export/.test(s)) {
+            if (/obj/.test(s)) { calls.push({ name: 'export.obj', args: {} }); return calls; }
+            if (/png|screenshot|gambar/.test(s)) { calls.push({ name: 'export.png', args: {} }); return calls; }
+            calls.push({ name: 'export.glb', args: {} }); return calls;
+        }
+        if (/screenshot|tangkapan layar|snapshot/.test(s)) { calls.push({ name: 'export.png', args: {} }); return calls; }
+        if (/simpan|save/.test(s)) { calls.push({ name: 'scene.save', args: {} }); return calls; }
+        if (/undo|batalkan/.test(s)) { calls.push({ name: 'history.undo', args: {} }); return calls; }
+        if (/redo|ulangi/.test(s)) { calls.push({ name: 'history.redo', args: {} }); return calls; }
+
+        // ---- Diagnostik
+        if (/kesehatan|health|diagnos|cek proyek|laporan/.test(s)) { calls.push({ name: 'project.health', args: {} }); return calls; }
+
+        return [];
+    }
+
+    // ------------------------------------------------------------ executor
+
+    async function runPlan(calls, onStep) {
+        var out = [];
+        for (var i = 0; i < calls.length; i++) {
+            var c = calls[i];
+            if (c.name === '__reply') {
+                out.push({ name: null, text: c.args.text });
+                continue;
+            }
+            var res;
+            try {
+                res = await window.VtfMcp.callTool(c.name, c.args || {});
+            } catch (err) {
+                res = { isError: true, content: [{ type: 'text', text: 'Error: ' + err.message }] };
+            }
+            var text = (res && res.content && res.content[0] && res.content[0].text) || '';
+            out.push({ name: c.name, args: c.args, text: text, error: !!(res && res.isError) });
+            if (typeof onStep === 'function') onStep({ name: c.name, text: text, error: !!(res && res.isError) });
+        }
+        return out;
+    }
+
+    // --------------------------------------------------------- LLM providers
+
+    function detectProvider() {
+        if (window.ai && window.ai.languageModel && typeof window.ai.languageModel.capabilities === 'function') {
+            return 'browser-llm';
+        }
+        if (window.VtfNativeBridge && typeof window.VtfNativeBridge.localLlm === 'function') {
+            return 'native-llm';
+        }
+        return 'nlu';
+    }
+
+    var provider = detectProvider();
+
+    // Prompt untuk provider LLM: minta keluaran JSON tool-call (format MCP).
+    function systemPrompt() {
+        var names = (window.VtfMcp ? window.VtfMcp.listTools() : []).map(function (t) { return t.name; }).join(', ');
+        return 'Kamu asisten editor avatar offline. Balas HANYA JSON: {"reply":"...","calls":[{"name":"tool","args":{}}]}. ' +
+            'Tool yang tersedia: ' + names + '. Jangan mengarang tool. Bahasa balasan: Indonesia singkat.';
+    }
+
+    async function askLlm(text) {
+        var raw = null;
+        if (provider === 'browser-llm') {
+            try {
+                var cap = await window.ai.languageModel.capabilities();
+                if (cap && cap.available !== 'no') {
+                    var session = await window.ai.languageModel.create({ systemPrompt: systemPrompt() });
+                    raw = await session.prompt(text);
+                }
+            } catch (e) { raw = null; }
+        } else if (provider === 'native-llm') {
+            try { raw = await window.VtfNativeBridge.localLlm(systemPrompt() + '\nUSER: ' + text); } catch (e) { raw = null; }
+        }
+        if (!raw) return null;
+        try {
+            var jsonText = String(raw).replace(/^[^{]*/, '').replace(/[^}]*$/, '');
+            var parsed = JSON.parse(jsonText);
+            return { reply: parsed.reply || '', calls: Array.isArray(parsed.calls) ? parsed.calls : [] };
+        } catch (e) {
+            return { reply: String(raw).slice(0, 400), calls: [] };
+        }
+    }
+
+    // ------------------------------------------------------------------ chat
+
+    var history = [];
+
+    /**
+     * Titik masuk chat. Mengembalikan { reply, steps }.
+     * @param {string} text
+     * @param {(step:object)=>void} onStep dipanggil untuk tiap tool selesai
+     */
+    async function chat(text, onStep) {
+        var clean = String(text || '').trim();
+        if (!clean) return { reply: 'Tulis perintah dulu, misalnya "buat avatar dasar".', steps: [] };
+        history.push({ role: 'user', text: clean });
+
+        var steps = [];
+        var replyText = '';
+
+        // 1) LLM (bila ada) untuk niat kompleks
+        var llm = null;
+        if (provider !== 'nlu') {
+            var looksComplex = clean.split(/\s+/).length > 7 && plan(clean).length === 0;
+            if (looksComplex) llm = await askLlm(clean);
+        }
+
+        if (llm && llm.calls && llm.calls.length) {
+            replyText = llm.reply || '';
+            var res = await runPlan(llm.calls.map(function (c) { return { name: c.name, args: c.args || {}, fromLlm: true }; }), function (s) {
+                steps.push(s); if (onStep) onStep(s);
+            });
+            if (!replyText) replyText = summarize(res);
+        } else if (llm && llm.reply && !llm.calls.length) {
+            replyText = llm.reply;
+        } else {
+            // 2) NLU bawaan
+            var segments = clean.split(/\s*(?:,|;|\blalu\b|\bkemudian\b|\bthen\b|\bdan juga\b)\s*/i).filter(Boolean);
+            var allCalls = [];
+            segments.forEach(function (seg) { allCalls = allCalls.concat(plan(seg)); });
+            if (!allCalls.length) allCalls = plan(clean);
+
+            if (!allCalls.length) {
+                replyText = 'Saya belum mengenali perintah itu. Coba: "buat avatar dasar", "tambah box merah", "ekspresi senang", atau ketik "bantuan".';
+            } else {
+                var out = await runPlan(allCalls, function (s) { steps.push(s); if (onStep) onStep(s); });
+                replyText = summarize(out);
+            }
+        }
+
+        history.push({ role: 'assistant', text: replyText });
+        return { reply: replyText, steps: steps };
+    }
+
+    function summarize(out) {
+        if (out.length === 1 && !out[0].error && out[0].name) return out[0].text;
+        var lines = [];
+        var okCount = 0, failCount = 0;
+        out.forEach(function (o) {
+            var label = o.name ? o.name.replace(/\./g, ' › ') : '';
+            if (!o.name) { lines.push(o.text); return; }
+            if (o.error) { failCount++; lines.push('⚠ ' + o.text); }
+            else { okCount++; lines.push('✓ ' + o.text); }
+        });
+        if (out.length > 1) {
+            var head = failCount
+                ? okCount + ' aksi berhasil, ' + failCount + ' gagal'
+                : okCount + ' aksi selesai';
+            // Detail tiap aksi sudah tampil sebagai kartu tool; cukup ringkasannya,
+            // kecuali yang gagal (perlu penjelasan).
+            var warn = out.filter(function (o) { return o.error; }).map(function (o) { return '⚠ ' + o.text; });
+            return head + (warn.length ? '\n' + warn.join('\n') : '');
+        }
+        return lines.join('\n');
+    }
+
+    window.VtfLocalAi = {
+        chat: chat,
+        plan: plan,
+        provider: function () { return provider; },
+        providerLabel: function () {
+            return provider === 'browser-llm' ? 'LLM perangkat'
+                : provider === 'native-llm' ? 'LLM native'
+                : 'NLU lokal';
+        },
+        history: function () { return history.slice(); },
+        runPlan: runPlan,
+        clear: function () { history = []; }
+    };
+
+    console.log('[ai] engine lokal siap: ' + provider);
+})();

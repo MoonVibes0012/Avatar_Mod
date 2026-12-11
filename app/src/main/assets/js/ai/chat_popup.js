@@ -1,0 +1,343 @@
+/* ===== VTuber Forge — js/ai/chat_popup.js =====
+ * Popup chat AI: bisa digeser (drag header), diperkecil/diperbesar (handle
+ * sudut), di-minimize, dan mengingat posisi + ukuran terakhir.
+ * Semua gerak memakai easing dari css/ai.css; logika bisnis ada di local_ai.js.
+ */
+(function () {
+    'use strict';
+
+    var LS_KEY = 'vtf.ai.geom.v1';
+    var root = null, logEl = null, inputEl = null, sendBtn = null, headEl = null;
+    var minimized = false, busy = false;
+    var geom = { x: null, y: null, w: 344, h: 460 };
+
+    function $(sel) { return root ? root.querySelector(sel) : null; }
+
+    function loadGeom() {
+        try {
+            var raw = localStorage.getItem(LS_KEY);
+            if (raw) {
+                var g = JSON.parse(raw);
+                if (g && isFinite(g.w) && isFinite(g.h)) geom = { x: g.x, y: g.y, w: g.w, h: g.h };
+            }
+        } catch (e) {}
+    }
+    function saveGeom() {
+        try { localStorage.setItem(LS_KEY, JSON.stringify(geom)); } catch (e) {}
+    }
+
+    function isMobile() { return window.matchMedia('(max-width: 520px)').matches; }
+
+    function applyGeom() {
+        if (!root) return;
+        var w = Math.max(280, Math.min(geom.w, window.innerWidth - 16));
+        var h = Math.max(300, Math.min(geom.h, window.innerHeight - 100));
+        if (isMobile()) {
+            root.classList.add('vtf-sheet');
+            root.style.left = '';
+            root.style.top = '';
+            root.style.width = '';
+            root.style.height = '';
+            return;
+        }
+        root.classList.remove('vtf-sheet');
+        var x = geom.x === null ? window.innerWidth - w - 14 : geom.x;
+        var y = geom.y === null ? window.innerHeight - h - 84 : geom.y;
+        x = Math.max(8, Math.min(x, window.innerWidth - w - 8));
+        y = Math.max(56, Math.min(y, window.innerHeight - h - 8));
+        geom.x = x; geom.y = y; geom.w = w; geom.h = h;
+        root.style.left = x + 'px';
+        root.style.top = y + 'px';
+        root.style.width = w + 'px';
+        root.style.height = h + 'px';
+    }
+
+    function build() {
+        if (root) return;
+        root = document.createElement('div');
+        root.id = 'vtfChat';
+        root.className = 'vtf-hidden';
+        root.setAttribute('role', 'dialog');
+        root.setAttribute('aria-label', 'Asisten AI lokal');
+        root.innerHTML = [
+            '<div class="vtf-chat-head" data-drag="1">',
+            '  <div class="vtf-chat-avatar">AI</div>',
+            '  <div class="vtf-chat-title"><b>Forge AI</b><small id="vtfAiEngine">lokal · offline</small></div>',
+            '  <button type="button" class="vtf-chat-btn" data-act="min" title="Perkecil">–</button>',
+            '  <button type="button" class="vtf-chat-btn" data-act="clear" title="Bersihkan">⌫</button>',
+            '  <button type="button" class="vtf-chat-btn" data-act="close" title="Tutup">✕</button>',
+            '</div>',
+            '<div class="vtf-chat-log" id="vtfChatLog"></div>',
+            '<div class="vtf-chips" id="vtfChatChips">',
+            '  <button type="button" class="vtf-chip" data-q="buat avatar dasar">Avatar</button>',
+            '  <button type="button" class="vtf-chip" data-q="tambah box merah">Box merah</button>',
+            '  <button type="button" class="vtf-chip" data-q="ekspresi senang">Ekspresi</button>',
+            '  <button type="button" class="vtf-chip" data-q="cek kesehatan proyek">Cek proyek</button>',
+            '  <button type="button" class="vtf-chip" data-q="ekspor obj">Ekspor</button>',
+            '</div>',
+            '<div class="vtf-chat-foot">',
+            '  <textarea class="vtf-chat-input" id="vtfChatInput" rows="1" placeholder="Perintah… mis. buat 3 box biru"></textarea>',
+            '  <button type="button" class="vtf-chat-send" id="vtfChatSend" title="Kirim">➤</button>',
+            '</div>',
+            '<div class="vtf-resize" data-resize="1" title="Ubah ukuran"></div>'
+        ].join('');
+
+        document.body.appendChild(root);
+        logEl = document.getElementById('vtfChatLog');
+        inputEl = document.getElementById('vtfChatInput');
+        sendBtn = document.getElementById('vtfChatSend');
+        headEl = root.querySelector('.vtf-chat-head');
+
+        var engineEl = document.getElementById('vtfAiEngine');
+        if (engineEl && window.VtfLocalAi) engineEl.textContent = 'lokal · ' + window.VtfLocalAi.providerLabel();
+
+        bindHeader();
+        bindResize();
+        bindInput();
+        bindChips();
+        loadGeom();
+        applyGeom();
+        seed();
+    }
+
+    function seed() {
+        addBot('Halo! Saya Forge AI, berjalan penuh di perangkat ini — tanpa server dan tanpa internet.\n\nSaya bisa membuat objek, mengatur warna dan transformasi, memindai morph, mengubah ekspresi, sampai mengekspor berkas.');
+        addSys('Transport: MCP in-process · Engine: ' + (window.VtfLocalAi ? window.VtfLocalAi.providerLabel() : 'NLU'));
+    }
+
+    // ------------------------------------------------------------- messages
+
+    function scrollDown() {
+        requestAnimationFrame(function () { logEl.scrollTop = logEl.scrollHeight; });
+    }
+
+    function addMsg(cls, text) {
+        var d = document.createElement('div');
+        d.className = 'vtf-msg ' + cls;
+        d.textContent = text;
+        logEl.appendChild(d);
+        scrollDown();
+        return d;
+    }
+    function addBot(t) { return addMsg('bot', t); }
+    function addUser(t) { return addMsg('user', t); }
+    function addSys(t) { return addMsg('sys', t); }
+
+    function addTool(step) {
+        var d = document.createElement('div');
+        d.className = 'vtf-tool';
+        var ok = !step.error;
+        d.innerHTML = '<span class="' + (ok ? 'n' : 'n') + '">' + (ok ? '✓' : '⚠') + ' ' +
+            String(step.name || 'tool').replace(/\./g, ' › ') + '</span><br><span class="s">' +
+            (window.escapeHtml ? window.escapeHtml(step.text || '') : String(step.text || '')) + '</span>';
+        logEl.appendChild(d);
+        scrollDown();
+    }
+
+    var typingEl = null;
+    function showTyping(on) {
+        if (on) {
+            if (typingEl) return;
+            typingEl = document.createElement('div');
+            typingEl.className = 'vtf-typing';
+            typingEl.innerHTML = '<i></i><i></i><i></i>';
+            logEl.appendChild(typingEl);
+            scrollDown();
+        } else if (typingEl) {
+            typingEl.remove();
+            typingEl = null;
+        }
+    }
+
+    // --------------------------------------------------------------- actions
+
+    var lastStepText = '';
+
+    async function send(text) {
+        var msg = (text === undefined ? (inputEl ? inputEl.value : '') : text).trim();
+        if (!msg || busy) return;
+        busy = true;
+        if (sendBtn) sendBtn.disabled = true;
+        if (inputEl) { inputEl.value = ''; inputEl.style.height = '36px'; }
+        addUser(msg);
+        showTyping(true);
+
+        try {
+            if (!window.VtfLocalAi) throw new Error('Mesin AI belum dimuat.');
+            // beri jeda kecil supaya indikator mengetik terlihat natural
+            await new Promise(function (r) { setTimeout(r, 220); });
+            lastStepText = '';
+            var res = await window.VtfLocalAi.chat(msg, function (step) {
+                showTyping(false);
+                lastStepText = step.text || '';
+                addTool(step);
+                showTyping(true);
+            });
+            showTyping(false);
+            // Hindari balasan ganda bila teks balasan sama dengan kartu tool terakhir.
+            if (res.reply && res.reply.trim() !== lastStepText.trim()) addBot(res.reply);
+        } catch (err) {
+            showTyping(false);
+            addBot('⚠ ' + (err.message || err));
+        } finally {
+            busy = false;
+            if (sendBtn) sendBtn.disabled = false;
+            showTyping(false);
+            if (inputEl && !isMobile()) inputEl.focus();
+        }
+    }
+
+    // ------------------------------------------------------------ interactions
+
+    function bindHeader() {
+        root.querySelectorAll('[data-act]').forEach(function (b) {
+            b.addEventListener('click', function (e) {
+                e.stopPropagation();
+                var act = b.getAttribute('data-act');
+                if (act === 'close') close();
+                else if (act === 'min') toggleMin();
+                else if (act === 'clear') {
+                    logEl.innerHTML = '';
+                    addSys('Riwayat dibersihkan.');
+                    if (window.VtfLocalAi) window.VtfLocalAi.clear();
+                }
+            });
+        });
+
+        // Drag dengan pointer events (mouse + sentuh)
+        var dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+        headEl.addEventListener('pointerdown', function (e) {
+            if (e.target.closest('[data-act]')) return;
+            if (isMobile()) return;
+            dragging = true;
+            root.classList.add('vtf-dragging');
+            sx = e.clientX; sy = e.clientY;
+            ox = root.offsetLeft; oy = root.offsetTop;
+            headEl.setPointerCapture(e.pointerId);
+        });
+        headEl.addEventListener('pointermove', function (e) {
+            if (!dragging) return;
+            var nx = ox + (e.clientX - sx);
+            var ny = oy + (e.clientY - sy);
+            var w = root.offsetWidth, h = root.offsetHeight;
+            nx = Math.max(4, Math.min(nx, window.innerWidth - w - 4));
+            ny = Math.max(48, Math.min(ny, window.innerHeight - 40));
+            root.style.left = nx + 'px';
+            root.style.top = ny + 'px';
+        });
+        headEl.addEventListener('pointerup', function () {
+            if (!dragging) return;
+            dragging = false;
+            root.classList.remove('vtf-dragging');
+            geom.x = root.offsetLeft; geom.y = root.offsetTop;
+            saveGeom();
+        });
+    }
+
+    function bindResize() {
+        var h = root.querySelector('[data-resize]');
+        if (!h) return;
+        var resizing = false, sx = 0, sy = 0, ow = 0, oh = 0;
+        h.addEventListener('pointerdown', function (e) {
+            e.preventDefault();
+            resizing = true;
+            sx = e.clientX; sy = e.clientY;
+            ow = root.offsetWidth; oh = root.offsetHeight;
+            h.setPointerCapture(e.pointerId);
+            root.classList.add('vtf-dragging');
+        });
+        h.addEventListener('pointermove', function (e) {
+            if (!resizing) return;
+            var w = Math.max(280, Math.min(ow + (e.clientX - sx), window.innerWidth - 16));
+            var ht = Math.max(300, Math.min(oh + (e.clientY - sy), window.innerHeight - 80));
+            root.style.width = w + 'px';
+            root.style.height = ht + 'px';
+        });
+        h.addEventListener('pointerup', function () {
+            if (!resizing) return;
+            resizing = false;
+            root.classList.remove('vtf-dragging');
+            geom.w = root.offsetWidth; geom.h = root.offsetHeight;
+            geom.x = root.offsetLeft; geom.y = root.offsetTop;
+            saveGeom();
+        });
+    }
+
+    function bindInput() {
+        sendBtn.addEventListener('click', function () { send(); });
+        inputEl.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+        });
+        inputEl.addEventListener('input', function () {
+            inputEl.style.height = 'auto';
+            inputEl.style.height = Math.min(96, inputEl.scrollHeight) + 'px';
+        });
+    }
+
+    function bindChips() {
+        root.querySelectorAll('[data-q]').forEach(function (b) {
+            b.addEventListener('click', function () { send(b.getAttribute('data-q')); });
+        });
+    }
+
+    function toggleMin() {
+        minimized = !minimized;
+        if (minimized) {
+            logEl.style.display = 'none';
+            root.querySelector('.vtf-chips').style.display = 'none';
+            root.querySelector('.vtf-chat-foot').style.display = 'none';
+            root.style.height = 'auto';
+        } else {
+            logEl.style.display = '';
+            root.querySelector('.vtf-chips').style.display = '';
+            root.querySelector('.vtf-chat-foot').style.display = '';
+            applyGeom();
+        }
+    }
+
+    // ------------------------------------------------------------ public API
+
+    function open() {
+        build();
+        root.classList.remove('vtf-hidden');
+        root.classList.remove('vtf-closing');
+        applyGeom();
+        if (window.VtfMotion) window.VtfMotion.enter(root);
+        setTimeout(function () { if (inputEl && !isMobile()) inputEl.focus(); }, 180);
+    }
+
+    function close() {
+        if (!root) return;
+        root.classList.add('vtf-closing');
+        setTimeout(function () {
+            root.classList.add('vtf-hidden');
+            root.classList.remove('vtf-closing');
+        }, 150);
+    }
+
+    function toggle() {
+        if (!root || root.classList.contains('vtf-hidden')) open(); else close();
+    }
+
+    window.VtfChat = { open: open, close: close, toggle: toggle, send: send, isOpen: function () { return !!root && !root.classList.contains('vtf-hidden'); } };
+
+    window.addEventListener('resize', function () { if (root && !root.classList.contains('vtf-hidden')) applyGeom(); });
+
+    // Tombol di dock
+    function mountButton() {
+        var dock = document.querySelector('.dock');
+        if (!dock) return;
+        if (document.getElementById('vtfAiBtn')) return;
+        var b = document.createElement('button');
+        b.id = 'vtfAiBtn';
+        b.type = 'button';
+        b.className = 'dock-item vtf-ai-btn';
+        b.title = 'Asisten AI lokal (MCP)';
+        b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 13.9 9l5.8 1.9-5.8 1.9L12 18.6 10.1 12.8 4.3 10.9 10.1 9 12 3.2Z"/><circle cx="18.4" cy="18.2" r="1.7"/></svg><span>AI</span><i class="vtf-ai-dot"></i>';
+        b.addEventListener('click', function (e) { e.stopPropagation(); toggle(); });
+        dock.insertBefore(b, dock.lastElementChild);
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountButton);
+    else mountButton();
+})();
