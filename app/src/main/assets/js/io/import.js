@@ -40,6 +40,14 @@
         setImportStatus('⚠ ' + msg);
     }
 
+    function setImportStatus(msg) {
+        try {
+            const el = document.getElementById('status');
+            if (el) el.textContent = msg;
+        } catch (e) {}
+    }
+    window.setImportStatus = setImportStatus;
+
     function isTextureStillReferencedInScene(tex, ignoreMaterial) {
         if (!tex) return false;
         const st = getStateSafe();
@@ -120,6 +128,120 @@
         targetEntity._ddsTextureName = fileName || 'texture.dds';
         return appliedCount;
     }
+
+    /**
+     * Membuat pc.Texture dari File gambar biasa (PNG/JPG/WEBP) memakai ImageBitmap.
+     */
+    function createImageTexture(graphicsDevice, file) {
+        return new Promise(function (resolve, reject) {
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = function () {
+                try {
+                    const tex = new pc.Texture(graphicsDevice, {
+                        width: img.width,
+                        height: img.height,
+                        format: pc.PIXELFORMAT_RGBA8,
+                        mipmaps: true,
+                        minFilter: pc.FILTER_LINEAR_MIPMAP_LINEAR,
+                        magFilter: pc.FILTER_LINEAR,
+                        addressU: pc.ADDRESS_REPEAT,
+                        addressV: pc.ADDRESS_REPEAT
+                    });
+                    if (typeof tex.setSource === 'function') {
+                        tex.setSource(img);
+                    } else if (typeof tex.upload === 'function') {
+                        tex.upload();
+                    }
+                    tex.name = file.name || 'texture';
+                    URL.revokeObjectURL(url);
+                    resolve(tex);
+                } catch (err) {
+                    URL.revokeObjectURL(url);
+                    reject(err);
+                }
+            };
+            img.onerror = function () {
+                URL.revokeObjectURL(url);
+                reject(new Error('Gambar tidak dapat dibaca.'));
+            };
+            img.src = url;
+        });
+    }
+
+    function resolveTextureTarget() {
+        const st = getStateSafe();
+        const selected = (st && st.selected) ? st.selected : null;
+        if (selected) return selected;
+
+        // Fallback: jika tidak ada seleksi tapi scene hanya punya 1 objek, pakai objek itu.
+        const objects = (st && Array.isArray(st.objects)) ? st.objects : [];
+        if (objects.length === 1) return objects[0];
+        return null;
+    }
+
+    /**
+     * Import tekstur .DDS (DXT1/3/5, BC7) maupun .PNG/.JPG menjadi diffuse map objek terpilih.
+     */
+    function importDdsFile(file) {
+        const pcApp = getAppSafe();
+        if (!pcApp || !pcApp.graphicsDevice) {
+            notifyImportError('Graphics device belum siap untuk import tekstur.');
+            return;
+        }
+        const target = resolveTextureTarget();
+        if (!target) {
+            notifyImportError('Pilih objek/model dulu sebelum import tekstur.');
+            return;
+        }
+
+        const name = String(file.name || '').toLowerCase();
+        setImportStatus('⏳ Memuat tekstur: ' + file.name + '...');
+
+        const applyTexture = function (tex, label) {
+            const applied = applyDdsTextureToEntity(target, tex, file.name);
+            if (typeof window.selectObject === 'function') {
+                try { window.selectObject(target); } catch (e) {}
+            }
+            if (typeof window.saveState === 'function') {
+                try { window.saveState(); } catch (e) {}
+            }
+            if (applied > 0) {
+                setImportStatus('✓ Tekstur ' + label + ' terpasang pada ' + (target.name || 'objek') + ' (' + applied + ' material)');
+            } else {
+                setImportStatus('⚠ Tekstur ' + label + ' dimuat, tetapi objek tidak punya material untuk ditempeli.');
+            }
+        };
+
+        if (name.endsWith('.dds')) {
+            if (!window.VtfDdsLoader || typeof window.VtfDdsLoader.createTexture !== 'function') {
+                notifyImportError('Modul DDS Loader tidak tersedia.');
+                return;
+            }
+            const reader = new FileReader();
+            reader.onload = function (ev) {
+                try {
+                    const tex = window.VtfDdsLoader.createTexture(pcApp.graphicsDevice, ev.target.result, file.name);
+                    applyTexture(tex, 'DDS');
+                } catch (err) {
+                    notifyImportError('Gagal decode DDS: ' + (err && err.message ? err.message : err));
+                }
+            };
+            reader.onerror = function () {
+                notifyImportError('Gagal membaca berkas DDS.');
+            };
+            reader.readAsArrayBuffer(file);
+            return;
+        }
+
+        createImageTexture(pcApp.graphicsDevice, file).then(function (tex) {
+            applyTexture(tex, 'gambar');
+        }).catch(function (err) {
+            notifyImportError('Gagal memuat gambar: ' + (err && err.message ? err.message : err));
+        });
+    }
+    window.importDdsFile = importDdsFile;
+    window.importTextureFile = importDdsFile;
 
     function resolveObjIndex(rawToken,
         currentCount) {
@@ -263,7 +385,7 @@
         if (!f) return;
         if (!checkFileSize(f)) return;
         const name = String(f.name || '').toLowerCase();
-        if (name.endsWith('.dds')) {
+        if (name.endsWith('.dds') || name.endsWith('.png') || name.endsWith('.jpg') || name.endsWith('.jpeg') || name.endsWith('.webp')) {
             importDdsFile(f);
         } else if (name.endsWith('.obj')) {
             markImportHistoryBreak();
@@ -277,7 +399,7 @@
                 notifyImportError('Modul GLB/VRM Loader belum siap.');
             }
         } else {
-            notifyImportError('Format tidak didukung! Gunakan file .VRM, .GLB, .OBJ, atau .DDS.');
+            notifyImportError('Format tidak didukung! Gunakan file .VRM, .GLB, .OBJ, .DDS, atau gambar .PNG/.JPG.');
         }
     }
 
