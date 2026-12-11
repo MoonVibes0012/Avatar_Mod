@@ -279,10 +279,12 @@
      */
     function setAnatomyEnabled(flag) {
         anatomyActive = !!flag;
+        window.__vtfAnatomyActive = anatomyActive;
         if (anatomyActive) {
             const rec = refreshModelAnatomy(false);
             if (!rec) {
                 anatomyActive = false;
+                window.__vtfAnatomyActive = false;
                 syncAnatomyButtonsUi();
                 setAnatomyStatus('⚠ Pilih atau import model .VRM / objek terlebih dahulu.');
                 return;
@@ -540,6 +542,7 @@
 
     window.AnatomyBridgeUI = {
         setEnabled: setAnatomyEnabled,
+        isActive: function () { return !!anatomyActive; },
         refresh: function () {
             ensureAnatomySectionInPanel();
             refreshCustomPoseSelect();
