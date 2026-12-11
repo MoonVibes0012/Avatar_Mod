@@ -17,6 +17,32 @@ Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini di
 - ASTC texture optimization untuk Mali GPU (otomatis saat import)
 - Intent handler untuk membuka file GLB/VRM langsung dari file manager
 
+## Morph Lab (baru)
+
+Bagian "Morph Lab" di panel kiri bekerja untuk semua model, bukan hanya VRM:
+
+- **Scan Morph** — mencari semua morph target / blendshape di setiap mesh (bukan hanya mesh pertama), termasuk skinned mesh dan multi-material.
+- **Buat Shape Wajah** — membuat 6 shape prosedural dari sebaran vertex kepala tanpa perlu blendshape dari file: Blink L, Blink R, Mouth A, Smile, Brow Up, Squint. Posisi mata/mulut/alis dihitung dari rasio bounding box lokal, jadi tetap masuk akal untuk proporsi kepala apa pun.
+- **Ekstrak ke Objek** — "membekukan" seluruh deformasi aktif (bobot morph GPU + shape prosedural) menjadi objek statis baru yang siap diekspor ke OBJ/GLB.
+- **Ekstrak Shape Tertentu** — pilih satu shape di dropdown, lalu bekukan shape itu saja pada bobot 1.0.
+- **Simpan/Impor Profil** — `.json` berisi daftar slot dan delta shape; bisa dipakai ulang di model lain yang punya topologi sama.
+- **Preset** — ekspresi kustom tersimpan di `localStorage` (`vtf.morph.presets.v1`) dan bertahan setelah app ditutup.
+
+## Avatar Dasar & Layar Kosong
+
+- Saat belum ada objek, muncul kartu sambutan: **Buat avatar dasar**, **Import model**, atau **Objek primitif**. Kartu hilang sendiri begitu scene terisi dan bisa ditutup permanen.
+- Avatar dasar dibuat penuh dari primitif + kepala UV-sphere kustom (dagu menyempit, tonjolan hidung), lengkap dengan mata, iris, pupil, alis, mulut, rambut, leher, badan, lengan, dan kaki. Mata & mulut diberi tag sehingga Auto-Blink dan Anim Mouth langsung bekerja.
+
+## Perbaikan penting
+
+- **Import file benar-benar berfungsi**: `js/io/import.js` sebelumnya berhenti saat dieksekusi karena memanggil `importDdsFile` yang tidak ada, sehingga seluruh handler import (dan intent "buka file GLB" dari file manager) tidak pernah terpasang.
+- **Pembacaan mesh di PlayCanvas 2.x**: `getPositions/getNormals/getUvs/getIndices` rusak di bundel 2.24.4. `js/core/mesh_io.js` membaca langsung dari vertex/index buffer dan menambal API yang hilang, sehingga Export OBJ, Smooth Mesh, Split Connected, Split Material, dan Edit Vertex kembali hidup.
+- **Import tekstur**: PNG/JPG/WEBP/DDS sekarang diterapkan ke material terpilih (sebelumnya diam saja).
+- **Status anatomi** tidak lagi menimpa pesan status utama saat mode anatomi mati.
+- **Fokus kamera** menghitung ukuran objek dan menyesuaikan jarak kamera, plus memberi konfirmasi status.
+- **Ekspresi kustom** bisa dihapus satu per satu dan tidak hilang setelah reload.
+
+
 ## Editor Anatomi
 
 - Kontrol parametrik per bagian tubuh
