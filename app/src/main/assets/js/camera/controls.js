@@ -391,7 +391,28 @@
         function (e) {
             if (e.target && e.target.id === 'focusBtn') {
                 var sel = (typeof window.S !== 'undefined' && window.S) ? window.S.selected: null;
-                if (sel) CameraControls.focusOn(sel);
+                var st = document.getElementById('status');
+                if (!sel) {
+                    if (st) st.textContent = '⚠ Tidak ada objek untuk difokuskan.';
+                    return;
+                }
+                CameraControls.focusOn(sel);
+                // Jarak kamera menyesuaikan ukuran objek supaya objek selalu masuk frame.
+                try {
+                    var radius = 0.6;
+                    var renders = (typeof sel.findComponents === 'function') ? sel.findComponents('render') : [];
+                    renders.forEach(function (rc) {
+                        (rc.meshInstances || []).forEach(function (mi) {
+                            if (mi && mi.aabb) {
+                                var ext = mi.aabb.halfExtents;
+                                if (ext) radius = Math.max(radius, Math.max(ext.x, ext.y, ext.z));
+                            }
+                        });
+                    });
+                    CameraControls.distance = Math.min(CameraControls.maxDistance, Math.max(CameraControls.minDistance, radius * 4.2));
+                    CameraControls.apply();
+                } catch (err) {}
+                if (st) st.textContent = '🎯 Fokus kamera: ' + (sel.name || 'objek');
             }
         });
 
