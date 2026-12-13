@@ -2,6 +2,66 @@
 
 Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini dibundel di dalam APK dan tidak memerlukan jaringan saat dijalankan.
 
+> **Status: 2.0 "Studio".** Editor ini sekarang punya mesin tunggal `vtf-engine/2`
+> yang sama-sama dipakai UI dan terminal, lingkungan headless untuk agen AI,
+> dan LLM lokal native (Rust + llama.cpp). Lihat [`AGENTS_GUIDE.md`](AGENTS_GUIDE.md)
+> untuk peta kode dan delapan jebakan yang harus dihindari.
+
+## Yang baru di 2.0
+
+- **Satu engine, dua wajah.** `app/src/main/assets/js/engine/core/` berjalan di
+  WebView *dan* di Node. UI hanya lapisan tipis di atas `window.VtfEngine`.
+- **Headless untuk agen.** `tools/vtf-engine/src/cli.js` dan `mcp_server.js`
+  membuat agen bisa `scene.create`, `material.set`, `avatar.expression`,
+  `scene.batch_execute` tanpa membuka aplikasi.
+- **Simpan/undo tunggal.** Semua state memakai dokumen `vtf-engine/2`; format
+  lama dimigrasikan otomatis, tidak ada lagi dua jalur penyimpanan.
+- **Command Palette = tool MCP.** Ketik "Buka menu perintah" di chat, palette
+  terbuka; agen juga bisa memanggil `palette.run` langsung.
+- **Primitif & bone lengkap.** Long-press 320 ms pada tombol Box/Bone membuka
+  flyout: Cube, Rounded Box, UV Sphere, Cone, Torus, Plane, Cylinder, Capsule,
+  Humanoid Bone, Octahedral Bone.
+- **AI lokal native.** Impor `.gguf` di Pengaturan, inferensi berjalan di Rust
+  (llama.cpp) lewat JNI; bobot tidak pernah masuk ke JavaScript dan RAM
+  dihitung dulu supaya tidak OOM.
+- **UI mobile dipoles.** Target sentuh 44×44 px, animasi 60fps, pop-up chat
+  di-clamp dengan `visualViewport`, dan semua `alert()` diganti toast in-app.
+
+## Tampilan
+
+| Viewport + avatar | Flyout variasi 320 ms | AI lokal (Rust) |
+| --- | --- | --- |
+| ![viewport](docs/screenshots/01-viewport-avatar.png) | ![flyout](docs/screenshots/04-primitive-flyout.png) | ![ai](docs/screenshots/06-ai-models.png) |
+
+Screenshot dihasilkan otomatis oleh `node tools/screenshot.js` di Chromium
+(viewport 420×880 @2x) dan sekaligus menjadi smoke test: gagal bila ada
+`pageerror`, `console.error`, atau engine tidak siap.
+
+## Mulai cepat (tanpa Android)
+
+```bash
+npm install                                  # playwright-core (untuk screenshot)
+node tests/run_all.js                       # seluruh uji JS
+node tools/vtf-engine/src/cli.js describe --json
+node tools/vtf-engine/src/cli.js avatar create --json
+node tools/vtf-engine/src/cli.js avatar expression happy --json
+```
+
+Build pustaka native (butuh NDK):
+
+```bash
+export ANDROID_NDK_HOME=$HOME/android-ndk/android-ndk-r26c
+cd native-engine && cargo test --lib        # uji Rust, termasuk modul LLM
+cd .. && ./gradlew buildRustNdk             # .so arm64-v8a + armeabi-v7a
+```
+
+Backend LLM nyata (opsional, butuh llama.cpp terbuild):
+
+```bash
+VTF_LLAMA_CPP_DIR=/path/llama.cpp VTF_LLAMA_BUILD_DIR=/path/llama.cpp/build \
+  cargo ndk -t arm64-v8a build --release --features llm,jni-bridge
+```
+
 ## Fitur Utama
 
 - Editor anatomi per-bagian parametrik: tinggi, lebar, kedalaman, volume, pembentukan otot/jaringan lunak, tag wilayah, dan kontrol reset
@@ -99,7 +159,7 @@ Bagian "Morph Lab" di panel kiri bekerja untuk semua model, bukan hanya VRM:
 - Target SDK 35 (Android 15)
 - Min SDK 26 (Android 8.0 Oreo)
 - ABI filter: arm64-v8a dan armeabi-v7a (Rust di-build untuk kedua ABI)
-- CI menjalankan syntax check JS, unit test DDS decoder, dan unit test cache Character Driver
+- CI menjalankan `node tests/run_all.js` (engine, geometri, headless, kontrak UI), `cargo test --lib`, dan smoke test Chromium
 - Java 17 dan Kotlin 2.0.21
 
 ## Native Engine (Demo Rust GLES3)
@@ -129,6 +189,47 @@ Tombol switch engine membuka `NativeActivity` native (`libplaycanvas_mali_gles3.
 - Mesh Draco compressed tidak didukung untuk edit vertex
 - File JSON hanya menyimpan bentuk/warna, tekstur gambar akan hilang (menjadi warna solid)
 - Split Parts tidak mendukung skinned mesh (hanya mesh statis)
+
+## Arsitektur Engine & Headless
+
+```
+UI (DOM)  ─►  window.VtfApi / VtfEngine  ─►  core/*.js  ─►  adapter PlayCanvas
+CLI / MCP ─►  tools/vtf-engine/src      ─►  core/*.js  ─►  adapter null
+```
+
+- Dokumen scene: `vtf-engine/2` (`nodes[]`, `materials[]`, `meta`). Node grup
+  (`type: "group"`) tidak punya mesh; avatar memakai `AvatarRoot-<id>` tak terlihat.
+- `scene.batch_execute` atomik: `silent()` → operasi → satu entri undo →
+  `restoreRaw` bila gagal.
+- Batas build: 65.532 vertex, 131.072 segitiga, `MAX_SEG` 128, `MAX_RING` 96.
+  Parameter di-clamp sebelum build, bukan setelah.
+- CLI: stdout hanya payload (`--json`), diagnostik ke stderr, exit 0/1/2.
+- 17 tool MCP di server stdio, termasuk `engine.evaluate`, `scene.batch_execute`,
+  `palette.run`; protokol `2025-06-18`.
+
+## AI Lokal (native Rust)
+
+- Panel: **Pengaturan → AI lokal** (atau chat: "buka pengaturan AI").
+- Impor `.gguf` lewat pemilih berkas Android; Kotlin menyalin dengan streaming
+  ke `filesDir/models/` — bobot tidak pernah melewati JS.
+- Sebelum memuat, `budget.rs` menghitung `file + KV cache + scratch` terhadap
+  RAM tersedia (55% dari RAM bebas). Bila tidak muat: `n_ctx` diturunkan, lalu
+  `n_gpu_layers`, terakhir ditolak dengan saran kuantisasi.
+- Backend default = **stub** (tanpa bobot) agar seluruh jalur tetap bisa diuji.
+  Backend nyata diaktifkan dengan fitur `llm` + llama.cpp terbuild.
+- `.safetensors` dideteksi dari magic bytes, tetapi inferensi memerlukan konversi
+  ke GGUF (`convert_hf_to_gguf.py`).
+- Catatan jujur: target "≤30 MB berisi llama.cpp + bobot" tidak mungkin — satu
+  berkas bobot Q4 saja 1–4 GB. Binary tanpa bobot tetap kecil.
+
+## Uji & Verifikasi
+
+| Perintah | Cakupan |
+| --- | --- |
+| `node tests/run_all.js` | 10 berkas uji: engine, geometri, headless, kontrak UI (13 pemeriksaan), regresi lama |
+| `node tools/vtf-engine/src/cli.js geo check` | winding & degenerasi semua primitif |
+| `cargo test --lib` (di `native-engine/`) | 87 uji Rust, termasuk budget/prompt/JNI JSON |
+| `node tools/screenshot.js` | smoke test Chromium + screenshot ke `docs/screenshots/` |
 
 ## Penjelasan Folder
 
