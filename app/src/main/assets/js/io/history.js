@@ -84,15 +84,23 @@
     function resetHistoryBaseline(reason) {
         const uStack = getUndoStack();
         const rStack = getRedoStack();
-        if (typeof window.serializeScene !== 'function') {
-            logHistory('Baseline riwayat ditunda: serializeScene belum tersedia (' + (reason || 'init') + ')');
+        if (!window.VtfSave || !window.VtfEngine) {
+            logHistory('Baseline riwayat ditunda: engine/vtf-save belum siap (' + (reason || 'init') + ')');
             return false;
         }
         try {
-            const snap = window.serializeScene(true);
+            const doc = (window.VtfSave)
+                ? window.VtfSave.toDocument({ includeMesh: true })
+                : null;
+            if (!doc || !window.VtfEngine) {
+                logHistory('Baseline ditunda: engine belum siap');
+                return false;
+            }
+            window.VtfSave.adopt(doc);
             uStack.length = 0;
             rStack.length = 0;
-            uStack.push(snap);
+            uStack.push(doc);
+            window.VtfEngine.history.reset(doc, reason || 'baseline');
             window.__vtfImportBaselinePending = null;
             logHistory('Baseline riwayat dibuat: ' + (reason || 'init'));
             return true;
@@ -111,9 +119,7 @@
         const collectFromStack = (stack) => {
             for (let i = 0; i < stack.length; i++) {
                 try {
-                    const parsed = (window.SceneSerializer && typeof window.SceneSerializer.parseSceneSnapshot === 'function')
-                        ? window.SceneSerializer.parseSceneSnapshot(stack[i])
-                        : JSON.parse(stack[i]);
+                    const parsed = parseAnySnapshot(stack[i]);
                     if (Array.isArray(parsed)) {
                         parsed.forEach((it) => {
                             if (it && it.name) referencedNames.add(it.name);
@@ -272,23 +278,35 @@
      * - Jika file model VRM sumber tidak tersedia (misal Load JSON dari file eksternal), tolak rekonstruksi
      *   mesh statis palsu dan laporkan keterbatasannya secara jujur.
      */
-    function loadState(stateStr, skipClearRedo) {
+    /**
+     * Menerima dokumen vtf-engine/2 (string/objek) ATAU array legacy.
+     * Selalu mengembalikan array node gaya runtime untuk rekonstruksi entitas.
+     */
+    function parseAnySnapshot(input) {
+        try {
+            var doc;
+            if (typeof input === 'string') {
+                doc = window.VtfSave ? window.VtfSave.parse(input) : JSON.parse(input);
+            } else {
+                doc = input;
+            }
+            if (Array.isArray(doc)) {
+                doc = window.VtfEngineCore.schema.migrateLegacy(doc);
+            }
+            if (doc && doc.schema === 'vtf-engine/2') {
+                return window.VtfEngineCore.schema.toLegacyNodes(doc);
+            }
+            return Array.isArray(doc) ? doc : null;
+        } catch (e) {
+            logHistory('Gagal parse snapshot: ' + e.message);
+            return null;
+        }
+    }
+
+    function applyNodesArray(arr, skipClearRedo) {
         const pcApp = getHistoryApp();
         const st = getSceneStateSafe();
         if (!pcApp || !pcApp.root || !st) return false;
-
-        let arr;
-        try {
-            if (window.SceneSerializer && typeof window.SceneSerializer.parseSceneSnapshot === 'function') {
-                arr = window.SceneSerializer.parseSceneSnapshot(stateStr);
-            } else {
-                arr = JSON.parse(stateStr);
-            }
-        } catch (e) {
-            logHistory("Gagal parse state: " + e.message);
-            return false;
-        }
-
         if (!Array.isArray(arr)) {
             logHistory("Format state tidak valid: bukan array.");
             return false;
@@ -383,10 +401,37 @@
                 });
                 e.render.meshInstances = mis;
                 e._meshCache = cachedMeshData;
+            } else if (item.type === 'group' || item.isAvatarRoot) {
+                // Grup tak terlihat (root avatar): tanpa komponen render,
+                // dipakai sebagai poros animasi spin/pulse.
+                e._isVtfGroup = true;
+                if (item.isAvatarRoot) e.__vtfAvatarRoot = true;
             } else {
-                const primType = (item.type && item.type !== 'custom' && item.type !== 'asset') ? item.type : 'box';
-                e.addComponent('render', { type: primType, castShadows: false });
-                e.render.material = m;
+                // Semua primitif dibangun dari geometri engine (winding & limit
+                // sama dengan CLI). Tipe bawaan PlayCanvas hanya fallback.
+                const kind = (item.type && item.type !== 'custom' && item.type !== 'asset') ? item.type : 'box';
+                const Core = window.VtfEngineCore;
+                if (Core && Core.geometry && Core.geometry.kindExists(kind) && pcApp.graphicsDevice) {
+                    const geo = Core.geometry.build(kind, item.params || {});
+                    const mesh = new pc.Mesh(pcApp.graphicsDevice);
+                    mesh.setPositions(geo.positions);
+                    mesh.setNormals(geo.normals);
+                    mesh.setUvs(0, geo.uvs);
+                    let maxIdx = 0;
+                    for (let gi = 0; gi < geo.indices.length; gi++) if (geo.indices[gi] > maxIdx) maxIdx = geo.indices[gi];
+                    mesh.setIndices(maxIdx > 65535 ? new Uint32Array(geo.indices) : new Uint16Array(geo.indices));
+                    mesh.update(pc.PRIMITIVE_TRIANGLES);
+                    e.addComponent('render', { type: 'asset', castShadows: false });
+                    const mi = new pc.MeshInstance(mesh, m);
+                    if (typeof pc.BoundingBox !== 'undefined') {
+                        try { mi.aabb = pc.BoundingBox.fromMesh(mesh); } catch (err) {}
+                    }
+                    e.render.meshInstances = [mi];
+                } else {
+                    const primType = ['box', 'sphere', 'cylinder', 'cone', 'capsule', 'plane'].indexOf(kind) !== -1 ? kind : 'box';
+                    e.addComponent('render', { type: primType, castShadows: false });
+                    e.render.material = m;
+                }
             }
 
             if (Array.isArray(item.morphNames) && item.morphNames.length > 0) {
@@ -441,6 +486,13 @@
 
         return true;
     }
+    window.__vtfApplyNodesArray = applyNodesArray;
+
+    function loadState(stateStr, skipClearRedo) {
+        const arr = parseAnySnapshot(stateStr);
+        if (!arr) return false;
+        return applyNodesArray(arr, skipClearRedo);
+    }
     window.loadState = loadState;
 
     function applySnapshotOverlayToLoadedModels(stateStr) {
@@ -448,9 +500,7 @@
         if (!st || !Array.isArray(st.objects)) return 0;
         let arr;
         try {
-            arr = (window.SceneSerializer && typeof window.SceneSerializer.parseSceneSnapshot === 'function')
-                ? window.SceneSerializer.parseSceneSnapshot(stateStr)
-                : JSON.parse(stateStr);
+            arr = parseAnySnapshot(stateStr);
         } catch (e) {
             return 0;
         }
@@ -477,25 +527,29 @@
     }
     window.applySnapshotOverlayToLoadedModels = applySnapshotOverlayToLoadedModels;
 
-    function saveState() {
-        const uStack = getUndoStack();
-        const maxUndo = (typeof window.CONFIG !== 'undefined' && window.CONFIG && window.CONFIG.MAX_UNDO)
-            ? window.CONFIG.MAX_UNDO
-            : 20;
-        if (typeof window.serializeScene !== 'function') return;
+    /**
+     * Satu jalur simpan state (Fase 3.1):
+     * snapshot = dokumen vtf-engine/2 lengkap, disimpan di SATU stack riwayat
+     * milik engine. Tidak ada lagi array snapshot terpisah.
+     */
+    function saveState(label) {
+        if (!window.VtfSave || !window.VtfEngine) return;
+        const maxUndo = (window.CONFIG && window.CONFIG.MAX_UNDO) || 40;
         try {
-            // Import model adalah titik putus riwayat: snapshot pertama sesudahnya menjadi baseline
-            // baru, sehingga Undo tidak menghapus/menyembunyikan model yang baru saja diimpor.
+            if (window.VtfEngine.history.limit !== maxUndo) {
+                window.VtfEngine.history.limit = maxUndo;
+            }
+            const doc = window.VtfSave.toDocument({ includeMesh: true });
+            window.VtfSave.adopt(doc);
+
+            // Import model adalah titik putus riwayat: snapshot pertama sesudahnya
+            // menjadi baseline baru, sehingga Undo tidak menghapus model baru.
             if (takeImportBaselineFlag()) {
-                resetHistoryBaseline('import');
+                window.VtfEngine.history.reset(doc, 'import');
+                pruneUnreferencedTombstones();
                 return;
             }
-            const snap = window.serializeScene(true);
-            uStack.push(snap);
-            if (uStack.length > maxUndo) {
-                uStack.splice(0, uStack.length - maxUndo);
-            }
-            getRedoStack().length = 0;
+            window.VtfEngine.history.commit(label || 'edit', doc);
             pruneUnreferencedTombstones();
         } catch (e) {
             logHistory("saveState warning: " + e.message);
@@ -504,39 +558,38 @@
     window.saveState = saveState;
 
     function triggerUndo() {
-        const uStack = getUndoStack();
-        const rStack = getRedoStack();
-        if (uStack.length <= 1) {
-            setHistoryStatus("Tidak ada yang bisa di-Undo.");
-            return;
-        }
-        const current = uStack.pop();
-        rStack.push(current);
-        const prev = uStack[uStack.length - 1];
-        if (loadState(prev, true)) {
-            setHistoryStatus("↶ Undo berhasil.");
+        if (!window.VtfEngine) return;
+        const res = window.VtfEngine.history.undo();
+        if (res.ok) {
+            setHistoryStatus("↶ Undo: " + (res.label || 'edit'));
+            syncAppFromEngineDoc();
         } else {
-            setHistoryStatus("⚠ Gagal melakukan Undo.");
+            setHistoryStatus(res.message || "Tidak ada yang bisa di-Undo.");
         }
     }
     window.triggerUndo = triggerUndo;
 
     function triggerRedo() {
-        const uStack = getUndoStack();
-        const rStack = getRedoStack();
-        if (rStack.length === 0) {
-            setHistoryStatus("Tidak ada yang bisa di-Redo.");
-            return;
-        }
-        const nextState = rStack.pop();
-        uStack.push(nextState);
-        if (loadState(nextState, true)) {
-            setHistoryStatus("↷ Redo berhasil.");
+        if (!window.VtfEngine) return;
+        const res = window.VtfEngine.history.redo();
+        if (res.ok) {
+            setHistoryStatus("↷ Redo: " + (res.label || 'edit'));
+            syncAppFromEngineDoc();
         } else {
-            setHistoryStatus("⚠ Gagal melakukan Redo.");
+            setHistoryStatus(res.message || "Tidak ada yang bisa di-Redo.");
         }
     }
     window.triggerRedo = triggerRedo;
+
+    function syncAppFromEngineDoc() {
+        if (!window.VtfSave || !window.VtfEngine) return;
+        window.VtfSave.applyDocument(window.VtfEngine.scene.doc);
+        callGlobalFn('updateTree');
+        if (window.VtfEngine.scene.selectedId) callGlobalFn('selectObject', window.VtfEngine.scene.selectedId);
+    }
+    window.syncAppFromEngineDoc = syncAppFromEngineDoc;
+
+    window.triggerUndo = triggerUndo;
 
     // Baseline awal sesi: setelah seluruh modul lain ter-load, agar edit pertama pada scene
     // kosong (buat objek pertama) tetap bisa di-Undo kembali ke keadaan kosong.

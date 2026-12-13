@@ -356,9 +356,9 @@
 
     function exportGLB() {
         const pcApp = getVrmExportApp();
-        if (!pcApp || !pcApp.root) return alert("Scene belum siap.");
+        if (!pcApp || !pcApp.root) return window.vtfNotify("Scene belum siap.");
         const selected = getSelectedEntitySafe();
-        if (!selected) return alert("Pilih model dulu sebelum export GLB!");
+        if (!selected) return window.vtfNotify("Pilih model dulu sebelum export GLB!");
 
         const meshEntries = collectRenderMeshEntries(selected);
         const hasRigOrMorph = meshEntries.some((entry) => Boolean(entry.meshInstance.skinInstance || entry.meshInstance.morphInstance));
@@ -384,7 +384,7 @@
             }
         } catch (err) {
             logVrmExport("Export GLB error: " + err.message);
-            alert("Gagal export GLB: " + err.message);
+            window.vtfNotify("Gagal export GLB: " + err.message);
         }
     }
 
