@@ -62,7 +62,7 @@ tasks.register<Exec>("buildRustNdk") {
     environment("PATH", "${cargoBin.absolutePath}:${System.getenv("PATH")}")
     doFirst {
         if (vtfNdkHome.isEmpty()) {
-            throw GradleException("ANDROID_NDK_HOME belum diset. Contoh: export ANDROID_NDK_HOME=$HOME/android-ndk/android-ndk-r26c")
+            throw GradleException("ANDROID_NDK_HOME belum diset. Contoh: export ANDROID_NDK_HOME=\$HOME/android-ndk/android-ndk-r26c")
         }
     }
     commandLine(
