@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var fileIoBridge: FileIoBridge
     private lateinit var webViewBridge: WebViewBridge
+    private lateinit var llmBridge: LocalLlmBridge
     private val intentIoExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "VTuberForge-IntentIO").apply { isDaemon = true }
     }
@@ -167,6 +168,8 @@ class MainActivity : Activity() {
                 onRequestFilePick = { acceptMime -> openNativeDocumentPicker(acceptMime) }
             )
 
+            llmBridge = LocalLlmBridge(this@MainActivity, this)
+            addJavascriptInterface(llmBridge, LocalLlmBridge.BRIDGE_NAME)
             addJavascriptInterface(DebugBridge(this@MainActivity), "AndroidBridge")
             addJavascriptInterface(webViewBridge, WebViewBridge.BRIDGE_NAME)
             addJavascriptInterface(JsNativeBridge(), "VtfNativeBridge")
@@ -545,6 +548,11 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == LocalLlmBridge.PICK_REQUEST_CODE) {
+            // Impor model .gguf: disalin di Kotlin, bobot tidak pernah masuk JS.
+            if (::llmBridge.isInitialized) llmBridge.handlePickResult(resultCode, data)
+            return
+        }
         if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
             val callback = filePathCallback
             filePathCallback = null
