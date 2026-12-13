@@ -1,0 +1,14 @@
+{
+  "name": "vtf-engine",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Headless VTuber Forge engine: CLI + MCP server untuk agen AI",
+  "bin": {
+    "vtf": "src/cli.js",
+    "vtf-mcp": "src/mcp_server.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js help",
+    "mcp": "node src/mcp_server.js"
+  }
+}
