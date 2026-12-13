@@ -12,7 +12,9 @@
  *   engine.describe, engine.evaluate, scene.batch_execute, scene.create,
  *   scene.list, scene.inspect, scene.remove, material.set, avatar.create,
  *   avatar.expression, history.undo, history.redo, palette.run, io.save,
- *   io.export_obj, geo.list, geo.check
+ *   io.export_obj, geo.list, geo.check, engine.execute_script, fs.read,
+ *   fs.write, skills.list, skills.run, skills.plan, stage.build, stage.clear,
+ *   anim.mixer, lipsync.text
  *
  * Jalankan:  node tools/vtf-engine/src/mcp_server.js --session /tmp/scene.json
  */
@@ -21,9 +23,13 @@
 const fs = require('fs');
 const path = require('path');
 const { createEngine } = require('../../../app/src/main/assets/js/engine/core/engine.js');
+const Skills = require('../../../app/src/main/assets/js/ai/llm_skills.js');
+const Stage = require('../../../app/src/main/assets/js/scene/stage_builder.js');
+const LipSync = require('../../../app/src/main/assets/js/animation/lip_sync.js');
+const Mixer = require('../../../app/src/main/assets/js/animation/mixer.js');
 
 const PROTOCOL_VERSION = '2025-06-18';
-const SERVER_INFO = { name: 'vtuber-forge-engine', title: 'VTuber Forge Headless Engine', version: '2.0.0' };
+const SERVER_INFO = { name: 'vtuber-forge-engine', title: 'VTuber Forge Headless Engine', version: '2.1.0' };
 
 function log(...a) {
     process.stderr.write('[vtf-mcp] ' + a.join(' ') + '\n');
@@ -285,6 +291,143 @@ const TOOLS = [
         handler: () => ({ primitives: engine.geometry.describe(), limits: engine.geometry.LIMITS })
     },
     {
+        name: 'engine.execute_script',
+        description: 'Menjalankan skrip JS di sandbox engine (tanpa fs/process). ' +
+            'Argumen: code, dryRun (true = rollback sesudah eksekusi), ctx (objek JSON).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                code: { type: 'string' },
+                dryRun: { type: 'boolean' },
+                ctx: { type: 'object' }
+            },
+            required: ['code']
+        },
+        handler: (a) => {
+            const res = engine.execute_script(String(a.code || ''), a.ctx || {}, { dryRun: !!a.dryRun });
+            persist();
+            return res;
+        }
+    },
+    {
+        name: 'fs.read',
+        description: 'Membaca berkas teks di dalam workspace (VTF_FS_ROOT, default cwd). ' +
+            'Path relatif di-resolve terhadap root; keluar dari root ditolak.',
+        inputSchema: {
+            type: 'object',
+            properties: { path: { type: 'string' }, maxBytes: { type: 'number' } },
+            required: ['path']
+        },
+        handler: (a) => {
+            const p = safePath(a.path);
+            if (!fs.existsSync(p)) throw new Error('Berkas tidak ada: ' + a.path);
+            const stat = fs.statSync(p);
+            const max = Math.min(a.maxBytes || 262144, 2 * 1024 * 1024);
+            const text = fs.readFileSync(p, 'utf8').slice(0, max);
+            return { path: p, bytes: stat.size, truncated: stat.size > max, text };
+        }
+    },
+    {
+        name: 'fs.write',
+        description: 'Menulis berkas teks di dalam workspace (VTF_FS_ROOT). ' +
+            'Folder induk dibuat otomatis. Ditolak bila path keluar dari root.',
+        inputSchema: {
+            type: 'object',
+            properties: { path: { type: 'string' }, text: { type: 'string' }, append: { type: 'boolean' } },
+            required: ['path', 'text']
+        },
+        handler: (a) => {
+            const p = safePath(a.path);
+            fs.mkdirSync(path.dirname(p), { recursive: true });
+            if (a.append) fs.appendFileSync(p, String(a.text));
+            else fs.writeFileSync(p, String(a.text));
+            return { path: p, bytes: fs.statSync(p).size, append: !!a.append };
+        }
+    },
+    {
+        name: 'skills.list',
+        description: 'Daftar 30+ skill NLU (id, grup, contoh, tool MCP) untuk agen/LLM.',
+        inputSchema: { type: 'object', properties: { group: { type: 'string' } } },
+        handler: (a) => Skills.describe()
+    },
+    {
+        name: 'skills.run',
+        description: 'Menjalankan satu skill berdasarkan id + argumen. ' +
+            'Gunakan skills.list untuk melihat id.',
+        inputSchema: {
+            type: 'object',
+            properties: { id: { type: 'string' }, args: { type: 'object' } },
+            required: ['id']
+        },
+        handler: async (a) => {
+            const out = await Skills.run(a.id, a.args || {}, { callTool: callToolLocal });
+            persist();
+            return out;
+        }
+    },
+    {
+        name: 'skills.plan',
+        description: 'Mengubah kalimat bahasa Indonesia/Inggris menjadi daftar tool call.',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+        handler: (a) => ({ text: a.text, calls: Skills.plan(String(a.text || '')) })
+    },
+    {
+        name: 'stage.build',
+        description: 'Membangun panggung dari primitif: studio | void | room | concert. ' +
+            'replace=false untuk menambah tanpa membersihkan panggung lama.',
+        inputSchema: {
+            type: 'object',
+            properties: { preset: { type: 'string' }, replace: { type: 'boolean' } },
+            required: ['preset']
+        },
+        handler: (a) => {
+            const res = Stage.build(engine, a.preset, { replace: a.replace !== false });
+            persist();
+            return res;
+        }
+    },
+    {
+        name: 'stage.clear',
+        description: 'Menghapus semua objek bertag stage.',
+        inputSchema: { type: 'object', properties: {} },
+        handler: () => ({ removed: Stage.clear(engine) })
+    },
+    {
+        name: 'anim.mixer',
+        description: 'Memutar clip prosedural/animasi pada mixer. action: play|stop|list|tick. ' +
+            'preset idle|breath|sway membuat layer prosedural pada node.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                action: { type: 'string' },
+                clip: { type: 'string' },
+                target: { type: 'string' },
+                seconds: { type: 'number' }
+            }
+        },
+        handler: (a) => mixerTool(a)
+    },
+    {
+        name: 'lipsync.text',
+        description: 'Mengubah teks menjadi viseme dan (opsional) menerapkannya ke morph mulut.',
+        inputSchema: {
+            type: 'object',
+            properties: { text: { type: 'string' }, apply: { type: 'boolean' }, target: { type: 'string' } },
+            required: ['text']
+        },
+        handler: (a) => {
+            const info = LipSync.visemes(String(a.text));
+            const ls = LipSync.create({ engine, target: a.target });
+            const meta = ls.speak(String(a.text));
+            let applied = null;
+            if (a.apply) {
+                for (let i = 0; i < 40; i++) ls.update(0.03);
+                applied = ls.apply(engine, a.target);
+            }
+            return { seconds: meta.seconds, visemes: info.length, preview: info.slice(0, 16), applied };
+        }
+    },
+    {
         name: 'geo.check',
         description: 'Validasi geometri satu primitif: winding, degenerate triangle, batas vertex.',
         inputSchema: { type: 'object', properties: { kind: { type: 'string' }, params: { type: 'object' } }, required: ['kind'] },
@@ -295,6 +438,54 @@ const TOOLS = [
         }
     }
 ];
+
+const FS_ROOT = path.resolve(process.env.VTF_FS_ROOT || process.cwd());
+
+function safePath(p) {
+    if (!p || typeof p !== 'string') throw new Error('path wajib diisi');
+    const abs = path.resolve(FS_ROOT, p);
+    if (abs !== FS_ROOT && !abs.startsWith(FS_ROOT + path.sep)) {
+        throw new Error('Path di luar workspace ditolak: ' + p);
+    }
+    return abs;
+}
+
+/** Bridge sinkron supaya Skills.run bisa memanggil tool MCP lain. */
+function callToolLocal(name, args) {
+    const t = TOOL_MAP[name];
+    if (!t) return { isError: true, content: [{ type: 'text', text: 'Tool tidak dikenal: ' + name }] };
+    try {
+        const out = t.handler(args || {});
+        const text = typeof out === 'string' ? out : JSON.stringify(out);
+        return { content: [{ type: 'text', text }], structuredContent: out };
+    } catch (e) {
+        return { isError: true, content: [{ type: 'text', text: e.message }] };
+    }
+}
+
+let _mixer = null;
+function mixerTool(a) {
+    if (!_mixer) _mixer = Mixer.create(engine);
+    const action = (a.action || 'list').toLowerCase();
+    if (action === 'list') return { clips: _mixer.list(), actions: _mixer.actions.length };
+    if (action === 'tick') {
+        const steps = Math.max(1, Math.min(240, Math.round(a.seconds ? a.seconds * 30 : 30)));
+        for (let i = 0; i < steps; i++) _mixer.update(1 / 30);
+        return { ticks: steps, stats: engine.scene.stats() };
+    }
+    if (action === 'stop') { _mixer.stopAll(); return { stopped: true }; }
+    if (action === 'play') {
+        const target = a.target || (engine.scene.list()[0] && engine.scene.list()[0].name) || 'Object';
+        const preset = (a.clip || 'idle').toLowerCase();
+        let layer = null;
+        if (preset === 'breath') layer = Mixer.Mixer.proceduralBreath(target, {});
+        else if (preset === 'sway') layer = Mixer.Mixer.proceduralSway(target, {});
+        else layer = Mixer.Mixer.proceduralBreath(target, { amp: 1 });
+        _mixer.addProceduralLayer(preset, layer, 1);
+        return { playing: preset, target, layers: Object.keys(_mixer.procedural || {}) };
+    }
+    throw new Error('anim.mixer: action tidak dikenal (' + action + ')');
+}
 
 const TOOL_MAP = Object.create(null);
 TOOLS.forEach((t) => { TOOL_MAP[t.name] = t; });
@@ -381,7 +572,7 @@ function write(obj) {
     process.stdout.write(JSON.stringify(obj) + '\n');
 }
 
-function handle(msg) {
+async function handle(msg) {
     const { id, method, params } = msg;
     if (!method) return replyError(id, -32600, 'Invalid Request');
 
@@ -413,7 +604,7 @@ function handle(msg) {
             const tool = TOOL_MAP[name];
             if (!tool) return replyError(id, -32602, 'tool tidak dikenal: ' + name);
             try {
-                const data = tool.handler(args);
+                const data = await tool.handler(args);
                 if (tool.mutates) persist();
                 return reply(id, {
                     content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
@@ -482,10 +673,14 @@ process.stdin.on('data', (chunk) => {
             replyError(null, -32700, 'Parse error');
             continue;
         }
+        const onError = (e) => {
+            log('handler gagal: ' + (e && e.message));
+            replyError(null, -32603, 'internal error: ' + (e && e.message));
+        };
         if (Array.isArray(msg)) {
-            msg.forEach(handle);
+            msg.forEach((m) => { handle(m).catch(onError); });
         } else {
-            handle(msg);
+            handle(msg).catch(onError);
         }
     }
 });
