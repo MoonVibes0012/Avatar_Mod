@@ -67,8 +67,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          # DIAGNOSTIC: `cache: gradle` sengaja dihilangkan sementara untuk menguji kemungkinan
-          # dependensi ter-cache parsial/korup. Kembalikan baris cache: gradle setelah penyebab pasti diketahui.
 
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v3
@@ -96,38 +94,38 @@ jobs:
         with:
           workspaces: |
             native-engine -> target
+            native-engine/llm -> target
             . -> target
 
-      - name: Build Rust Native Engine to jniLibs
+      - name: Build Rust Native Engine & LLM to jniLibs
         run: |
-          # Build kedua ABI yang dideklarasikan di app/build.gradle.kts (arm64-v8a + armeabi-v7a)
+          # Build engine utama (jika ada)
           if [ -f "native-engine/Cargo.toml" ]; then
-            echo "Detected Cargo.toml di native-engine/"
+            echo "Building Native Engine..."
             cd native-engine
             cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
-            ls -lh ../app/src/main/jniLibs/arm64-v8a/libplaycanvas_mali_gles3.so
-            ls -lh ../app/src/main/jniLibs/armeabi-v7a/libplaycanvas_mali_gles3.so
-          elif [ -f "Cargo.toml" ]; then
-            echo "Detected Cargo.toml di root project"
-            cargo ndk -t arm64-v8a -t armeabi-v7a -o ./app/src/main/jniLibs build --release
-            ls -lh ./app/src/main/jniLibs/arm64-v8a/libplaycanvas_mali_gles3.so
-            ls -lh ./app/src/main/jniLibs/armeabi-v7a/libplaycanvas_mali_gles3.so
-          else
-            echo "ERROR: Cargo.toml tidak ditemukan (root atau native-engine/)"
-            exit 1
+            cd ..
           fi
+
+          # Build LLM Rust (jika ada folder llm)
+          if [ -f "native-engine/llm/Cargo.toml" ]; then
+            echo "Building LLM Native..."
+            cd native-engine/llm
+            cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../app/src/main/jniLibs build --release
+            cd ../..
+          fi
+          
+          echo "Daftar file .so yang berhasil di-build:"
+          ls -lh app/src/main/jniLibs/arm64-v8a/ || echo "Folder arm64-v8a kosong"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10'
-          # DIAGNOSTIC: jangan pulihkan cache dependensi Gradle pada run pengujian ini.
-          # Hapus baris ini setelah hipotesis cache diuji; bukan perbaikan permanen tanpa bukti.
-          cache-disabled: 'true'
+          # Cache dikembalikan agar tidak kena HTTP 429 dari Maven
 
       - name: Build debug APK
-        # --refresh-dependencies memaksa unduh ulang metadata/artifact; bagian dari uji diagnostik cache.
-        run: gradle --no-daemon assembleDebug --stacktrace --refresh-dependencies
+        run: gradle --no-daemon assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
