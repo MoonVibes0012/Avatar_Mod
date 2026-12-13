@@ -96,7 +96,7 @@
         if (mode === S.mode) return;
 
         if (mode !== 'object' && !S.selected) {
-            alert("Pilih objek dulu sebelum masuk mode " + mode.toUpperCase() + ".");
+            window.vtfNotify("Pilih objek dulu sebelum masuk mode " + mode.toUpperCase() + ".");
             return;
         }
 
@@ -104,11 +104,11 @@
             const rigInfo = inspectEntityRig(S.selected);
             const hasSkinned = rigInfo.hasSkinned;
             if (mode === 'vertex' && hasSkinned) {
-                alert("Mode Vertex tidak tersedia untuk model skinned.\n\nGunakan mode Bone untuk model VRM/GLB skinned.");
+                window.vtfNotify("Mode Vertex tidak tersedia untuk model skinned.\n\nGunakan mode Bone untuk model VRM/GLB skinned.");
                 return;
             }
             if (mode === 'bone' && !hasSkinned) {
-                alert("Mode Bone hanya tersedia untuk model dengan skeleton.\n\nImport model VRM/GLB yang punya tulang.");
+                window.vtfNotify("Mode Bone hanya tersedia untuk model dengan skeleton.\n\nImport model VRM/GLB yang punya tulang.");
                 return;
             }
         }

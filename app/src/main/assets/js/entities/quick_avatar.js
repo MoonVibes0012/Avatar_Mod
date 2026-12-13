@@ -263,6 +263,23 @@
             shoeR.render.material = shoeMat;
             finalize(shoeR, st, pcApp, { position: [0.118, 0.055, 0.035], scale: [0.135, 0.105, 0.22] });
 
+            // Root grup TAK TERLIHAT: poros animasi spin/pulse seluruh avatar.
+            // Tanpa ini, memutar avatar menimpa transform tiap bagian tubuh.
+            try {
+                const rootEnt = new pc.Entity('AvatarRoot-' + id);
+                rootEnt._isVtfGroup = true;
+                rootEnt.__vtfAvatarRoot = true;
+                pcApp.root.addChild(rootEnt);
+                const parts = st.objects.filter(function (o) {
+                    return o && o !== rootEnt && o.parent === pcApp.root && o.render;
+                });
+                parts.forEach(function (p) { rootEnt.addChild(p); });
+                st.objects.push(rootEnt);
+                st.avatarRoot = rootEnt;
+            } catch (e) {
+                console.warn('gagal membuat root avatar: ' + e.message);
+            }
+
             if (typeof window.updateTree === 'function') window.updateTree();
             if (typeof window.selectObject === 'function') window.selectObject(head);
             if (typeof window.saveState === 'function') window.saveState();
