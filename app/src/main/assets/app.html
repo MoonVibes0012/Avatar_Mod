@@ -6,6 +6,7 @@
     <meta name="theme-color" content="#05070d">
     <meta name="color-scheme" content="dark">
     <title>VTuber Forge</title>
+    <link rel="icon" href="data:,">
     <link rel="stylesheet" href="css/style.css" onerror="window.__vtfStyleFailed=true;">
     <link rel="stylesheet" href="css/ai.css">
 
@@ -14,18 +15,37 @@
            false tanpa dialog, sehingga tombol terasa "mati". Semua alert
            dialihkan ke toast/status in-app supaya pengguna tetap melihat pesan. */
         window.__vtfAlerts = [];
-        window.alert = function (msg) {
+        window.__vtfToastQueue = [];
+
+        /* Notifikasi in-app resmi. Kode baru wajib memakai ini, bukan alert().
+           Kalau VtfMotion belum dimuat, pesan diantre dan dikirim setelah siap. */
+        window.vtfNotify = function (msg, kind) {
+            var text = String(msg === null || msg === undefined ? '' : msg);
             try {
-                window.__vtfAlerts.push(String(msg));
+                window.__vtfAlerts.push(text);
                 if (window.VtfMotion && typeof window.VtfMotion.toast === 'function') {
-                    window.VtfMotion.toast(msg, 3200);
-                } else {
-                    var s = document.getElementById('status');
-                    if (s) s.textContent = String(msg);
-                    console.log('[alert] ' + msg);
+                    window.VtfMotion.toast(text, kind === 'error' ? 4200 : 3200);
+                    return false;
                 }
+                window.__vtfToastQueue.push({ msg: text, kind: kind });
+                setTimeout(function () {
+                    if (window.VtfMotion && typeof window.VtfMotion.toast === 'function') {
+                        while (window.__vtfToastQueue.length) {
+                            var q = window.__vtfToastQueue.shift();
+                            window.VtfMotion.toast(q.msg, q.kind === 'error' ? 4200 : 3200);
+                        }
+                    } else {
+                        var st = document.getElementById('status');
+                        if (st) st.textContent = text;
+                        console.log('[notify] ' + text);
+                    }
+                }, 350);
             } catch (e) {}
+            return false;
         };
+
+        /* Kompatibilitas: alert() lama tetap tidak boleh memblokir WebView. */
+        window.alert = function (msg) { return window.vtfNotify(msg); };
     </script>
 </head>
 <body>
@@ -170,6 +190,20 @@
     <!-- Camera & Controls -->
     <script src="js/camera/controls.js"></script>
 
+    <!-- Engine core (vtf-engine/2) — dipakai UI, CLI, dan MCP yang sama -->
+    <script src="js/engine/core/geometry.js"></script>
+    <script src="js/engine/core/schema.js"></script>
+    <script src="js/engine/core/scene.js"></script>
+    <script src="js/engine/core/material.js"></script>
+    <script src="js/engine/core/avatar.js"></script>
+    <script src="js/engine/core/history.js"></script>
+    <script src="js/engine/core/io.js"></script>
+    <script src="js/engine/core/adapters/null.js"></script>
+    <script src="js/engine/core/engine.js"></script>
+    <script src="js/engine/app_adapter.js"></script>
+    <script src="js/engine/save_bridge.js"></script>
+    <script src="js/engine/boot.js"></script>
+
     <!-- Scene & Serialization (Diperlukan sebelum Entities/IO) -->
     <script src="js/scene/serialize.js"></script>
     <script src="js/io/history.js"></script>
@@ -229,6 +263,8 @@
     <script src="js/ai/local_ai.js"></script>
     <script src="js/ai/chat_popup.js"></script>
     <script src="js/ui/extras.js"></script>
+    <script src="js/ui/create_flyout.js"></script>
+    <script src="js/ui/ai_models_ui.js"></script>
 
     <script src="js/ui/boot.js"></script>
 </body>
