@@ -1,0 +1,33 @@
+{
+  "engineReady": true,
+  "avatar": {
+    "root": "AvaRoot",
+    "parts": 10
+  },
+  "batchCount": 3,
+  "aiPanel": {
+    "ok": true,
+    "text": "Panel AI lokal dibuka dalam mode pratinjau (butuh aplikasi Android)."
+  },
+  "paletteTool": {
+    "open": true,
+    "text": "Menu perintah dibuka (37 aksi tersedia) · filter: avatar."
+  },
+  "undo": {
+    "ok": true,
+    "label": "screenshot-batch",
+    "pointer": 3,
+    "nodes": 11
+  },
+  "errors": [],
+  "consoleErrors": [],
+  "shots": [
+    "docs/screenshots/01-viewport-avatar.png",
+    "docs/screenshots/02-panel-menu.png",
+    "docs/screenshots/03-command-palette.png",
+    "docs/screenshots/04-primitive-flyout.png",
+    "docs/screenshots/05-inspector.png",
+    "docs/screenshots/06-ai-models.png",
+    "docs/screenshots/07-palette-via-mcp.png"
+  ]
+}
