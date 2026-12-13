@@ -59,7 +59,7 @@
 
         const hasAnySkinned = renderComp.meshInstances.some(mi => mi && mi.skinInstance != null);
         if (hasAnySkinned) {
-            alert("Mode Vertex Edit tidak tersedia untuk model dengan tulang (Skinned Mesh).\n\nGunakan Mode Bone untuk menggerakkan karakter.");
+            window.vtfNotify("Mode Vertex Edit tidak tersedia untuk model dengan tulang (Skinned Mesh).\n\nGunakan Mode Bone untuk menggerakkan karakter.");
             if (typeof resetMode === 'function') resetMode();
             return;
         }
@@ -95,7 +95,7 @@
                 ? window.CONFIG.MAX_VERTEX_EDIT
                 : 5000;
             if (numVertices > maxVerts) {
-                alert('Mesh ini memiliki ' + numVertices + ' vertex. Mode Vertex Edit dibatasi maksimal ' + maxVerts + ' vertex agar HP tidak hang.');
+                window.vtfNotify('Mesh ini memiliki ' + numVertices + ' vertex. Mode Vertex Edit dibatasi maksimal ' + maxVerts + ' vertex agar HP tidak hang.');
                 if (typeof resetMode === 'function') resetMode();
                 return;
             }
