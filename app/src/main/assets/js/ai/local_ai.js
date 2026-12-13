@@ -92,6 +92,23 @@
         if (/^(terima kasih|makasih|thanks|thx)/.test(s.trim())) {
             return [{ name: '__reply', args: { text: 'Siap. Kalau butuh langkah berikutnya, tinggal bilang.' } }];
         }
+        // Command Palette & pengaturan AI: dicek sebelum cabang "perintah" umum,
+        // supaya "Buka menu perintah" tidak jatuh ke teks bantuan.
+        if (/(buka|tampilkan|open|show|munculkan).{0,18}(menu perintah|command palette|palette|menu command)/.test(s)) {
+            var qp = /(?:cari|filter|untuk|buat)\s+([a-z0-9. _-]{2,28})$/.exec(s.trim());
+            calls.push({ name: 'palette.run', args: qp ? { query: qp[1].trim() } : {} });
+            return calls;
+        }
+        if (/(buka|tampilkan|open).{0,18}(pengaturan ai|ai lokal|model ai|local ai)/.test(s)) {
+            calls.push({ name: 'ai.models', args: {} });
+            return calls;
+        }
+        if (/(jalankan|eksekusi|run).{0,14}(aksi|perintah|command)\s+([a-z0-9. _-]{2,28})/.test(s)) {
+            var qr = /(?:aksi|perintah|command)\s+([a-z0-9. _-]{2,28})/.exec(s);
+            calls.push({ name: 'palette.run', args: { query: qr ? qr[1].trim() : '', execute: true } });
+            return calls;
+        }
+
         if (/\b(bantuan|help|apa yang bisa|bisa apa|perintah)\b/.test(s)) {
             return [{ name: '__reply', args: { text: [
                 'Contoh perintah yang dikenali:',
@@ -102,6 +119,7 @@
                 '• ekspresi senang',
                 '• pindai morph · buat shape wajah',
                 '• ekspor obj · simpan scene · screenshot',
+                '• buka menu perintah · buka pengaturan AI',
                 '• cek kesehatan proyek',
                 '• mode vertex · haluskan mesh · pisah material'
             ].join('\n') } }];
@@ -235,6 +253,9 @@
         if (window.ai && window.ai.languageModel && typeof window.ai.languageModel.capabilities === 'function') {
             return 'browser-llm';
         }
+        if (window.VtfLlm && typeof window.VtfLlm.generate === 'function' && window.VtfLlm.available()) {
+            return 'native-llm';
+        }
         if (window.VtfNativeBridge && typeof window.VtfNativeBridge.localLlm === 'function') {
             return 'native-llm';
         }
@@ -261,7 +282,14 @@
                 }
             } catch (e) { raw = null; }
         } else if (provider === 'native-llm') {
-            try { raw = await window.VtfNativeBridge.localLlm(systemPrompt() + '\nUSER: ' + text); } catch (e) { raw = null; }
+            try {
+                if (window.VtfLlm && window.VtfLlm.available()) {
+                    var r = await window.VtfLlm.generate(systemPrompt() + '\nUSER: ' + text, { max_tokens: 320, temperature: 0.4 });
+                    raw = r && r.ok ? r.text : null;
+                } else if (window.VtfNativeBridge && typeof window.VtfNativeBridge.localLlm === 'function') {
+                    raw = await window.VtfNativeBridge.localLlm(systemPrompt() + '\nUSER: ' + text);
+                }
+            } catch (e) { raw = null; }
         }
         if (!raw) return null;
         try {

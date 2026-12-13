@@ -28,10 +28,24 @@
 
     function isMobile() { return window.matchMedia('(max-width: 520px)').matches; }
 
+    /**
+     * Geometri layar yang benar saat keyboard muncul.
+     * window.innerHeight tidak mengecil ketika keyboard Android terbuka,
+     * visualViewport mengecil — tanpa ini pop-up bisa terdorong keluar layar.
+     */
+    function vp() {
+        var v = window.visualViewport;
+        if (v && v.width && v.height) {
+            return { w: v.width, h: v.height, left: v.offsetLeft || 0, top: v.offsetTop || 0 };
+        }
+        return { w: window.innerWidth, h: window.innerHeight, left: 0, top: 0 };
+    }
+
     function applyGeom() {
         if (!root) return;
-        var w = Math.max(280, Math.min(geom.w, window.innerWidth - 16));
-        var h = Math.max(300, Math.min(geom.h, window.innerHeight - 100));
+        var v = vp();
+        var w = Math.max(280, Math.min(geom.w, v.w - 16));
+        var h = Math.max(260, Math.min(geom.h, v.h - 96));
         if (isMobile()) {
             root.classList.add('vtf-sheet');
             root.style.left = '';
@@ -41,10 +55,10 @@
             return;
         }
         root.classList.remove('vtf-sheet');
-        var x = geom.x === null ? window.innerWidth - w - 14 : geom.x;
-        var y = geom.y === null ? window.innerHeight - h - 84 : geom.y;
-        x = Math.max(8, Math.min(x, window.innerWidth - w - 8));
-        y = Math.max(56, Math.min(y, window.innerHeight - h - 8));
+        var x = geom.x === null ? v.left + v.w - w - 14 : geom.x;
+        var y = geom.y === null ? v.top + v.h - h - 84 : geom.y;
+        x = Math.max(v.left + 8, Math.min(x, v.left + v.w - w - 8));
+        y = Math.max(v.top + 8, Math.min(y, v.top + v.h - h - 8));
         geom.x = x; geom.y = y; geom.w = w; geom.h = h;
         root.style.left = x + 'px';
         root.style.top = y + 'px';
@@ -219,9 +233,10 @@
             if (!dragging) return;
             var nx = ox + (e.clientX - sx);
             var ny = oy + (e.clientY - sy);
+            var v = vp();
             var w = root.offsetWidth, h = root.offsetHeight;
-            nx = Math.max(4, Math.min(nx, window.innerWidth - w - 4));
-            ny = Math.max(48, Math.min(ny, window.innerHeight - 40));
+            nx = Math.max(v.left + 4, Math.min(nx, v.left + v.w - w - 4));
+            ny = Math.max(v.top + 4, Math.min(ny, v.top + v.h - 40));
             root.style.left = nx + 'px';
             root.style.top = ny + 'px';
         });
@@ -248,8 +263,9 @@
         });
         h.addEventListener('pointermove', function (e) {
             if (!resizing) return;
-            var w = Math.max(280, Math.min(ow + (e.clientX - sx), window.innerWidth - 16));
-            var ht = Math.max(300, Math.min(oh + (e.clientY - sy), window.innerHeight - 80));
+            var v = vp();
+            var w = Math.max(280, Math.min(ow + (e.clientX - sx), v.w - 16));
+            var ht = Math.max(260, Math.min(oh + (e.clientY - sy), v.h - 80));
             root.style.width = w + 'px';
             root.style.height = ht + 'px';
         });
@@ -322,6 +338,15 @@
     window.VtfChat = { open: open, close: close, toggle: toggle, send: send, isOpen: function () { return !!root && !root.classList.contains('vtf-hidden'); } };
 
     window.addEventListener('resize', function () { if (root && !root.classList.contains('vtf-hidden')) applyGeom(); });
+    // Keyboard Android / URL bar: visualViewport berubah tanpa event resize.
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', function () {
+            if (root && !root.classList.contains('vtf-hidden')) applyGeom();
+        });
+        window.visualViewport.addEventListener('scroll', function () {
+            if (root && !root.classList.contains('vtf-hidden') && !isMobile()) applyGeom();
+        });
+    }
 
     // Tombol di dock
     function mountButton() {

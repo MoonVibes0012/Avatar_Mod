@@ -637,6 +637,46 @@
         return ok('Panel ' + p + ' di-toggle.');
     });
 
+    tool('ai.models', {
+        title: 'AI lokal (Rust)', group: 'ai',
+        description: 'Membuka pengaturan model AI lokal: impor .gguf, anggaran RAM, n_gpu_layers, uji generasi.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        if (!window.VtfAiModels) return fail('Panel AI lokal belum dimuat.');
+        window.VtfAiModels.open();
+        var nativeReady = !!(window.VtfLlm && window.VtfLlm.available());
+        return nativeReady
+            ? ok('Pengaturan AI lokal dibuka.', { native: true })
+            : ok('Panel AI lokal dibuka dalam mode pratinjau (butuh aplikasi Android).', { native: false });
+    });
+
+    // Palette sebagai tool MCP: agen/AI lokal bisa membuka menu perintah dan
+    // bahkan menjalankannya tanpa menyentuh DOM.
+    tool('palette.run', {
+        title: 'Menu perintah', group: 'ui',
+        description: 'Membuka Command Palette (Ctrl+K). Isi "query" untuk mencari aksi, ' +
+            '"execute": true untuk langsung menjalankannya. Juga bisa dipakai untuk ' +
+            'menjalankan aksi berdasarkan nama, mis. "avatar".',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                query: { type: 'string', description: 'Kata kunci aksi, mis. "avatar" atau "ekspor obj".' },
+                execute: { type: 'boolean', description: 'true = jalankan aksi pertama yang cocok.' }
+            }
+        }
+    }, function (a) {
+        if (!window.VtfPalette) return fail('Command Palette belum siap.');
+        var q = typeof a.query === 'string' ? a.query : '';
+        if (a.execute) {
+            var ran = window.VtfPalette.run(q);
+            if (!ran) return fail('Tidak ada aksi yang cocok dengan "' + q + '".');
+            return ok('Aksi dijalankan: ' + ran, { ran: ran });
+        }
+        window.VtfPalette.open(q);
+        var count = window.VtfPalette.list().length;
+        return ok('Menu perintah dibuka (' + count + ' aksi tersedia)' + (q ? ' · filter: ' + q : '') + '.', { opened: true, count: count });
+    });
+
     tool('mcp.import_manifest', {
         title: 'Impor tool MCP', group: 'mcp',
         description: 'Mengimpor manifest tool JSON. Setiap tool memakai "action" yang sudah ada di editor.',
