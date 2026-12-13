@@ -1,0 +1,15 @@
+# dependensi & artefak build
+node_modules/
+native-engine/target/
+app/build/
+*.log
+*.apk
+*.aab
+
+# berkas OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# hasil sesi lokal
+/tmp/
