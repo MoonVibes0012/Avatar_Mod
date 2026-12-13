@@ -58,5 +58,9 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=stdc++");
         println!("cargo:rustc-link-lib=dylib=pthread");
         println!("cargo:rustc-link-lib=dylib=m");
+        // llama.cpp host biasanya dibangun dengan OpenMP (ggml-cpu memakai
+        // `#pragma omp parallel for`). Android memakai -DGGML_OPENMP=OFF di CI,
+        // jadi runtime ini hanya diperlukan di Linux/macOS.
+        println!("cargo:rustc-link-lib=dylib=gomp");
     }
 }

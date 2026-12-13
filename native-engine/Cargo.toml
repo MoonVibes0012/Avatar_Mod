@@ -35,12 +35,46 @@ cc = "1"
 android-activity = { version = "0.6", features = ["native-activity"] }
 ndk = "0.9"
 
+# ---------------------------------------------------------------------------
+# Profil rilis "ekstrem" untuk ARM (NEON). Dipakai untuk .so Android:
+#   - opt-level 3 + LTO fat  -> inlining lintas crate (termasuk shim C)
+#   - codegen-units 1        -> satu unit, optimizer melihat seluruh program
+#   - panic abort            -> tidak ada unwind table, binari lebih kecil
+#   - strip symbols          -> .so turun ~30%, mempercepat load di Android
+# Catatan: `strip` dimatikan lewat env VTF_KEEP_SYMBOLS=1 saat audit JNI
+# (llvm-nm butuh tabel simbol).
+# ---------------------------------------------------------------------------
 [profile.release]
 opt-level = 3
-lto = true
+lto = "fat"
 codegen-units = 1
-panic = "abort"
+# PENTING: JNI memakai catch_unwind agar model .gguf rusak tidak mematikan
+# aplikasi. `panic = "abort"` membuat catch_unwind tidak berfungsi (proses
+# langsung dibunuh), jadi rilis memakai unwind. Profil `release-abort` di bawah
+# disediakan untuk binari CLI yang tidak punya batas FFI.
+panic = "unwind"
 strip = "symbols"
+overflow-checks = false
+debug = false
+incremental = false
+rpath = false
+
+# Binari CLI tanpa batas FFI: paling kecil & cepat, panic langsung abort.
+[profile.release-abort]
+inherits = "release"
+panic = "abort"
+
+# Profil khusus audit: rilis penuh tapi simbol dipertahankan.
+[profile.audit]
+inherits = "release"
+strip = "none"
+debug = 1
 
 [profile.dev]
 panic = "unwind"
+opt-level = 1
+
+# Dependensi selalu dioptimalkan walau build dev (glow/gltf sangat lambat
+# kalau tidak dioptimasi).
+[profile.dev.package."*"]
+opt-level = 2
