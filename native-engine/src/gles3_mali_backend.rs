@@ -12,6 +12,7 @@ pub mod camera;
 pub mod input_manager;
 pub mod gltf_parser;
 pub mod physics;
+pub mod llm;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
