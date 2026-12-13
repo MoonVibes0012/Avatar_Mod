@@ -109,13 +109,46 @@
         });
     }
 
-    function open() {
+    /**
+     * @param {string} [query] teks awal; dipakai AI lewat tool `palette.run`.
+     */
+    function open(query) {
         build();
         pal.hidden = false;
-        render('');
+        input.value = String(query || '');
+        render(input.value);
         setTimeout(function () { input.focus(); }, 30);
     }
     function close() { if (pal) pal.hidden = true; }
+
+    /**
+     * Jalankan aksi tanpa klik: cari berdasarkan label/hint, lalu eksekusi.
+     * Mengembalikan label aksi yang dijalankan, atau null.
+     */
+    function run(match) {
+        var q = String(match || '').toLowerCase().trim();
+        if (!q) return null;
+        var all = actions();
+        var hit = all.filter(function (a) {
+            return (a.label + ' ' + a.hint).toLowerCase().indexOf(q) !== -1;
+        })[0];
+        if (!hit) {
+            // coba kata kunci yang lebih longgar
+            var words = q.split(/\s+/);
+            hit = all.filter(function (a) {
+                var hay = (a.label + ' ' + a.hint).toLowerCase();
+                return words.every(function (w) { return hay.indexOf(w) !== -1; });
+            })[0];
+        }
+        if (!hit) return null;
+        hit.run();
+        return hit.label;
+    }
+
+    /** Daftar aksi untuk MCP/agen: {label, hint, group}. */
+    function list() {
+        return actions().map(function (a) { return { label: a.label, hint: a.hint, group: a.group }; });
+    }
 
     // -------------------------------------------------- impor tool pack
 
@@ -143,7 +176,7 @@
         f.click();
     }
 
-    window.VtfPalette = { open: open, close: close };
+    window.VtfPalette = { open: open, close: close, run: run, list: list };
     window.VtfImportToolPack = importPack;
 
     // --------------------------------------------------------- recipes

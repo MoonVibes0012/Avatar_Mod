@@ -18,7 +18,13 @@
 
     function sceneHasContent() {
         const st = (typeof window.S !== 'undefined') ? window.S : null;
-        return !!(st && Array.isArray(st.objects) && st.objects.length > 0);
+        if (st && Array.isArray(st.objects) && st.objects.length > 0) return true;
+        // Engine adalah sumber kebenaran: objek yang dibuat lewat API/CLI/MCP
+        // juga harus menutup kartu sambutan.
+        if (window.VtfEngine && window.VtfEngine.scene && window.VtfEngine.scene.doc) {
+            return window.VtfEngine.scene.doc.nodes.length > 0;
+        }
+        return false;
     }
 
     function isDismissed() {
