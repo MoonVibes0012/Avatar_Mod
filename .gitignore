@@ -2,9 +2,20 @@
 node_modules/
 native-engine/target/
 app/build/
+build/
+.gradle/
 *.log
 *.apk
 *.aab
+*.so
+*.dylib
+*.dll
+
+# kunci rilis — JANGAN pernah di-commit
+keystore.properties
+*.jks
+*.keystore
+local.properties
 
 # berkas OS / editor
 .DS_Store
@@ -13,3 +24,8 @@ app/build/
 
 # hasil sesi lokal
 /tmp/
+
+# paket rilis
+dist/
+# pustaka native hasil build (jangan di-commit; CI yang mengisi)
+app/src/main/jniLibs/**/*.so

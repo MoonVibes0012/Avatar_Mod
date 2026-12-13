@@ -46,8 +46,20 @@ app/src/main/assets/
   js/io/history.js                saveState / undo / redo (delegasi ke engine)
   js/ui/create_flyout.js          long-press 320ms, varian primitif/bone
   js/ui/ai_models_ui.js           panel AI lokal (impor .gguf, budget, uji)
+  js/ui/skill_manager.js          panel Skill Manager (cari/toggle/uji skill)
+  js/scene/stage_builder.js       preset panggung (studio/void/room/concert)
+  js/animation/mixer.js           animation mixer + layer prosedural
+  js/animation/lip_sync.js        viseme teks + RMS audio
+  js/tracking/one_euro.js         One Euro Filter + skor blur
+  js/tracking/gestures.js         pengenal gestur (nod/wave/wink/…)
+  js/tracking/face.js             MediaPipe + Kalidokit + filter anti-blur
+  js/net/vmc.js                   encoder OSC/VMC (UDP lewat VmcBridge.kt)
   js/ai/mcp.js                    server MCP in-app (tool editor)
+  js/ai/llm_skills.js             registry 43 skill NLU
   js/ai/local_ai.js               NLU chat + jembatan LLM
+  js/ai/rag_local.js              RAG lokal (TF-IDF, tanpa server)
+  js/ai/vision_agent.js           metrik frame -> prompt -> aksi skill
+  js/animation/spring_bone.js     physics rambut/ekor (Verlet)
 tools/vtf-engine/src/cli.js       CLI headless (vtf)
 tools/vtf-engine/src/mcp_server.js server MCP stdio (vtf-mcp)
 tools/screenshot.js               smoke test Chromium + screenshot
@@ -55,6 +67,9 @@ tests/                            semua uji Node
 native-engine/src/llm/            LLM native Rust (budget, core, backend, JNI)
 native-engine/llm_shim/           shim C tipis di atas llama.cpp
 app/src/main/java/.../LocalLlmBridge.kt  JS -> Kotlin -> Rust
+app/src/main/java/.../VmcBridge.kt       OSC/UDP dari WebView
+app/src/main/java/.../SplashActivity.kt  splash native (bukan HTML)
+app/src/main/java/.../PermissionGate.kt  izin runtime + penjelasan
 ```
 
 ### Alur data
@@ -69,7 +84,7 @@ AI native ──► VtfLlm (JS) ──► VtfLocalLlm (Kotlin) ──► JNI ─
 
 ---
 
-## 3. Delapan jebakan (dan cara menghindarinya)
+## 3. Empat belas jebakan (dan cara menghindarinya)
 
 Ini bukan teori: semuanya pernah menjadi bug nyata di repo ini.
 
@@ -117,6 +132,58 @@ jangan diam-diam sukses.
 
 ---
 
+### 9. `.so` kehilangan simbol JNI setelah LTO/strip
+
+`strip = "symbols"` + `lto = "fat"` bisa menghapus simbol non-dinamis. Simbol
+JNI harus tetap ada di `.dynsym`. Audit setiap build:
+
+```bash
+llvm-nm -D --defined-only app/src/main/jniLibs/arm64-v8a/libplaycanvas_mali_gles3.so \
+  | grep Java_com_onisonge_vtuberforge
+```
+
+Kalau kosong: pastikan `#[no_mangle] pub extern "system"` dan nama paket Java
+sama, lalu build dengan `--profile audit` (strip none).
+
+### 10. llama.cpp berubah API
+
+`llama_tokenize`, `llama_token_to_piece`, dan `llama_token_is_eog` sekarang
+menerima `const llama_vocab*`, bukan `llama_model*`; `llama_kv_cache_clear`
+diganti `llama_memory_clear(llama_get_memory(ctx), true)`. Semua itu
+diisolasi di `llm_shim/vtf_llm_shim.c` — **jangan** panggil llama.cpp langsung
+dari Rust. CI mem-pin commit llama.cpp (`LLAMA_CPP_COMMIT`).
+
+### 11. LLM adalah modul, bukan crate terpisah
+
+Permintaan awal menyebut `native-engine/llm/` sebagai crate. Di repo ini LLM
+adalah **modul** `native-engine/src/llm/` di dalam crate
+`playcanvas_mali_gles3`. Alasannya: simbol JNI pada crate dependensi bisa
+hilang saat `cdylib` di-link (dead-code elimination), dan `cargo ndk` hanya
+mengemas satu `.so`. Struktur modul menjaga simbol `Java_...` tetap di crate
+yang sama dengan `#[no_mangle]`.
+
+Catatan alat: `cargo-ndk` 4.x memakai `--platform 26`, bukan `-p 26` —
+`-p` kini berarti nama paket dan menghasilkan panic "unknown package: 26".
+Selain itu `libc++_shared.so` **tidak** disalin otomatis; ambil dari
+`$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/<triple>/`.
+
+### 12. UDP tidak tersedia di WebView
+
+`js/net/vmc.js` hanya membangun paket; pengiriman lewat
+`VtfVmcBridge.send(host, port, base64)`. Jangan menambah `fetch`/WebSocket
+sebagai jalur utama VMC — VMC wajib UDP.
+
+### 13. Izin runtime bukan formalitas
+
+Kamera/mikrofon diminta saat fitur dipakai, dengan `PermissionGate`. Menolak
+izin tidak boleh membuat aplikasi keluar atau WebView putih: fitur terkait
+nonaktif, sisanya tetap jalan.
+
+### 14. Splash tidak boleh HTML
+
+WebView cold start 400–900 ms. Splash native (`SplashActivity`) mencegah layar
+hitam; jangan menggantinya dengan overlay HTML di `app.html`.
+
 ## 4. Bekerja lewat terminal (headless)
 
 ```bash
@@ -147,10 +214,14 @@ node tools/vtf-engine/src/mcp_server.js --session /tmp/s.json
 ```
 
 JSON-RPC per baris di stdio, protokol `2025-06-18`. Tool utama:
-`engine.describe`, `engine.evaluate`, `scene.create`, `scene.batch_execute`,
-`scene.inspect`, `scene.remove`, `material.set`, `avatar.create`,
-`avatar.expression`, `history.undo|redo`, `palette.run`, `io.save`,
-`io.export_obj`, `geo.list`, `geo.check`.
+27 tool: `engine.describe`, `engine.evaluate`, `engine.execute_script`,
+`scene.create`, `scene.batch_execute`, `scene.inspect`, `scene.remove`,
+`material.set`, `avatar.create`, `avatar.expression`, `history.undo|redo`,
+`palette.run`, `io.save`, `io.export_obj`, `geo.list`, `geo.check`,
+`fs.read`, `fs.write` (dibatasi `VTF_FS_ROOT`), `skills.list`, `skills.run`,
+`skills.plan`, `stage.build`, `stage.clear`, `anim.mixer`, `lipsync.text`.
+
+`fs.write` menolak path di luar root (uji: `/tmp/escape.txt` → error).
 
 Di dalam aplikasi, `js/ai/mcp.js` mengekspos tool yang sama ke chat.
 Contoh: mengetik **"Buka menu perintah"** di chat memanggil `palette.run` dan
@@ -167,6 +238,9 @@ JS  window.VtfLlm.generate(text)        (js/ui/ai_models_ui.js)
 ```
 
 - Build default: backend **stub** (tanpa bobot), semua jalur tetap teruji.
+- Dengan `--features llm`, backend asli memakai chat template model dan
+  mengirim token per potongan (`generate_stream`); JNI membalas array
+  `chunks` bila `"stream": true`.
 - Backend nyata: `cargo build --release --features llm` dengan
   `VTF_LLAMA_CPP_DIR` dan `VTF_LLAMA_BUILD_DIR` menunjuk build llama.cpp.
 - `budget.rs` menolak model yang tidak muat **sebelum** memuat, dan menurunkan
@@ -183,3 +257,9 @@ JS  window.VtfLlm.generate(text)        (js/ui/ai_models_ui.js)
 - Build APK penuh butuh Android SDK + NDK; di lingkungan tanpa SDK hanya
   `cargo test`, uji Node, dan screenshot Chromium yang bisa dijalankan.
 - Skinned mesh belum bisa di-undo/redo per-vertex (batasan engine lama).
+- Vision Agent **bukan** multimodal penuh: model GGUF teks tidak punya
+  proyektor visual. Yang dikirim ke LLM adalah metrik frame (cahaya, kontras,
+  tepi, warna dominan, kotak wajah), bukan piksel. Untuk multimodal sejati
+  perlu `libmtmd` + `mmproj`, belum ditautkan.
+- RAG lokal memakai TF-IDF, bukan embedding: cepat dan kecil, tapi tidak
+  menangkap sinonim. Tambahkan tag saat memasukkan dokumen.

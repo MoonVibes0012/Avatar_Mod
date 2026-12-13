@@ -2,10 +2,32 @@
 
 Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini dibundel di dalam APK dan tidak memerlukan jaringan saat dijalankan.
 
-> **Status: 2.0 "Studio".** Editor ini sekarang punya mesin tunggal `vtf-engine/2`
-> yang sama-sama dipakai UI dan terminal, lingkungan headless untuk agen AI,
-> dan LLM lokal native (Rust + llama.cpp). Lihat [`AGENTS_GUIDE.md`](AGENTS_GUIDE.md)
-> untuk peta kode dan delapan jebakan yang harus dihindari.
+> **Status: 2.1 "Forge" — siap rilis.** Mesin tunggal `vtf-engine/2`, LLM lokal
+> asli (Rust + llama.cpp, streaming), face tracking anti-blur, lip-sync,
+> VMC/OSC, stage builder, dan 43 skill NLU. Lihat
+> [`catatan_release.md`](catatan_release.md) untuk ringkasan rilis dan
+> [`instruksi_untuk_pengguna.md`](instruksi_untuk_pengguna.md) untuk panduan pakai.
+
+## Yang baru di 2.1
+
+- **LLM native sungguhan.** `stub_backend` tidak lagi dipakai saat fitur `llm`
+  aktif: `llama_backend.rs` memuat GGUF lewat llama.cpp, memakai chat template
+  bawaan model, sampler chain (top-k/top-p/min-p/temp/penalty), dan
+  **streaming token** ke UI. `.so` menautkan `libllama.a` secara statis.
+- **Face tracking anti-blur.** One Euro Filter adaptif per sumbu + hold-last
+  pose saat frame buram (Laplacian variance), jadi kepala tidak "meleleh"
+  ketika cahaya turun.
+- **VTuber lengkap.** Animation mixer (cross-fade + layer prosedural napas/
+  sway), lip-sync dari teks & RMS audio, VMC/OSC lewat UDP natives, stage
+  builder 4 preset, gesture recognition (nod/shake/wave/wink/smile/…).
+- **43 skill NLU** dengan registry, contoh ucapan, dan panel **Skill Manager**
+  (cari, aktif/nonaktif, uji). MCP in-app dan MCP stdio sama-sama bisa
+  memanggil skill.
+- **Rilis produksi.** R8 + resource shrink, template signing, ABI splits,
+  splash native, ikon adaptif, izin runtime dengan penjelasan, `PRIVACY.md`.
+- **CI penuh.** GitHub Actions mengompilasi llama.cpp + Rust untuk
+  `arm64-v8a` dan `armeabi-v7a`, mengaudit simbol JNI dengan `llvm-nm`,
+  lalu membangun APK per ABI.
 
 ## Yang baru di 2.0
 
@@ -47,20 +69,53 @@ node tools/vtf-engine/src/cli.js avatar create --json
 node tools/vtf-engine/src/cli.js avatar expression happy --json
 ```
 
-Build pustaka native (butuh NDK):
+Build pustaka native (butuh NDK 27.2.12479018 + Rust):
 
 ```bash
-export ANDROID_NDK_HOME=$HOME/android-ndk/android-ndk-r26c
-cd native-engine && cargo test --lib        # uji Rust, termasuk modul LLM
+export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.2.12479018
+rustup target add aarch64-linux-android armv7-linux-androideabi
+cargo install cargo-ndk
+
+cd native-engine && cargo test --lib        # 88 uji Rust (stub backend)
 cd .. && ./gradlew buildRustNdk             # .so arm64-v8a + armeabi-v7a
 ```
 
-Backend LLM nyata (opsional, butuh llama.cpp terbuild):
+Untuk LLM asli, bangun llama.cpp statis lalu arahkan build.rs:
 
 ```bash
-VTF_LLAMA_CPP_DIR=/path/llama.cpp VTF_LLAMA_BUILD_DIR=/path/llama.cpp/build \
-  cargo ndk -t arm64-v8a build --release --features llm,jni-bridge
+git clone https://github.com/ggerganov/llama.cpp /tmp/llama.cpp
+cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build -DBUILD_SHARED_LIBS=OFF \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF
+cmake --build /tmp/llama.cpp/build -j --target llama
+
+cd native-engine
+VTF_LLAMA_CPP_DIR=/tmp/llama.cpp VTF_LLAMA_BUILD_DIR=/tmp/llama.cpp/build \
+  cargo build --release --features llm,jni-bridge
 ```
+
+Untuk Android, bangun llama.cpp dengan toolchain NDK (PIC, OpenMP mati)
+supaya bisa ditautkan statis:
+
+```bash
+export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.2.12479018
+cmake -S /tmp/llama.cpp -B /tmp/llama-arm64 \
+  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=26 \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DGGML_OPENMP=OFF \
+  -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+cmake --build /tmp/llama-arm64 -j1 --target llama
+
+cd native-engine
+VTF_LLAMA_CPP_DIR=/tmp/llama.cpp VTF_LLAMA_BUILD_DIR=/tmp/llama-arm64 \
+  cargo ndk -t arm64-v8a --platform 26 -o ../app/src/main/jniLibs \
+  build --release --features llm,jni-bridge
+```
+
+`cargo-ndk` 4.x memakai `--platform`, bukan `-p` (itu nama paket). Hasil
+lokal: `.so` 6.5 MB, llama.cpp tertaut; salin juga `libc++_shared.so` dari
+NDK ke `jniLibs/arm64-v8a/`. Tambahkan `-t armeabi-v7a` (dan build llama.cpp
+untuk ABI itu) untuk perangkat 32-bit — atau biarkan CI
+(`.github/workflows/android.yml`) yang melakukannya untuk kedua ABI.
 
 ## Fitur Utama
 
