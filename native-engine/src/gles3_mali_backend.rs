@@ -13,9 +13,12 @@ pub mod input_manager;
 pub mod gltf_parser;
 pub mod physics;
 pub mod llm;
+pub mod simd;
+pub mod render_opt;
 
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
+use render_opt::{DrawKey, SkinScratch, UniformCache};
 use performance_guard::PerformanceGuard;
 use playcanvas_core::{
     AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
@@ -89,6 +92,15 @@ impl EglContext {
 }
 
 pub struct Gles3MaliRenderer {
+    /// Buffer skinning yang dipakai ulang (nol alokasi per draw).
+    skin_scratch: SkinScratch,
+    /// Cache uniform skalar: nilai yang tidak berubah tidak dikirim ulang.
+    uniform_cache: UniformCache,
+    /// Statistik batching untuk panel performa.
+    draw_calls: u32,
+    batched_draws: u32,
+    state_switches: u32,
+    last_draw_key: Option<DrawKey>,
     gl: glow::Context, meshes: HashMap<String, GpuMesh>, textures: HashMap<String, GpuTexture>, programs: HashMap<String, GpuShaderProgram>,
     has_astc: bool, active_program: Option<glow::Program>, active_cull: Option<CullMode>, active_blend: Option<BlendType>,
     pub aspect_ratio: f32, view_proj: Mat4, cam_pos: Vec3, ambient_light: Color, primary_light: SceneLightUniform,
@@ -107,6 +119,12 @@ impl Gles3MaliRenderer {
         gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LEQUAL); gl.viewport(0, 0, egl.width as i32, egl.height as i32);
 
         Ok(Self {
+            skin_scratch: SkinScratch::default(),
+            uniform_cache: UniformCache::new(24),
+            draw_calls: 0,
+            batched_draws: 0,
+            state_switches: 0,
+            last_draw_key: None,
             gl, meshes: HashMap::new(), textures: HashMap::new(), programs: HashMap::new(), has_astc, active_program: None, active_cull: None, active_blend: None,
             aspect_ratio: egl.width as f32 / egl.height.max(1) as f32, view_proj: Mat4::IDENTITY, cam_pos: Vec3::ZERO,
             ambient_light: Color::new(0.2, 0.2, 0.25, 1.0), primary_light: SceneLightUniform::default(),
@@ -224,7 +242,8 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(c) = clear { self.gl.clear_color(c.r, c.g, c.b, c.a); self.gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT); }
             else { self.gl.clear(glow::DEPTH_BUFFER_BIT); }
         }
-        self.active_program = None; self.active_cull = None; self.active_blend = None; self.cam_pos = cam; self.ambient_light = amb; self.primary_light = light;
+        self.active_program = None; self.active_cull = None; self.active_blend = None; self.cam_pos = cam;
+        self.draw_calls = 0; self.batched_draws = 0; self.state_switches = 0; self.last_draw_key = None; self.ambient_light = amb; self.primary_light = light;
         let proj = mat4_perspective_gl(fov, self.aspect_ratio, 0.1, far);
         let view = Mat4::look_at(cam, Vec3::ZERO, Vec3::UP);
         self.view_proj = mat4_mul(&proj, &view);
@@ -243,7 +262,11 @@ impl RenderBackend for Gles3MaliRenderer {
                 match mat.blend_type { BlendType::None => self.gl.disable(glow::BLEND), BlendType::Normal => { self.gl.enable(glow::BLEND); self.gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA); }, BlendType::Additive => { self.gl.enable(glow::BLEND); self.gl.blend_func(glow::SRC_ALPHA, glow::ONE); }, BlendType::Multiply => { self.gl.enable(glow::BLEND); self.gl.blend_func(glow::DST_COLOR, glow::ZERO); } }
                 self.active_blend = Some(mat.blend_type);
             }
-            let mvp = mat4_mul(&self.view_proj, wm);
+            // MVP lewat jalur NEON (aarch64) / skalar (host) — hasil identik
+            // dengan mat4_mul referensi, diuji di simd.rs.
+            let mvp = crate::simd::mat4_mul(&self.view_proj, wm);
+            // Program berubah → cache uniform lama tidak berlaku.
+            self.uniform_cache.use_program(hash_key(&sh.name));
             if let Some(l) = &gp.u_mvp { self.gl.uniform_matrix_4_f32_slice(Some(l), false, &mvp.data); }
             if let Some(l) = &gp.u_model { self.gl.uniform_matrix_4_f32_slice(Some(l), false, &wm.data); }
             if let Some(l) = &gp.u_normal_mat { let nm = wm.normal_matrix_3x3(); self.gl.uniform_matrix_3_f32_slice(Some(l), false, &nm); }
@@ -253,8 +276,14 @@ impl RenderBackend for Gles3MaliRenderer {
                 if let Some(l) = &gp.u_diffuse_map { self.gl.uniform_1_i32(Some(l), 0); }
                 if let Some(l) = &gp.u_has_diffuse_map { self.gl.uniform_1_f32(Some(l), 1.0); }
             } else if let Some(l) = &gp.u_has_diffuse_map { self.gl.uniform_1_f32(Some(l), 0.0); }
-            if let Some(l) = &gp.u_metalness { self.gl.uniform_1_f32(Some(l), mat.metalness); }
-            if let Some(l) = &gp.u_gloss { self.gl.uniform_1_f32(Some(l), mat.gloss); }
+            // Nilai material sering sama antar-draw (avatar memakai satu
+            // material). Cache mencegah 2 panggilan driver per draw.
+            if let Some(l) = &gp.u_metalness {
+                if self.uniform_cache.changed(1, mat.metalness) { self.gl.uniform_1_f32(Some(l), mat.metalness); }
+            }
+            if let Some(l) = &gp.u_gloss {
+                if self.uniform_cache.changed(2, mat.gloss) { self.gl.uniform_1_f32(Some(l), mat.gloss); }
+            }
             if let Some(l) = &gp.u_camera_pos { self.gl.uniform_3_f32(Some(l), self.cam_pos.x, self.cam_pos.y, self.cam_pos.z); }
             if let Some(l) = &gp.u_ambient_color { self.gl.uniform_3_f32(Some(l), self.ambient_light.r, self.ambient_light.g, self.ambient_light.b); }
             if let Some(l) = &gp.u_light_pos_or_dir { let lp = self.primary_light.direction_or_pos; self.gl.uniform_3_f32(Some(l), lp.x, lp.y, lp.z); }
@@ -266,27 +295,67 @@ impl RenderBackend for Gles3MaliRenderer {
             if let Some(l) = &gp.u_fog_type { let id = match scene.fog_type { FogType::None => 0.0, FogType::Linear => 1.0, FogType::Exp => 2.0, FogType::Exp2 => 3.0 }; self.gl.uniform_1_f32(Some(l), id); }
 
             if let Some(loc) = &gp.u_skin_matrices {
-                // Slot 0..128 diisi identitas lebih dulu; slot joint nyata ditimpa.
-                // Tanpa padding ini, slot kosong berisi nol dan vertex berbobot bisa
-                // terjatuh ke origin saat ada skin matrix dengan jumlah joint < 128.
-                let mut flat_data: Vec<f32> = Vec::with_capacity(128 * 16);
-                for _ in 0..128 {
-                    flat_data.extend_from_slice(&Mat4::IDENTITY.data);
-                }
-                for (i, m) in skin_matrices.iter().enumerate().take(128) {
-                    let base = i * 16;
-                    flat_data[base..base + 16].copy_from_slice(&m.data);
-                }
-                self.gl.uniform_matrix_4_f32_slice(Some(loc), false, &flat_data);
+                // Buffer 128×16 dipakai ulang; slot joint nyata ditimpa, sisanya
+                // identitas agar vertex berbobot tidak jatuh ke origin.
+                let flat_data = self.skin_scratch.fill(skin_matrices);
+                self.gl.uniform_matrix_4_f32_slice(Some(loc), false, flat_data);
             }
 
             self.gl.bind_vertex_array(Some(gm.vao)); self.gl.draw_elements(glow::TRIANGLES, gm.index_count, gm.index_type, 0);
+            self.count_draw(DrawKey {
+                program: hash_key(&sh.name),
+                material: mat as *const _ as usize as u32,
+                mesh: hash_key(&mesh.name),
+            });
         }
     }
     fn end_pass(&mut self) {
         unsafe {
             MaliTuningProfile::apply_tbdr_optimizations(&self.gl);
         }
+    }
+}
+
+/// Hash stabil untuk nama shader/mesh (FNV-1a 32-bit). Dipakai sebagai kunci
+/// batching, bukan untuk keamanan.
+pub fn hash_key(s: &str) -> u32 {
+    let mut h: u32 = 0x811c9dc5;
+    for b in s.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    h
+}
+
+impl Gles3MaliRenderer {
+    /// Catat satu draw dan hitung seberapa efektif pengelompokannya.
+    fn count_draw(&mut self, key: DrawKey) {
+        self.draw_calls += 1;
+        if let Some(prev) = self.last_draw_key {
+            if prev == key {
+                self.batched_draws += 1;
+            } else {
+                if prev.program != key.program { self.state_switches += 1; }
+                if prev.material != key.material { self.state_switches += 1; }
+                if prev.mesh != key.mesh { self.state_switches += 1; }
+            }
+        }
+        self.last_draw_key = Some(key);
+    }
+
+    /// Statistik frame terakhir — dibaca panel performa lewat JNI.
+    pub fn draw_stats_json(&self) -> String {
+        let (hits, misses) = self.uniform_cache.stats();
+        format!(
+            "{{\"draws\":{},\"batched\":{},\"batches\":{},\"state_switches\":{},\"uniform_hits\":{},\"uniform_sent\":{},\"skin_slots\":{}}}",
+            self.draw_calls,
+            self.batched_draws,
+            self.draw_calls.saturating_sub(self.batched_draws),
+            self.state_switches,
+            hits,
+            misses,
+            self.skin_scratch.cap()
+        )
     }
 }
 
