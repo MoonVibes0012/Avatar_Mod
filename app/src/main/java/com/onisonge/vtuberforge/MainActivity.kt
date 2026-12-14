@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var fileIoBridge: FileIoBridge
     private lateinit var webViewBridge: WebViewBridge
+    private lateinit var vmcBridge: VmcBridge
     private lateinit var llmBridge: LocalLlmBridge
     private val intentIoExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "VTuberForge-IntentIO").apply { isDaemon = true }
@@ -170,6 +171,10 @@ class MainActivity : Activity() {
 
             llmBridge = LocalLlmBridge(this@MainActivity, this)
             addJavascriptInterface(llmBridge, LocalLlmBridge.BRIDGE_NAME)
+
+            // VMC/OSC butuh UDP — tidak tersedia di WebView, jadi lewat Kotlin.
+            vmcBridge = VmcBridge()
+            addJavascriptInterface(vmcBridge, VmcBridge.BRIDGE_NAME)
             addJavascriptInterface(DebugBridge(this@MainActivity), "AndroidBridge")
             addJavascriptInterface(webViewBridge, WebViewBridge.BRIDGE_NAME)
             addJavascriptInterface(JsNativeBridge(), "VtfNativeBridge")
@@ -179,8 +184,15 @@ class MainActivity : Activity() {
         }
 
         setContentView(webView)
+
+        // Fade-in halus dari splash: WebView biasanya sudah siap dalam <1 detik,
+        // jadi transisi ini menyembunyikan frame putih pertama.
+        window.decorView.alpha = 0f
+        window.decorView.animate().alpha(1f).setDuration(260L).start()
+
         webView.loadUrl(ENTRY_PAGE)
         handleIntent(intent)
+        maybeAskFirstRunPermissions()
     }
 
     private fun openNativeDocumentPicker(acceptMime: String) {
@@ -204,6 +216,26 @@ class MainActivity : Activity() {
             startActivityForResult(intent, NATIVE_PICK_REQUEST_CODE)
         } catch (e: Exception) {
             Log.e(TAG_MAIN, "Gagal membuka native document picker: ${e.message}", e)
+        }
+    }
+
+    /**
+     * Permintaan izin pertama kali: hanya kamera, dengan penjelasan.
+     * Mikrofon & penyimpanan diminta saat fiturnya benar-benar dipakai,
+     * supaya tidak ada dialog beruntun saat aplikasi dibuka.
+     */
+    private fun maybeAskFirstRunPermissions() {
+        val prefs = getSharedPreferences("vtf.prefs", MODE_PRIVATE)
+        if (prefs.getBoolean("permissions.explained", false)) return
+        if (PermissionGate.cameraGranted(this)) {
+            prefs.edit().putBoolean("permissions.explained", true).apply()
+            return
+        }
+        prefs.edit().putBoolean("permissions.explained", true).apply()
+        PermissionGate.explain(this, PermissionGate.Kind.CAMERA) {
+            PermissionGate.request(this, PermissionGate.Kind.CAMERA) { granted ->
+                Log.i(TAG_MAIN, "Izin kamera pertama kali: $granted")
+            }
         }
     }
 
@@ -522,6 +554,22 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == PermissionGate.REQ_CAMERA ||
+            requestCode == PermissionGate.REQ_MIC ||
+            requestCode == PermissionGate.REQ_STORAGE
+        ) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            PermissionGate.deliver(requestCode, granted)
+            if (!granted) {
+                Toast.makeText(
+                    this,
+                    "Izin ditolak. Fitur terkait nonaktif, aplikasi tetap bisa dipakai.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
         if (requestCode == CAMERA_PERMISSION_REQUEST_CODE) {
             val webReq = pendingWebPermissionRequest
             pendingWebPermissionRequest = null
@@ -666,6 +714,7 @@ class MainActivity : Activity() {
             webView.webViewClient = WebViewClient()
             webView.removeJavascriptInterface("AndroidBridge")
             webView.removeJavascriptInterface(WebViewBridge.BRIDGE_NAME)
+            if (::vmcBridge.isInitialized) vmcBridge.close()
             webView.removeJavascriptInterface("VtfNativeBridge")
             webView.destroy()
         }
