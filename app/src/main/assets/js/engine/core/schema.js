@@ -128,6 +128,63 @@
         return node;
     }
 
+    /**
+     * Versi `makeNode` yang menulis ke objek yang sudah ada.
+     *
+     * Kenapa: menghapus 200 node lalu undo/redo berulang membuat ratusan
+     * objek node berumur pendek. Dengan menulis ulang ke objek daur-ulang
+     * (lihat engine/core/perf.js → ObjectPool) kita memangkas alokasi pada
+     * jalur yang paling sering memicu GC di tengah drag kamera.
+     *
+     * Semua field ditimpa, dan array di-reset panjangnya, sehingga tidak ada
+     * sisa data node lama (tag, morph, parent) yang bocor ke node baru.
+     */
+    function makeNodeInto(spec, target) {
+        spec = spec || {};
+        var node = target || {};
+        node.id = spec.id || newId('node');
+        node.name = spec.name || 'Object';
+        node.type = spec.type || (spec.geometry && spec.geometry.kind) || 'group';
+        node.parent = spec.parent || null;
+        node.visible = spec.visible !== false;
+        node.locked = !!spec.locked;
+
+        node.tags = node.tags || [];
+        node.tags.length = 0;
+        (Array.isArray(spec.tags) ? spec.tags : []).forEach(function (t) { node.tags.push(t); });
+
+        node.transform = node.transform || {};
+        node.transform.position = vec3(spec.position || (spec.transform && spec.transform.position), [0, 0, 0]);
+        node.transform.rotation = vec3(spec.rotation || spec.rot || (spec.transform && spec.transform.rotation), [0, 0, 0]);
+        node.transform.scale = vec3(spec.scale || (spec.transform && spec.transform.scale), [1, 1, 1]);
+
+        node.geometry = spec.geometry || (spec.type && spec.type !== 'group'
+            ? { kind: spec.type === 'custom' ? 'custom' : spec.type, params: {} }
+            : null);
+        node.material = spec.material || null;
+
+        node.morph = node.morph || {};
+        node.morph.names = ((spec.morph && spec.morph.names) || spec.morphNames || []).slice();
+        node.morph.weights = ((spec.morph && spec.morph.weights) || spec.morphWeights || []).slice();
+
+        node.rig = spec.rig || null;
+        node.mesh = spec.mesh || null;
+        node.ext = spec.ext || {};
+
+        node.flags = node.flags || {};
+        var flags = {
+            animSpin: false,
+            animPulse: false,
+            animWobble: false,
+            isBoneHelper: false,
+            isSkinned: false,
+            isAvatarRoot: false
+        };
+        Object.assign(flags, spec.flags || {});
+        Object.assign(node.flags, flags);
+        return node;
+    }
+
     function createDocument(opts) {
         opts = opts || {};
         return {
@@ -352,6 +409,8 @@
         newId: newId,
         vec3: vec3
     };
+
+    api.makeNodeInto = makeNodeInto;
 
     if (isNode) module.exports = api;
     else {

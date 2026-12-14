@@ -15,6 +15,7 @@
     var isNode = typeof module === 'object' && module.exports;
     var Schema = isNode ? require('./schema.js') : g.VtfEngineCore.schema;
     var Geometry = isNode ? require('./geometry.js') : g.VtfEngineCore.geometry;
+    var Perf = isNode ? require('./perf.js') : (g.VtfEngineCore && g.VtfEngineCore.perf);
 
     var VALID_TYPES = ['group', 'mesh', 'bone', 'camera', 'light'];
 
@@ -31,6 +32,27 @@
         this.listeners = [];
         this._batchDepth = 0;
         this.maxNodes = 2000;
+        // Pool node: menghapus 200 objek (mis. scene.clear) lalu membangunnya
+        // kembali tidak perlu 200 objek baru. Reset hanya melepas referensi
+        // berat; isi field ditimpa total oleh Schema.makeNodeInto.
+        this.nodePool = Perf
+            ? new Perf.ObjectPool({
+                max: 128,
+                factory: function () { return {}; },
+                reset: function (n) {
+                    n.geometry = null;
+                    n.mesh = null;
+                    n.rig = null;
+                    n.material = null;
+                    n.parent = null;
+                    if (n.tags) n.tags.length = 0;
+                    if (n.morph) {
+                        if (n.morph.names) n.morph.names.length = 0;
+                        if (n.morph.weights) n.morph.weights.length = 0;
+                    }
+                }
+            })
+            : null;
     }
 
     SceneGraph.prototype.on = function (fn) {
@@ -123,7 +145,7 @@
         else if (kind === 'bone' || kind === 'humanoidBone') nodeType = 'bone';
         else if (kind === 'camera') nodeType = 'camera';
         else if (kind === 'light') nodeType = 'light';
-        var node = Schema.makeNode({
+        var draft = {
             name: name,
             type: nodeType,
             parent: spec.parent || null,
@@ -136,7 +158,13 @@
             flags: spec.flags,
             morphNames: spec.morphNames,
             morphWeights: spec.morphWeights
-        });
+        };
+
+        // Ambil objek dari pool bila tersedia (hemat alokasi saat undo/redo
+        // atau hapus-tambah berulang), lalu isi ulang seluruh fieldnya.
+        var node = this.nodePool
+            ? Schema.makeNodeInto(draft, this.nodePool.acquire())
+            : Schema.makeNode(draft);
 
         var materialId = null;
         if (spec.material && typeof spec.material === 'object') {
@@ -284,6 +312,11 @@
         removed.forEach(function (n) {
             if (self.adapter && self.adapter.onNodeRemoved) self.adapter.onNodeRemoved(n.id, n);
         });
+        // Kembalikan objek node ke pool (kecuali pemanggil masih butuh
+        // referensinya, mis. untuk toast/undo diff).
+        if (this.nodePool && opts.keepRefs !== true) {
+            removed.forEach(function (n) { self.nodePool.release(n); });
+        }
         this.emit('remove', removed);
         this.recordUndo('remove:' + node.name);
         return true;

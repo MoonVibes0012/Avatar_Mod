@@ -576,12 +576,45 @@
         return Object.prototype.hasOwnProperty.call(SPECS, kind);
     }
 
-    function build(kind, params) {
+    // Cache geometri: slider radius/segmen memicu build puluhan kali per detik.
+    // Untuk sphere 64×32 (≈2.000 vertex) itu ~100 MB alokasi per detik tanpa
+    // cache. Kunci = kind + parameter yang dibulatkan, sehingga kembali ke
+    // nilai sebelumnya langsung memakai buffer yang sudah ada.
+    var Perf = isNode ? require('./perf.js') : (g.VtfEngineCore && g.VtfEngineCore.perf);
+    var geoCache = null;
+
+    function cache() {
+        if (!Perf) return null;
+        if (!geoCache) geoCache = new Perf.GeometryCache({ maxBytes: 24 * 1024 * 1024, maxEntries: 160 });
+        return geoCache;
+    }
+
+    function rawBuild(kind, params) {
         var spec = SPECS[kind];
         if (!spec) throw new Error('Primitif tidak dikenal: ' + kind);
         var geo = spec.fn(params || {});
         geo.kind = kind;
         return geo;
+    }
+
+    function build(kind, params) {
+        if (!SPECS[kind]) throw new Error('Primitif tidak dikenal: ' + kind);
+        var c = cache();
+        return c ? c.get(kind, params || {}, rawBuild) : rawBuild(kind, params);
+    }
+
+    function cacheStats() {
+        var c = cache();
+        return c ? c.stats() : { entries: 0, bytes: 0, hits: 0, misses: 0, hitRate: 0 };
+    }
+
+    function clearCache() {
+        if (geoCache) geoCache.clear();
+    }
+
+    function setCacheEnabled(on) {
+        var c = cache();
+        if (c) c.enabled = !!on;
     }
 
     function describe() {
@@ -594,6 +627,9 @@
     var api = {
         LIMITS: LIMITS,
         build: build,
+        cacheStats: cacheStats,
+        clearCache: clearCache,
+        setCacheEnabled: setCacheEnabled,
         describe: describe,
         kindExists: kindExists,
         box: box,
