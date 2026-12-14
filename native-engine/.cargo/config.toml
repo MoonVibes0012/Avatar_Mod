@@ -1,0 +1,23 @@
+# ============================================================================
+# Target flags ARM — NEON wajib untuk avatar 60fps & inferensi LLM
+# ============================================================================
+# Android 64-bit: NEON + fp-armv8 selalu tersedia (ARMv8-A mewajibkannya).
+# `-C target-cpu=generic` membuat rustc tidak memakai instruksi host.
+[target.aarch64-linux-android]
+rustflags = [
+  "-C", "target-feature=+neon,+fp-armv8,+dotprod",
+  "-C", "link-arg=-Wl,--gc-sections",
+  "-C", "link-arg=-Wl,--exclude-libs,ALL",
+]
+
+# Android 32-bit: NEON opsional di ARMv7, tapi semua perangkat target
+# (minSdk 26) mendukungnya. cortex-a53 = baseline realistis.
+[target.armv7-linux-androideabi]
+rustflags = [
+  "-C", "target-cpu=cortex-a53",
+  "-C", "target-feature=+neon,+vfp4",
+  "-C", "link-arg=-Wl,--gc-sections",
+]
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]
