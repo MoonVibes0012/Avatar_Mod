@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gradient gelap dengan sentuhan ungu/fuchsia, senada dengan UI editor. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:startColor="#FF12061C"
+        android:centerColor="#FF09090B"
+        android:endColor="#FF09090B"
+        android:type="linear" />
+</shape>
