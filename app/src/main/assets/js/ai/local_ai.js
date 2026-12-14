@@ -289,6 +289,8 @@
     var provider = detectProvider();
 
     // Prompt untuk provider LLM: minta keluaran JSON tool-call (format MCP).
+    // Sejak 2.1.1 prompt ini hanya dipakai sebagai cadangan; jalur utama
+    // memakai ToolCallEngine yang menyuntikkan skema + GBNF grammar.
     function systemPrompt() {
         var names = (window.VtfMcp ? window.VtfMcp.listTools() : []).map(function (t) { return t.name; }).join(', ');
         var skillBlock = (window.VtfSkills && window.VtfSkills.promptBlock)
@@ -299,34 +301,121 @@
             ' Jangan mengarang tool. Bahasa balasan: Indonesia singkat.';
     }
 
-    async function askLlm(text) {
-        var raw = null;
+    // ------------------------------------------------------------ guardrails
+
+    var breaker = (window.VtfEscalation && window.VtfEscalation.CircuitBreaker)
+        ? new window.VtfEscalation.CircuitBreaker({ threshold: 3, cooldownMs: 60000 })
+        : null;
+
+    function guardPrefs() {
+        if (window.VtfAiModels && typeof window.VtfAiModels.guard === 'function') {
+            return window.VtfAiModels.guard();
+        }
+        return { strict: true, toolMode: 'auto', thinking: 'auto', thinkBudget: 192, maxRetry: 2, repeat: 1.12 };
+    }
+
+    function perfPrefs() {
+        if (window.VtfAiModels && typeof window.VtfAiModels.perf === 'function') {
+            return window.VtfAiModels.perf();
+        }
+        return { flash_attn: true, kv: 'q8_0' };
+    }
+
+    function toolsForAi() {
+        if (!window.VtfMcp || !window.VtfMcp.listTools || !window.VtfToolCall) return [];
+        try { return window.VtfToolCall.fromMcp(window.VtfMcp.listTools()); } catch (e) { return []; }
+    }
+
+    /** Satu pintu generasi: selalu lewat VtfLlm (native) atau API browser. */
+    async function generate(req) {
+        var prefs = guardPrefs();
+        var perf = perfPrefs();
+        var prompt = req.system ? (req.system + '\n\n' + req.prompt) : req.prompt;
+        if (provider === 'native-llm' && window.VtfLlm && window.VtfLlm.available()) {
+            var r = await window.VtfLlm.generate(prompt, {
+                max_tokens: req.max_tokens || 256,
+                temperature: req.temperature == null ? 0.4 : req.temperature,
+                repeat_penalty: prefs.repeat || 1.12,
+                grammar: req.grammar,
+                stop: req.stop,
+                flash_attn: perf.flash_attn,
+                type_k: perf.kv,
+                type_v: perf.kv
+            });
+            return { ok: !!(r && r.ok), text: (r && r.text) || '', error: r && r.error, tokens: r && r.tokens };
+        }
         if (provider === 'browser-llm') {
             try {
                 var cap = await window.ai.languageModel.capabilities();
                 if (cap && cap.available !== 'no') {
-                    var session = await window.ai.languageModel.create({ systemPrompt: systemPrompt() });
-                    raw = await session.prompt(text);
+                    var session = await window.ai.languageModel.create({ systemPrompt: req.system || '' });
+                    var text = await session.prompt(req.prompt);
+                    return { ok: true, text: String(text || '') };
                 }
-            } catch (e) { raw = null; }
-        } else if (provider === 'native-llm') {
-            try {
-                if (window.VtfLlm && window.VtfLlm.available()) {
-                    var r = await window.VtfLlm.generate(systemPrompt() + '\nUSER: ' + text, { max_tokens: 320, temperature: 0.4 });
-                    raw = r && r.ok ? r.text : null;
-                } else if (window.VtfNativeBridge && typeof window.VtfNativeBridge.localLlm === 'function') {
-                    raw = await window.VtfNativeBridge.localLlm(systemPrompt() + '\nUSER: ' + text);
-                }
-            } catch (e) { raw = null; }
+            } catch (e) {
+                return { ok: false, error: String(e && e.message || e) };
+            }
         }
-        if (!raw) return null;
+        return { ok: false, error: 'tidak ada backend LLM' };
+    }
+
+    /**
+     * Jalur utama LLM: ToolCallEngine (native/forced + grammar + retry) →
+     * ThinkingEngine (opsional) → Guardrails (repair, loop, breaker).
+     * @returns {Promise<{calls:Array, reply:string, think:string, meta:object}|null>}
+     */
+    async function askLlm(text) {
+        if (!window.VtfToolCall) return null;
+        if (breaker && breaker.isOpen()) return null;
+
+        var prefs = guardPrefs();
+        var tools = toolsForAi();
+        var modelInfo = { name: currentModelName(), tools: undefined };
+        var res = await window.VtfToolCall.execute({
+            prompt: text,
+            tools: tools,
+            mode: prefs.toolMode || 'auto',
+            thinking: prefs.thinking || 'off',
+            thinkBudget: prefs.thinkBudget,
+            maxRetry: prefs.strict ? (prefs.maxRetry == null ? 2 : prefs.maxRetry) : 0,
+            model: modelInfo,
+            generate: generate,
+            nluFallback: function (t) { return plan(t); }
+        });
+
+        if (res && res.ok) {
+            if (breaker) breaker.recordSuccess();
+            return {
+                calls: res.calls || [],
+                reply: res.reply || '',
+                think: res.think || '',
+                meta: {
+                    mode: res.mode,
+                    attempts: (res.attempts || []).length,
+                    repaired: res.repaired,
+                    thinkMode: prefs.thinking,
+                    level: res.mode === 'nlu' ? 'NLU' : 'LLM'
+                }
+            };
+        }
+        if (breaker) {
+            var opened = breaker.recordFailure(res && res.error);
+            if (opened) {
+                if (window.VtfMotion && window.VtfMotion.toast) {
+                    window.VtfMotion.toast('AI Lokal sibuk, pakai NLU');
+                }
+            }
+        }
+        return null;
+    }
+
+    function currentModelName() {
         try {
-            var jsonText = String(raw).replace(/^[^{]*/, '').replace(/[^}]*$/, '');
-            var parsed = JSON.parse(jsonText);
-            return { reply: parsed.reply || '', calls: Array.isArray(parsed.calls) ? parsed.calls : [] };
-        } catch (e) {
-            return { reply: String(raw).slice(0, 400), calls: [] };
-        }
+            if (window.VtfAiModels && typeof window.VtfAiModels.modelName === 'function') {
+                return window.VtfAiModels.modelName() || '';
+            }
+        } catch (e) { /* diabaikan */ }
+        return '';
     }
 
     // ------------------------------------------------------------------ chat
@@ -345,22 +434,28 @@
 
         var steps = [];
         var replyText = '';
+        var think = '', thinkMeta = null;
 
-        // 1) LLM (bila ada) untuk niat kompleks
+        // 1) LLM (bila ada) untuk niat yang tidak dikenali NLU dengan yakin
         var llm = null;
         if (provider !== 'nlu') {
-            var looksComplex = clean.split(/\s+/).length > 7 && plan(clean).length === 0;
-            if (looksComplex) llm = await askLlm(clean);
+            var nluGuess = plan(clean);
+            var looksComplex = clean.split(/\s+/).length > 7 && nluGuess.length === 0;
+            if (looksComplex || guardPrefs().toolMode === 'forced') llm = await askLlm(clean);
         }
 
         if (llm && llm.calls && llm.calls.length) {
             replyText = llm.reply || '';
+            think = llm.think || '';
+            thinkMeta = llm.meta || null;
             var res = await runPlan(llm.calls.map(function (c) { return { name: c.name, args: c.args || {}, fromLlm: true }; }), function (s) {
                 steps.push(s); if (onStep) onStep(s);
             });
             if (!replyText) replyText = summarize(res);
         } else if (llm && llm.reply && !llm.calls.length) {
             replyText = llm.reply;
+            think = llm.think || '';
+            thinkMeta = llm.meta || null;
         } else {
             // 2) NLU bawaan
             var segments = clean.split(/\s*(?:,|;|\blalu\b|\bkemudian\b|\bthen\b|\bdan juga\b)\s*/i).filter(Boolean);
@@ -377,7 +472,7 @@
         }
 
         history.push({ role: 'assistant', text: replyText });
-        return { reply: replyText, steps: steps };
+        return { reply: replyText, steps: steps, think: think, thinkMeta: thinkMeta };
     }
 
     function summarize(out) {
@@ -414,6 +509,21 @@
         history: function () { return history.slice(); },
         runPlan: runPlan,
         skills: function () { return window.VtfSkills ? window.VtfSkills.describe() : { count: 0 }; },
+        // --- status guardrails untuk panel Pengaturan
+        health: function () {
+            return breaker
+                ? {
+                    failures: breaker.failures,
+                    successes: breaker.successes,
+                    failureRate: breaker.failureRate(),
+                    open: breaker.isOpen(),
+                    remainingMs: breaker.remainingMs(),
+                    reason: breaker.reason
+                }
+                : { failures: 0, successes: 0, failureRate: 0, open: false, remainingMs: 0, reason: '' };
+        },
+        resetBreaker: function () { if (breaker) breaker.reset(); },
+        askLlm: askLlm,
         clear: function () { history = []; }
     };
 

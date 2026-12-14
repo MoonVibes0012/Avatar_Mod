@@ -137,8 +137,27 @@
     function addUser(t) { return addMsg('user', t); }
     function addSys(t) { return addMsg('sys', t); }
 
-    function addTool(step) {
-        var d = document.createElement('div');
+    /**
+     * Panel "🧠 Proses Berpikir" — collapsible, tertutup secara default supaya
+     * jawaban utama tetap jadi fokus. Isinya blok <think> dari model.
+     */
+    function addThink(text, meta) {
+        if (!text || !String(text).trim()) return null;
+        var d = document.createElement('details');
+        d.className = 'vtf-think';
+        var tags = [];
+        if (meta && meta.mode) tags.push(meta.mode === 'always' ? 'dipaksa' : 'otomatis');
+        if (meta && meta.tokens) tags.push(meta.tokens + ' token');
+        if (meta && meta.retried) tags.push('percobaan ke-' + meta.retried);
+        var esc = window.escapeHtml || function (s) { return String(s); };
+        d.innerHTML = '<summary>🧠 Proses Berpikir' +
+            (tags.length ? ' <span class="t">' + esc(tags.join(' · ')) + '</span>' : '') +
+            '</summary><pre>' + esc(String(text).trim()) + '</pre>';
+        logEl.appendChild(d);
+        scrollDown();
+        return d;
+    }
+    function addTool(step) {        var d = document.createElement('div');
         d.className = 'vtf-tool';
         var ok = !step.error;
         d.innerHTML = '<span class="' + (ok ? 'n' : 'n') + '">' + (ok ? '✓' : '⚠') + ' ' +
@@ -188,8 +207,9 @@
                 showTyping(true);
             });
             showTyping(false);
-            // Hindari balasan ganda bila teks balasan sama dengan kartu tool terakhir.
             if (res.reply && res.reply.trim() !== lastStepText.trim()) addBot(res.reply);
+            // Transparansi: bila model berpikir, tampilkan panelnya (tertutup).
+            if (res.think) addThink(res.think, res.thinkMeta);
         } catch (err) {
             showTyping(false);
             addBot('⚠ ' + (err.message || err));
