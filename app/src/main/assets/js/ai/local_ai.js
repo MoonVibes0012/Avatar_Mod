@@ -73,11 +73,12 @@
     // ------------------------------------------------------------ NLU plan
 
     /**
-     * Mengubah satu kalimat menjadi daftar pemanggilan tool.
+     * NLU legacy (cadangan). Dipakai hanya bila Skill Registry tidak yakin,
+     * misalnya sapaan, bantuan panjang, dan perintah gabungan khusus.
      * @param {string} raw
      * @returns {Array<{name:string,args:object}>}
      */
-    function plan(raw) {
+    function legacyPlan(raw) {
         var s = ' ' + String(raw || '').toLowerCase().replace(/\s+/g, ' ') + ' ';
         var calls = [];
         var t = pickType(s);
@@ -224,6 +225,23 @@
         return [];
     }
 
+    /**
+     * Jalur utama: Skill Registry (js/ai/llm_skills.js). Registry memberi
+     * argumen terstruktur + satu skill per niat, sehingga lebih tahan variasi
+     * kalimat dibanding regex legacy. Legacy tetap dipakai untuk sapaan,
+     * bantuan, dan perintah yang memang tidak punya skill.
+     */
+    function plan(raw) {
+        var text = String(raw || '');
+        if (window.VtfSkills && typeof window.VtfSkills.plan === 'function') {
+            try {
+                var calls = window.VtfSkills.plan(text);
+                if (calls && calls.length) return calls;
+            } catch (e) { /* jatuh ke legacy */ }
+        }
+        return legacyPlan(text);
+    }
+
     // ------------------------------------------------------------ executor
 
     async function runPlan(calls, onStep) {
@@ -232,6 +250,12 @@
             var c = calls[i];
             if (c.name === '__reply') {
                 out.push({ name: null, text: c.args.text });
+                continue;
+            }
+            if (c.name === '__skill' && window.VtfSkills) {
+                var sr = await window.VtfSkills.run(c.args.id, c.args.args || {}, {});
+                out.push({ name: c.args.id, args: c.args.args, text: sr.text, error: !sr.ok });
+                if (typeof onStep === 'function') onStep({ name: c.args.id, text: sr.text, error: !sr.ok });
                 continue;
             }
             var res;
@@ -267,8 +291,12 @@
     // Prompt untuk provider LLM: minta keluaran JSON tool-call (format MCP).
     function systemPrompt() {
         var names = (window.VtfMcp ? window.VtfMcp.listTools() : []).map(function (t) { return t.name; }).join(', ');
+        var skillBlock = (window.VtfSkills && window.VtfSkills.promptBlock)
+            ? '\n' + window.VtfSkills.promptBlock(24)
+            : '';
         return 'Kamu asisten editor avatar offline. Balas HANYA JSON: {"reply":"...","calls":[{"name":"tool","args":{}}]}. ' +
-            'Tool yang tersedia: ' + names + '. Jangan mengarang tool. Bahasa balasan: Indonesia singkat.';
+            'Tool yang tersedia: ' + names + '.' + skillBlock +
+            ' Jangan mengarang tool. Bahasa balasan: Indonesia singkat.';
     }
 
     async function askLlm(text) {
@@ -385,6 +413,7 @@
         },
         history: function () { return history.slice(); },
         runPlan: runPlan,
+        skills: function () { return window.VtfSkills ? window.VtfSkills.describe() : { count: 0 }; },
         clear: function () { history = []; }
     };
 

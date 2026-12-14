@@ -28,6 +28,16 @@
     var rpcId = 0;
     var listeners = [];
 
+    // Status fitur streaming/animasi (dipakai tool 2.1)
+    var vmcSender = null;
+    var vmcState = { running: false };
+    var actionMixer = null;
+    var mixerTimer = null;
+    var lipSync = null;
+    var lipTimer = null;
+    var gestureRec = null;
+    var gestureTimer = null;
+
     // ------------------------------------------------------------------ util
 
     function status(msg) {
@@ -677,6 +687,209 @@
         return ok('Menu perintah dibuka (' + count + ' aksi tersedia)' + (q ? ' · filter: ' + q : '') + '.', { opened: true, count: count });
     });
 
+    /* --- Fitur VTuber 2.1 (stage, VMC, mixer, lip-sync, gestur) -------- */
+
+    tool('stage.build', {
+        title: 'Bangun panggung', group: 'stage',
+        description: 'Membuat panggung siap pakai: studio | void | room | concert. ' +
+            'Objek diberi tag "stage" agar bisa dihapus lewat stage.clear.',
+        inputSchema: {
+            type: 'object',
+            properties: { preset: { type: 'string' }, replace: { type: 'boolean' } },
+            required: ['preset']
+        }
+    }, function (a) {
+        if (typeof window.addObj !== 'function') return fail('addObj() tidak tersedia.');
+        var presets = window.VtfStage && window.VtfStage.PRESETS;
+        if (!presets) return fail('Stage Builder belum dimuat.');
+        var preset = presets[a.preset];
+        if (!preset) return fail('Preset tidak dikenal: ' + a.preset + ' (studio|void|room|concert)');
+        if (a.replace !== false && typeof window.VtfStage.clear === 'function') {
+            // bersihkan lewat engine (objek stage dari sesi sebelumnya)
+            try { if (window.VtfEngine) window.VtfStage.clear(window.VtfEngine); } catch (e) {}
+        }
+        var made = [];
+        var skipped = [];
+        preset.build().forEach(function (spec) {
+            var kind = spec.kind;
+            var okKinds = { box: 1, sphere: 1, capsule: 1, cylinder: 1, plane: 1 };
+            if (!okKinds[kind]) { skipped.push(spec.name); return; }
+            var e = window.addObj(kind, spec.name);
+            if (!e) { skipped.push(spec.name); return; }
+            if (spec.position) e.setPosition(spec.position[0], spec.position[1], spec.position[2]);
+            if (spec.rotation) e.setEulerAngles(spec.rotation[0], spec.rotation[1], spec.rotation[2]);
+            if (spec.scale) e.setLocalScale(spec.scale[0], spec.scale[1], spec.scale[2]);
+            if (spec.color && e.render && e.render.material && window.pc) {
+                try {
+                    e.render.material.diffuse = new pc.Color(spec.color[0], spec.color[1], spec.color[2]);
+                    e.render.material.update();
+                } catch (err) {}
+            }
+            e.__vtfStage = true;
+            made.push(e.name);
+        });
+        snapshot();
+        if (typeof window.updateTree === 'function') window.updateTree();
+        return ok(made.length + ' objek panggung dibuat' + (skipped.length ? ' (' + skipped.length + ' dilewati: bentuk belum didukung)' : '') + '.',
+            { made: made, skipped: skipped });
+    });
+
+    tool('vmc.control', {
+        title: 'VMC Protocol', group: 'stream',
+        description: 'Mengaktifkan/mematikan pengiriman pose ke VSeeFace/Unity lewat VMC (UDP 39539).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                action: { type: 'string', enum: ['start', 'stop', 'status'] },
+                host: { type: 'string' }, port: { type: 'number' }
+            }
+        }
+    }, function (a) {
+        if (!window.VtfVmc) return fail('Modul VMC belum dimuat.');
+        var action = a.action || 'start';
+        if (action === 'status') {
+            return ok(vmcState.running ? 'VMC aktif → ' + vmcState.host + ':' + vmcState.port : 'VMC tidak aktif.', vmcState);
+        }
+        if (action === 'stop') {
+            if (vmcSender) vmcSender.stop();
+            vmcState = { running: false };
+            return ok('VMC dihentikan.');
+        }
+        if (!window.VtfEngine) return fail('Engine belum siap.');
+        if (!vmcSender) vmcSender = window.VtfVmc.create({ engine: window.VtfEngine });
+        var res = vmcSender.start({ host: a.host, port: a.port });
+        vmcState = res.ok
+            ? { running: true, mode: res.mode, host: res.host, port: res.port }
+            : { running: false, error: res.error };
+        return res.ok ? ok('VMC aktif (' + res.mode + ') → ' + res.host + ':' + res.port, vmcState)
+            : fail(res.error);
+    });
+
+    tool('mixer.control', {
+        title: 'Mixer animasi', group: 'anim',
+        description: 'Memutar layer prosedural (idle | breath | sway) pada node, atau stop/list.',
+        inputSchema: {
+            type: 'object',
+            properties: { action: { type: 'string' }, clip: { type: 'string' }, target: { type: 'string' } }
+        }
+    }, function (a) {
+        if (!window.VtfEngine || !window.VtfAnimation) return fail('Mixer belum dimuat.');
+        if (!actionMixer) actionMixer = window.VtfAnimation.createMixer(window.VtfEngine);
+        var action = (a.action || 'list').toLowerCase();
+        if (action === 'list') return ok('Layer: ' + Object.keys(actionMixer.procedural || {}).join(', ') || 'belum ada layer.');
+        if (action === 'stop') { actionMixer.stopAll(); if (actionMixer.procedural) actionMixer.procedural = {}; return ok('Mixer dihentikan.'); }
+        var target = a.target || (window.VtfEngine.scene.list()[0] && window.VtfEngine.scene.list()[0].name);
+        if (!target) return fail('Scene kosong.');
+        var clip = (a.clip || 'idle').toLowerCase();
+        var layer = clip === 'sway' ? window.VtfAnimation.Mixer.proceduralSway(target, {})
+            : window.VtfAnimation.Mixer.proceduralBreath(target, {});
+        actionMixer.addProceduralLayer(clip, layer, 1);
+        if (!mixerTimer) mixerTimer = setInterval(function () { actionMixer.update(1 / 30); }, 33);
+        return ok('Layer "' + clip + '" aktif pada ' + target + '.');
+    });
+
+    tool('lipsync.speak', {
+        title: 'Lip-sync', group: 'anim',
+        description: 'Menggerakkan mulut avatar sesuai teks (viseme offline).',
+        inputSchema: {
+            type: 'object',
+            properties: { text: { type: 'string' }, speed: { type: 'number' } },
+            required: ['text']
+        }
+    }, function (a) {
+        var LS = window.VtfLipSync;
+        if (!LS) return fail('Modul lip-sync belum dimuat.');
+        if (!lipSync) lipSync = LS.create({ engine: window.VtfEngine });
+        var info = lipSync.speak(String(a.text || ''), { speed: a.speed || 1 });
+        if (lipTimer) clearInterval(lipTimer);
+        lipTimer = setInterval(function () {
+            lipSync.update(1 / 30);
+            var applied = lipSync.apply(window.VtfEngine);
+            if (info.visemes === 0 || (lipSync.done() && lipSync.open < 0.01)) clearInterval(lipTimer);
+            void applied;
+        }, 33);
+        return ok('Mengucapkan ' + info.visemes + ' viseme (~' + info.seconds + ' detik).', info);
+    });
+
+    tool('gesture.control', {
+        title: 'Pengenal gestur', group: 'tracking',
+        description: 'Menyalakan/mematikan pengenal gestur dari data FaceTracking (nod, wave, wink, dst).',
+        inputSchema: { type: 'object', properties: { action: { type: 'string' } } }
+    }, function (a) {
+        if (!window.VtfGestures) return fail('Modul gestur belum dimuat.');
+        var start = (a.action || 'start') !== 'stop';
+        if (!gestureRec) gestureRec = window.VtfGestures.create({ cooldown: 900 });
+        if (start) {
+            if (!gestureRec.__wired) {
+                gestureRec.on(function (ev) { window.vtfNotify('Gestur: ' + ev.name); });
+                gestureRec.__wired = true;
+            }
+            if (!gestureTimer) {
+                gestureTimer = setInterval(function () {
+                    var f = window.FaceTracking && window.FaceTracking.lastFrame ? window.FaceTracking.lastFrame() : null;
+                    if (f) gestureRec.push(f);
+                }, 50);
+            }
+            return ok('Pengenal gestur aktif (' + window.VtfGestures.GESTURES.join(', ') + ').');
+        }
+        if (gestureTimer) { clearInterval(gestureTimer); gestureTimer = null; }
+        return ok('Pengenal gestur dimatikan.');
+    });
+
+    tool('skills.list', {
+        title: 'Daftar skill AI', group: 'ai', readOnly: true,
+        description: 'Menampilkan 30+ skill NLU yang bisa dipanggil chat dan agen.',
+        inputSchema: { type: 'object', properties: { group: { type: 'string' } } }
+    }, function (a) {
+        if (!window.VtfSkills) return fail('Skill Registry belum dimuat.');
+        var d = window.VtfSkills.describe();
+        var rows = (a.group ? window.VtfSkills.list(a.group) : d.skills);
+        return ok(d.count + ' skill dalam ' + Object.keys(d.groups).length + ' grup.', {
+            count: d.count, groups: d.groups, skills: rows
+        });
+    });
+
+    tool('skills.run', {
+        title: 'Jalankan skill', group: 'ai',
+        description: 'Menjalankan skill berdasarkan id (lihat skills.list).',
+        inputSchema: {
+            type: 'object',
+            properties: { id: { type: 'string' }, args: { type: 'object' } },
+            required: ['id']
+        }
+    }, function (a) {
+        if (!window.VtfSkills) return fail('Skill Registry belum dimuat.');
+        var sk = window.VtfSkills.get(a.id);
+        if (!sk) return fail('Skill tidak dikenal: ' + a.id);
+        if (!sk.tool) {
+            var meta = window.VtfSkills.plan(a.id);
+            void meta;
+        }
+        // Jalankan sinkron lewat tool MCP yang dipetakan skill.
+        if (!sk.tool) {
+            var r0 = window.VtfSkills.SKILLS.filter(function (x) { return x.id === a.id; })[0];
+            if (r0 && r0.run) {
+                var out0 = r0.run(a.args || {}, {});
+                return ok(out0.text || 'OK');
+            }
+            return fail('Skill ini tidak punya tool.');
+        }
+        var t = tools[sk.tool];
+        if (!t) return fail('Tool "' + sk.tool + '" tidak tersedia di editor.');
+        var res = t.handler(a.args || {});
+        return res;
+    });
+
+    tool('skills.manager', {
+        title: 'Skill Manager', group: 'ai',
+        description: 'Membuka panel Skill Manager (cari, aktif/nonaktif, uji skill).',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        if (!window.VtfSkillManager) return fail('Skill Manager belum dimuat.');
+        window.VtfSkillManager.open();
+        return ok('Skill Manager dibuka.');
+    });
+
     tool('mcp.import_manifest', {
         title: 'Impor tool MCP', group: 'mcp',
         description: 'Mengimpor manifest tool JSON. Setiap tool memakai "action" yang sudah ada di editor.',
@@ -696,7 +909,10 @@
         'scene.create': 'scene.create', 'scene.select': 'scene.select', 'scene.delete': 'scene.delete',
         'transform.set': 'transform.set', 'transform.nudge': 'transform.nudge', 'material.set': 'material.set',
         'camera.focus': 'camera.focus', 'avatar.expression': 'avatar.expression', 'anim.procedural': 'anim.procedural',
-        'edit.mode': 'edit.mode', 'project.health': 'project.health', 'export.png': 'export.png'
+        'edit.mode': 'edit.mode', 'project.health': 'project.health', 'export.png': 'export.png',
+        'stage.build': 'stage.build', 'vmc.control': 'vmc.control', 'mixer.control': 'mixer.control',
+        'lipsync.speak': 'lipsync.speak', 'gesture.control': 'gesture.control',
+        'skills.manager': 'skills.manager'
     };
 
     function importManifest(manifest, replace) {
