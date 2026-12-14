@@ -8,4 +8,13 @@
         <item name="android:statusBarColor">#FF09090B</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+
+    <!-- Splash: latar gradient, tanpa action bar, status bar transparan. -->
+    <style name="SplashTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_bg</item>
+        <item name="android:statusBarColor">#FF09090B</item>
+        <item name="android:navigationBarColor">#FF09090B</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>
