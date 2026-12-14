@@ -24,6 +24,22 @@
     }
 
     function vec3(v, dflt) {
+        // Warna hex (#rrggbb / #rgb) dipakai di seluruh API publik (skill, MCP,
+        // CLI). Dulu string diabaikan diam-diam sehingga objek tampil ungu
+        // default — bug yang sulit dilihat karena tidak ada error.
+        if (typeof v === 'string') {
+            var hex = v.trim().replace(/^#/, '');
+            if (/^[0-9a-f]{3}$/i.test(hex)) {
+                hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+            }
+            if (/^[0-9a-f]{6}$/i.test(hex)) {
+                return [
+                    parseInt(hex.slice(0, 2), 16) / 255,
+                    parseInt(hex.slice(2, 4), 16) / 255,
+                    parseInt(hex.slice(4, 6), 16) / 255,
+                ];
+            }
+        }
         if (Array.isArray(v) && v.length >= 3) {
             return [num(v[0], dflt[0]), num(v[1], dflt[1]), num(v[2], dflt[2])];
         }

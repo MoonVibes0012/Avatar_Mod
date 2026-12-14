@@ -51,7 +51,9 @@
         }
         this.stack.push(snap);
         this.labels.push(label || 'edit');
-        if (this.stack.length > this.limit) {
+        // Batas stack dijamin dengan while: dulu `if` membuat stack bisa
+        // melebihi limit satu entri setiap kali commit beruntun.
+        while (this.stack.length > Math.max(2, this.limit)) {
             this.stack.shift();
             this.labels.shift();
         }

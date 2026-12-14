@@ -62,15 +62,40 @@
         };
 
         /**
-         * Eksekusi ekspresi JS terhadap engine — dipakai MCP `engine.evaluate`.
-         * Tidak ada akses require/process/fs: hanya API scene.
+         * Eksekusi ekspresi JS terhadap engine — dipakai MCP `engine.evaluate`
+         * dan `engine.execute_script`.
+         *
+         * Hardening 2.1: skrip hanya mendapat API scene. Identifier yang bisa
+         * dipakai untuk keluar dari sandbox (globalThis, process, require,
+         * Function, eval, __proto__, constructor) ditolak SEBELUM kompilasi,
+         * bukan sesudah. `audit` menyimpan 200 panggilan terakhir supaya agen
+         * bisa ditelusuri saat ada perubahan scene yang tidak diinginkan.
          */
-        engine.evaluate = function (code, ctx) {
+        var BLOCKED = [
+            /\bglobalThis\b/, /\bwindow\b/, /\bself\b/, /\bdocument\b/,
+            /\bprocess\b/, /\brequire\b/, /\bmodule\b/, /\bexports\b/,
+            /\bFunction\s*\(/, /\beval\s*\(/, /\bimport\s*\(/,
+            /\b__proto__\b/, /\bconstructor\b/, /\bprototype\b/,
+            /\bWebSocket\b/, /\bfetch\s*\(/, /\bXMLHttpRequest\b/
+        ];
+        engine.audit = [];
+
+        engine.evaluate = function (code, ctx, opts) {
+            opts = opts || {};
             if (typeof code !== 'string' || !code.trim()) {
                 throw new Error('evaluate: kode kosong');
             }
             if (code.length > 20000) {
                 throw new Error('evaluate: kode terlalu panjang (maks 20k karakter)');
+            }
+            for (var b = 0; b < BLOCKED.length; b++) {
+                if (BLOCKED[b].test(code)) {
+                    return {
+                        ok: false,
+                        error: 'SandboxError: identifier terlarang (' + BLOCKED[b].source + ')',
+                        logs: []
+                    };
+                }
             }
             var logs = [];
             var fakeConsole = {
@@ -88,6 +113,8 @@
             } catch (e) {
                 return { ok: false, error: 'SyntaxError: ' + e.message, logs: logs };
             }
+            var before = opts.dryRun ? engine.scene.snapshot() : null;
+            var started = Date.now();
             try {
                 var result = fn(
                     engine.scene,
@@ -100,15 +127,40 @@
                     fakeConsole,
                     ctx || {}
                 );
-                return {
+                var payload = {
                     ok: true,
                     result: sanitize(result),
                     logs: logs,
-                    stats: engine.scene.stats()
+                    stats: engine.scene.stats(),
+                    ms: Date.now() - started
                 };
+                if (before) {
+                    engine.scene.restoreRaw(before);
+                    payload.dryRun = true;
+                }
+                recordAudit(code, payload);
+                return payload;
             } catch (e) {
-                return { ok: false, error: (e && e.message) || String(e), code: e && e.code, logs: logs };
+                if (before) engine.scene.restoreRaw(before);
+                var fail = { ok: false, error: (e && e.message) || String(e), code: e && e.code, logs: logs };
+                recordAudit(code, fail);
+                return fail;
             }
+        };
+
+        function recordAudit(code, payload) {
+            engine.audit.push({
+                at: new Date().toISOString(),
+                chars: code.length,
+                head: code.slice(0, 120),
+                ok: !!payload.ok
+            });
+            if (engine.audit.length > 200) engine.audit.shift();
+        }
+
+        /** Alias eksplisit untuk agen (MCP `engine.execute_script`). */
+        engine.execute_script = function (code, ctx, opts) {
+            return engine.evaluate(code, ctx, opts);
         };
 
         /** Ringkasan untuk agen AI: apa yang bisa dilakukan tanpa membaca kode. */

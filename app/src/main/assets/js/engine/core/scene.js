@@ -116,9 +116,16 @@
         }
 
         var name = spec.name || this.suggestName(kind || 'Object');
+        // Bug fix: primitif rig dulu dipaksa menjadi `type:'mesh'`, sehingga
+        // mode Bone di UI tidak menemukan satu bone pun.
+        var nodeType = 'mesh';
+        if (kind === 'group') nodeType = 'group';
+        else if (kind === 'bone' || kind === 'humanoidBone') nodeType = 'bone';
+        else if (kind === 'camera') nodeType = 'camera';
+        else if (kind === 'light') nodeType = 'light';
         var node = Schema.makeNode({
             name: name,
-            type: kind === 'group' ? 'group' : (kind === 'custom' ? 'mesh' : 'mesh'),
+            type: nodeType,
             parent: spec.parent || null,
             position: spec.position,
             rotation: spec.rotation,
@@ -380,10 +387,15 @@
             throw new Error('batch: terlalu banyak operasi (' + ops.length + ')');
         }
 
+        // Batch bersarang: hanya batch TERLUAR yang boleh membuka transaksi
+        // adapter dan mencatat undo. Dulu batch di dalam batch menghasilkan
+        // dua entri undo dan menutup transaksi adapter terlalu awal.
+        var nested = this._batchDepth > 0;
         var backup = this.snapshot();
+        var backupSelection = this.selectedId;
         var results = [];
         this._batchDepth++;
-        if (this.adapter && this.adapter.beginBatch) this.adapter.beginBatch();
+        if (!nested && this.adapter && this.adapter.beginBatch) this.adapter.beginBatch();
         try {
             for (var i = 0; i < ops.length; i++) {
                 results.push(this.applyOperation(ops[i]));
@@ -391,8 +403,9 @@
         } catch (err) {
             // Atomik: tidak ada perubahan setengah jadi.
             this._batchDepth--;
-            if (this.adapter && this.adapter.endBatch) this.adapter.endBatch(false);
+            if (!nested && this.adapter && this.adapter.endBatch) this.adapter.endBatch(false);
             this.restoreRaw(backup);
+            if (backupSelection && this.get(backupSelection)) this.select(backupSelection);
             var wrapped = new Error('batch gagal pada operasi #' + (results.length + 1) + ': ' + err.message);
             wrapped.code = 'VTFE_BATCH_FAILED';
             wrapped.opIndex = results.length;
@@ -401,10 +414,16 @@
             throw wrapped;
         }
         this._batchDepth--;
-        if (this.adapter && this.adapter.endBatch) this.adapter.endBatch(true);
+        if (!nested && this.adapter && this.adapter.endBatch) this.adapter.endBatch(true);
 
         // Satu entri undo untuk seluruh batch (state SESUDAH batch).
-        if (!opts.noUndo) this.engine.history.commit(opts.label || ('batch:' + ops.length), this.snapshot());
+        if (!opts.noUndo && !nested) {
+            if (!opts.label && this.engine.history) {
+                this.engine.history.commit('batch:' + ops.length, this.snapshot());
+            } else if (this.engine.history) {
+                this.engine.history.commit(opts.label, this.snapshot());
+            }
+        }
         this.emit('batch', { count: ops.length, results: results });
         return results;
     };

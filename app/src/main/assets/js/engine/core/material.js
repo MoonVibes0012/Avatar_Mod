@@ -101,7 +101,11 @@
 
     function applyProps(mat, opts) {
         if (opts.diffuse !== undefined || opts.color !== undefined) {
-            mat.diffuse = Schema.vec3(opts.diffuse || opts.color, mat.diffuse);
+            // Guard NaN: dulu `diffuse:[NaN,0,0]` diterima dan seluruh mesh
+            // menjadi hitam tanpa pesan error apa pun.
+            var d = Schema.vec3(opts.diffuse || opts.color, mat.diffuse);
+            for (var i = 0; i < 3; i++) if (!isFinite(d[i])) d[i] = mat.diffuse[i];
+            mat.diffuse = d;
         }
         if (opts.gloss !== undefined) mat.gloss = clamp01(Number(opts.gloss));
         if (opts.roughness !== undefined) mat.gloss = clamp01(1 - Number(opts.roughness));
