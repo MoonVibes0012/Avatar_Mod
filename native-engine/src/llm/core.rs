@@ -220,11 +220,40 @@ impl LlmSession {
         }
     }
 
+    /// Prompt siap-inferensi: chat template bawaan model bila tersedia,
+    /// jika gagal pakai PromptBuilder generik (model base/GGUF tanpa template).
+    fn build_prompt(&self, handle: u64, user: &str) -> String {
+        match backend::apply_chat_template(handle, &self.builder.system, user) {
+            Ok(p) if !p.trim().is_empty() => p,
+            _ => self
+                .builder
+                .build(user, self.config.n_ctx, self.config.max_tokens),
+        }
+    }
+
+    /// Generasi dengan callback per potongan token (UI mengetik real-time).
+    pub fn generate_stream<F: FnMut(&str)>(
+        &mut self,
+        user: &str,
+        mut sink: F,
+    ) -> Result<GenerationResult, LlmError> {
+        let handle = self.handle.ok_or(LlmError::NotLoaded)?;
+        let prompt = self.build_prompt(handle, user);
+        self.builder.push("user", user);
+        let mut acc = String::new();
+        let mut res = backend::generate_stream(handle, &prompt, &self.config, |piece| {
+            acc.push_str(piece);
+            sink(piece);
+        })?;
+        res.text = sanitize_output(&acc, self.config.max_output_bytes);
+        self.builder.push("assistant", &res.text);
+        self.total_tokens += res.tokens as u64;
+        Ok(res)
+    }
+
     pub fn generate(&mut self, user: &str) -> Result<GenerationResult, LlmError> {
         let handle = self.handle.ok_or(LlmError::NotLoaded)?;
-        let prompt = self
-            .builder
-            .build(user, self.config.n_ctx, self.config.max_tokens);
+        let prompt = self.build_prompt(handle, user);
         self.builder.push("user", user);
         let mut res = backend::generate(handle, &prompt, &self.config)?;
         res.text = sanitize_output(&res.text, self.config.max_output_bytes);
@@ -325,6 +354,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "llm"))]
     fn stub_session_generates_without_model() {
         let mut sess = LlmSession::new("/tmp/tidak-ada.gguf", GenerationConfig::default());
         sess.load().unwrap();
@@ -337,6 +367,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "llm"))]
     fn generation_is_bounded_by_max_tokens() {
         let mut cfg = GenerationConfig::default();
         cfg.max_tokens = 8;

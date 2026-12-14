@@ -67,6 +67,17 @@ pub fn json_num(src: &str, key: &str) -> Option<f64> {
     num.parse().ok()
 }
 
+pub fn json_bool(src: &str, key: &str) -> bool {
+    let needle = format!("\"{}\"", key);
+    if let Some(start) = src.find(&needle) {
+        let rest = &src[start + needle.len()..];
+        if let Some(colon) = rest.find(':') {
+            return rest[colon + 1..].trim_start().starts_with("true");
+        }
+    }
+    false
+}
+
 fn cfg_from(req: &str) -> GenerationConfig {
     let mut cfg = GenerationConfig::default();
     if let Some(v) = json_num(req, "n_ctx") {
@@ -203,15 +214,35 @@ pub fn handle_request(req: &str) -> String {
                 Some(s) => s,
                 None => return err_json("model belum dimuat", "buka Pengaturan > AI Lokal"),
             };
-            match session.generate(&prompt) {
-                Ok(r) => format!(
-                    "{{\"ok\":true,\"text\":\"{}\",\"tokens\":{},\"ms\":{},\"backend\":\"{}\"}}",
-                    escape_json(&r.text),
-                    r.tokens,
-                    r.ms,
-                    r.backend
-                ),
-                Err(e) => err_json(&e.to_string(), "coba turunkan n_ctx atau muat ulang model"),
+            let stream = json_bool(req, "stream");
+            if stream {
+                let mut chunks: Vec<String> = Vec::new();
+                match session.generate_stream(&prompt, |piece| chunks.push(piece.to_string())) {
+                    Ok(r) => format!(
+                        "{{\"ok\":true,\"stream\":true,\"chunks\":[{}],\"text\":\"{}\",\"tokens\":{},\"ms\":{},\"backend\":\"{}\"}}",
+                        chunks
+                            .iter()
+                            .map(|c| format!("\"{}\"", escape_json(c)))
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        escape_json(&r.text),
+                        r.tokens,
+                        r.ms,
+                        r.backend
+                    ),
+                    Err(e) => err_json(&e.to_string(), "coba turunkan n_ctx atau muat ulang model"),
+                }
+            } else {
+                match session.generate(&prompt) {
+                    Ok(r) => format!(
+                        "{{\"ok\":true,\"text\":\"{}\",\"tokens\":{},\"ms\":{},\"backend\":\"{}\"}}",
+                        escape_json(&r.text),
+                        r.tokens,
+                        r.ms,
+                        r.backend
+                    ),
+                    Err(e) => err_json(&e.to_string(), "coba turunkan n_ctx atau muat ulang model"),
+                }
             }
         }
         "unload" => {
@@ -361,6 +392,32 @@ mod tests {
         {
             // Berkas GGUF palsu: pemuatan harus gagal dengan pesan, bukan panic.
             assert!(out.contains("\"ok\":false"));
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn stream_returns_incremental_chunks() {
+        let path = tmp_file("stream.gguf", b"GGUF\x03\x00\x00\x00\x00\x00\x00\x00");
+        let req = format!(
+            "{{\"op\":\"load\",\"path\":\"{}\",\"n_ctx\":512}}",
+            path.replace('\\', "\\\\")
+        );
+        let out = handle_request(&req);
+        #[cfg(not(feature = "llm"))]
+        {
+            assert!(out.contains("\"ok\":true"), "load: {}", out);
+            let gen = handle_request(
+                "{\"op\":\"generate\",\"prompt\":\"halo\",\"stream\":true,\"max_tokens\":32}",
+            );
+            assert!(gen.contains("\"stream\":true"), "gen: {}", gen);
+            assert!(gen.contains("\"chunks\":["), "gen: {}", gen);
+            assert!(!gen.contains("\"chunks\":[]"), "chunks kosong: {}", gen);
+            handle_request("{\"op\":\"unload\"}");
+        }
+        #[cfg(feature = "llm")]
+        {
+            let _ = out;
         }
         std::fs::remove_file(path).ok();
     }

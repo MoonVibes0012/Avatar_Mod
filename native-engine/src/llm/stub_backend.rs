@@ -32,6 +32,28 @@ pub fn name() -> &'static str {
     "stub"
 }
 
+/// Stub tidak punya tokenizer, jadi pakai format ChatML sederhana supaya jalur
+/// prompt yang sama tetap teruji.
+pub fn apply_chat_template(_handle: u64, system: &str, user: &str) -> Result<String, LlmError> {
+    Ok(format!(
+        "<|im_start|>system\n{}<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
+        system, user
+    ))
+}
+
+pub fn generate_stream<F: FnMut(&str)>(
+    handle: u64,
+    prompt: &str,
+    cfg: &GenerationConfig,
+    mut sink: F,
+) -> Result<GenerationResult, LlmError> {
+    let res = generate(handle, prompt, cfg)?;
+    for chunk in res.text.as_bytes().chunks(12) {
+        sink(std::str::from_utf8(chunk).unwrap_or(""));
+    }
+    Ok(GenerationResult { text: String::new(), ..res })
+}
+
 pub fn load(path: &str, cfg: &GenerationConfig) -> Result<u64, LlmError> {
     if path.trim().is_empty() {
         return Err(LlmError::Io("path kosong".into()));

@@ -35,6 +35,27 @@ extern "C" {
         err: *mut c_char,
         errlen: i32,
     ) -> i32;
+    fn vtf_llm_generate_stream(
+        handle: *mut c_void,
+        prompt: *const c_char,
+        max_tokens: i32,
+        temperature: f32,
+        top_p: f32,
+        repeat_penalty: f32,
+        cb: Option<unsafe extern "C" fn(*const c_char, i32, *mut c_void)>,
+        user: *mut c_void,
+        err: *mut c_char,
+        errlen: i32,
+    ) -> i32;
+    fn vtf_llm_apply_chat_template(
+        handle: *mut c_void,
+        system: *const c_char,
+        user: *const c_char,
+        out: *mut c_char,
+        outlen: i32,
+    ) -> i32;
+    fn vtf_llm_context_size(handle: *mut c_void) -> i32;
+    fn vtf_llm_vocab_size(handle: *mut c_void) -> i32;
     fn vtf_llm_free(handle: *mut c_void);
     fn vtf_llm_version() -> *const c_char;
 }
@@ -146,11 +167,106 @@ pub fn generate(handle: u64, prompt: &str, cfg: &GenerationConfig) -> Result<Gen
     })
 }
 
+fn handle_of(handle: u64) -> Result<*mut c_void, LlmError> {
+    let guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .iter()
+        .find(|(id, _)| *id == handle)
+        .map(|(_, h)| h.0)
+        .ok_or(LlmError::NotLoaded)
+}
+
+/// Bungkus system+user memakai chat template bawaan model (Qwen/Llama/Gemma).
+/// Ini yang membuat model instruct menjawab sebagai asisten, bukan melanjutkan
+/// teks mentah.
+pub fn apply_chat_template(handle: u64, system: &str, user: &str) -> Result<String, LlmError> {
+    let ptr = handle_of(handle)?;
+    let csys = CString::new(system).map_err(|_| LlmError::Backend("system berisi NUL".into()))?;
+    let cuser = CString::new(user).map_err(|_| LlmError::Backend("prompt berisi NUL".into()))?;
+    let cap = 16 * 1024;
+    let mut out = vec![0u8; cap];
+    let n = unsafe {
+        vtf_llm_apply_chat_template(
+            ptr,
+            csys.as_ptr(),
+            cuser.as_ptr(),
+            out.as_mut_ptr() as *mut c_char,
+            cap as i32,
+        )
+    };
+    if n < 0 {
+        return Err(LlmError::Backend("chat template gagal".into()));
+    }
+    let len = (n as usize).min(cap);
+    Ok(String::from_utf8_lossy(&out[..len]).to_string())
+}
+
+/// Streaming: setiap potongan token dikirim ke `sink` begitu dihasilkan,
+/// sehingga UI bisa menampilkan teks mengetik tanpa menunggu selesai.
+pub fn generate_stream<F: FnMut(&str)>(
+    handle: u64,
+    prompt: &str,
+    cfg: &GenerationConfig,
+    mut sink: F,
+) -> Result<GenerationResult, LlmError> {
+    unsafe extern "C" fn trampoline(piece: *const c_char, len: i32, user: *mut c_void) {
+        if piece.is_null() || len <= 0 || user.is_null() {
+            return;
+        }
+        let bytes = std::slice::from_raw_parts(piece as *const u8, len as usize);
+        let sink = &mut *(user as *mut &mut dyn FnMut(&str));
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            sink(text);
+        }
+    }
+
+    let started = Instant::now();
+    let ptr = handle_of(handle)?;
+    let cprompt = CString::new(prompt).map_err(|_| LlmError::Backend("prompt berisi NUL".into()))?;
+    let mut err = [0i8; ERR_LEN];
+    let mut dynamic: &mut dyn FnMut(&str) = &mut sink;
+    let n = unsafe {
+        vtf_llm_generate_stream(
+            ptr,
+            cprompt.as_ptr(),
+            cfg.max_tokens as i32,
+            cfg.temperature,
+            cfg.top_p,
+            cfg.repeat_penalty,
+            Some(trampoline),
+            &mut dynamic as *mut &mut dyn FnMut(&str) as *mut c_void,
+            err.as_mut_ptr() as *mut c_char,
+            ERR_LEN as i32,
+        )
+    };
+    if n < 0 {
+        let msg = unsafe { CStr::from_ptr(err.as_ptr() as *const c_char) }
+            .to_string_lossy()
+            .to_string();
+        return Err(LlmError::Backend(msg));
+    }
+    Ok(GenerationResult {
+        text: String::new(), // teks sudah dikirim lewat sink
+        tokens: n as u32,
+        ms: started.elapsed().as_millis() as u64,
+        backend: name(),
+    })
+}
+
 pub fn info_json() -> String {
     let loaded = SESSIONS.lock().map(|g| g.len()).unwrap_or(0);
+    let (n_ctx, n_vocab) = {
+        let guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.first() {
+            Some((_, h)) => unsafe { (vtf_llm_context_size(h.0), vtf_llm_vocab_size(h.0)) },
+            None => (0, 0),
+        }
+    };
     format!(
-        "{{\"backend\":\"llama.cpp\",\"compiled\":true,\"loaded_sessions\":{},\"version\":\"{}\"}}",
+        "{{\"backend\":\"llama.cpp\",\"compiled\":true,\"loaded_sessions\":{},\"n_ctx\":{},\"n_vocab\":{},\"streaming\":true,\"version\":\"{}\"}}",
         loaded,
+        n_ctx,
+        n_vocab,
         version().replace('"', "")
     )
 }
