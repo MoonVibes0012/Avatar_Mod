@@ -10,6 +10,26 @@ Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini di
 
 ## Yang baru di 2.1
 
+- **⚡ Flash Attention + KV cache terkuantisasi.** Panel *Pengaturan → AI lokal*
+  kini punya sakelar Flash Attention (hemat 30–50% KV cache, wajib untuk
+  V-cache Q8/Q4), pilihan KV FP16/Q8/Q4, slider GPU layers dengan indikator
+  Vulkan/OpenCL, dan slider thread **big.LITTLE** (0 = hanya inti besar).
+  Readout langsung: `Flash Attn: Aktif · KV: Q8_0 · GPU: 0/24 · Est RAM: 1.2 GB`.
+- **Paksa Tool Calling.** Model tanpa format tool native (Gemma 3, Phi-3,
+  SmolLM, TinyLlama) dipaksa memanggil tool lewat skema di system prompt +
+  **GBNF grammar** sehingga keluarannya 100% JSON valid. Qwen/Llama 3.1/Mistral
+  tetap memakai format native. Mode: Auto / Native / Forced.
+- **Forced Thinking.** Model diminta menulis `<think>…</think>` lebih dulu,
+  dengan anggaran token (slider 0–512). Blok pikir tampil sebagai panel
+  collapsible "🧠 Proses Berpikir" di chat, tidak mengotori jawaban.
+- **Guardrails Layer.** Auto-repair JSON, deteksi loop n-gram, tangga eskalasi
+  4 level (0.7 → 0.3 → greedy → NLU), circuit breaker 3 kegagalan, profiler
+  model dari metadata GGUF (Tiny/Small/Standard), kebersihan konteks (6 giliran,
+  system prompt ≤40% n_ctx), dan penjaga stop sequence.
+- **Optimasi 3 engine.** JS: object pool + cache geometri LRU 24 MB (slider
+  60 Hz tidak lagi mengalokasi ~100 MB/detik). Rust GLES3: NEON `mat4_mul`,
+  buffer skinning tanpa alokasi per draw, cache uniform, statistik batching.
+  Rust LLM: mmap cepat, sampler lengkap, grammar, stop sequence, thread tuning.
 - **LLM native sungguhan.** `stub_backend` tidak lagi dipakai saat fitur `llm`
   aktif: `llama_backend.rs` memuat GGUF lewat llama.cpp, memakai chat template
   bawaan model, sampler chain (top-k/top-p/min-p/temp/penalty), dan
@@ -217,6 +237,16 @@ Bagian "Morph Lab" di panel kiri bekerja untuk semua model, bukan hanya VRM:
 - CI menjalankan `node tests/run_all.js` (engine, geometri, headless, kontrak UI), `cargo test --lib`, dan smoke test Chromium
 - Java 17 dan Kotlin 2.0.21
 
+**Build lokal dengan LLM sungguhan** (yang dipakai APK 2.1.0-final):
+
+```bash
+./gradlew assembleRelease        # memakai .so yang ada di jniLibs/
+```
+
+`.so` dengan llama.cpp statis dibuat lewat NDK — resep lengkap ada di
+`AGENTS_GUIDE.md` §6, termasuk `-DGGML_LLAMAFILE=OFF` yang wajib untuk
+armeabi-v7a. Tanpa langkah itu, `.so` default memakai backend *stub*.
+
 ## Native Engine (Demo Rust GLES3)
 
 Tombol switch engine membuka `NativeActivity` native (`libplaycanvas_mali_gles3.so`); ini mode demo terpisah dari editor WebView, bukan sesi edit yang tersinkron.
@@ -265,6 +295,16 @@ CLI / MCP ─►  tools/vtf-engine/src      ─►  core/*.js  ─►  adapter n
 ## AI Lokal (native Rust)
 
 - Panel: **Pengaturan → AI lokal** (atau chat: "buka pengaturan AI").
+- **Performa:** Flash Attention, KV cache Q8/Q4, GPU layers, dan thread
+  big.LITTLE diatur di seksi **⚡ Performa LLM**; nilainya disimpan di
+  `localStorage` lalu dikirim sebagai bagian `LlmConfig` saat `load()`
+  (`flash_attn`, `type_k`, `type_v`, `n_threads`, `n_gpu_layers`).
+- **Tool call:** mode Auto memilih *native* (Qwen/Llama 3.1/Mistral/Functionary)
+  atau *forced* (Gemma/Phi/SmolLM) berdasarkan nama berkas + chat template.
+  Untuk model yang keras kepala, "Forced" + grammar GBNF menjamin JSON valid.
+- **Guardrails:** panel 🛡️ menampilkan kesehatan 🟢🟡🔴, sakelar *Guardrails
+  Strict*, temperature/repetition penalty/maks retry, serta tombol **Uji Model**
+  (5 probe: sapaan, JSON, tool, argumen numerik, ketahanan loop).
 - Impor `.gguf` lewat pemilih berkas Android; Kotlin menyalin dengan streaming
   ke `filesDir/models/` — bobot tidak pernah melewati JS.
 - Sebelum memuat, `budget.rs` menghitung `file + KV cache + scratch` terhadap
@@ -281,9 +321,10 @@ CLI / MCP ─►  tools/vtf-engine/src      ─►  core/*.js  ─►  adapter n
 
 | Perintah | Cakupan |
 | --- | --- |
-| `node tests/run_all.js` | 10 berkas uji: engine, geometri, headless, kontrak UI (13 pemeriksaan), regresi lama |
+| `node tests/run_all.js` | 21 berkas uji: engine, geometri, headless, kontrak UI, guardrails, forced tool/thinking, cache performa |
+| `node tools/probe_models.js --model …gguf` | uji model GGUF sungguhan lewat `llama-cli` (tool call, grammar, thinking, repair, loop) |
 | `node tools/vtf-engine/src/cli.js geo check` | winding & degenerasi semua primitif |
-| `cargo test --lib` (di `native-engine/`) | 87 uji Rust, termasuk budget/prompt/JNI JSON |
+| `cargo test --lib` (di `native-engine/`) | 104 uji Rust: budget/prompt/JNI JSON, SIMD, cache uniform, skin scratch, tuning CPU |
 | `node tools/screenshot.js` | smoke test Chromium + screenshot ke `docs/screenshots/` |
 
 ## Penjelasan Folder

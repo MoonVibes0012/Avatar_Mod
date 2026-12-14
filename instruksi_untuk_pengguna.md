@@ -5,6 +5,71 @@ internet.
 
 ---
 
+## 0. Yang baru di 2.1.0-final (baca 5 menit)
+
+### 0.1 Panel ⚡ Performa LLM
+
+**Pengaturan → AI lokal → ⚡ Performa LLM.**
+
+| Kontrol | Fungsi | Saran |
+| --- | --- | --- |
+| **Flash Attention** | Menghitung attention per blok; KV cache turun 30–50% | **Aktif** untuk semua HP modern |
+| **KV Cache** | Presisi cache: FP16 (paling akurat), Q8_0 (hemat ~50%), Q4_0 (hemat ~75%) | 4–6 GB: Q8_0 · 8 GB+: FP16 · 3 GB: Q4_0 |
+| **GPU Layers** | Berapa lapisan dilempar ke GPU (Vulkan/OpenCL) | Mulai 0; naikkan bila "Uji Model" lancar |
+| **Threads** | Thread CPU; `0` = otomatis big.LITTLE | Biarkan 0 |
+| **Readout** | `Flash Attn · KV · GPU · Thread · Est RAM` | Perhatikan Est RAM vs RAM bebas |
+
+Catatan: KV **Q8/Q4 hanya berlaku bila Flash Attention aktif**. Kalau kamu
+mematikan Flash Attention, V-cache otomatis kembali FP16 (kalau tidak, hasil
+generasi bisa rusak).
+
+### 0.2 Paksa Tool Call
+
+Model kecil sering "ngobrol" padahal harusnya memanggil tool. Pilih mode di
+**Paksa Tool Call**:
+
+- **Auto** — aplikasi mendeteksi: Qwen, Llama 3.1+, Mistral v0.3+, Functionary,
+  Hermes → *native*; Gemma, Phi-3, SmolLM, TinyLlama → *forced*.
+- **Native** — pakai format bawaan model (`<tool_call>`, `[TOOL_CALLS]`, …).
+- **Forced** — skema tool disuntik ke system prompt + dibatasi **grammar GBNF**,
+  jadi keluarannya dijamin JSON valid, lalu di-parse, divalidasi, dan
+  dieksekusi. Gagal → retry 2× dengan prompt lebih keras → fallback NLU.
+
+Untuk **Gemma 3 4B** (tidak punya format tool): pilih **Forced**.
+
+### 0.3 Berpikir dulu (Thinking)
+
+**Thinking Mode**: `Off` · `Auto` (hanya saat permintaan ambigu) · `Always`.
+Slider **Max Thinking Tokens** (0–512, default 192) membatasi panjang
+`<think>…</think>`. Blok pikir muncul sebagai panel collapsible
+**🧠 Proses Berpikir** di chat — bisa dibuka/tutup, tidak mengganggu jawaban.
+Kalau model mengulang-ulang di dalam blok pikir, loop guard memotongnya.
+
+### 0.4 Panel 🛡️ Guardrails
+
+- **Kesehatan** 🟢 (normal) / 🟡 (ada perbaikan JSON atau retry) / 🔴 (circuit
+  breaker aktif → sementara pakai NLU, pulih sendiri 60 detik).
+- **Guardrails Strict** — validasi skema ketat; matikan bila model benar tapi
+  ditolak.
+- **Temperature / Repetition Penalty / Maks Retry** — untuk model yang
+  mengulang atau terlalu kreatif.
+- **Uji Model** — 5 probe cepat: sapaan, JSON, panggilan tool, argumen angka,
+  ketahanan loop. Hasil per probe muncul di panel; kalau 3+ gagal, turunkan
+  kuantisasi atau ganti model.
+
+### 0.5 Kalau terasa lambat / aneh
+
+| Gejala | Coba |
+| --- | --- |
+| HP panas, token lambat | Flash Attention aktif, KV Q8/Q4, GPU layers 0, thread 0 |
+| Jawaban terpotong/ngawur | Matikan Q4 KV, naikkan Max Retry, turunkan temperature |
+| Model "ngobrol" saat harus memanggil tool | Mode **Forced** |
+| Tool dipanggil tapi argumen salah tipe | Guardrails Strict aktif (koersi otomatis) |
+| Pesan "AI Lokal sibuk, pakai NLU" | Circuit breaker; tunggu 60 detik atau reset di panel |
+| Aplikasi tertutup saat memuat model | Model terlalu besar: pakai Q4_K_M ≤3B atau naikkan `n_ctx` kecil (512) |
+
+---
+
 ## 1. Memasang aplikasi
 
 1. Unduh APK yang sesuai perangkat:

@@ -1,4 +1,194 @@
-# Catatan Rilis — VTuber Forge 2.1.0 "Forge"
+# VTuber Forge 2.1.0 — Final Release
+
+**Tanggal:** 14 Desember 2026 · **Build:** 210 (`com.onisonge.vtuberforge`) ·
+**APK:** `app-arm64-v8a-release.apk` (utama), `app-armeabi-v7a-release.apk`
+
+Rilis ini menutup siklus 2.1 dengan empat hal yang benar-benar mengubah
+pengalaman memakai model kecil di HP: **Flash Attention + KV cache
+terkuantisasi**, **Forced Tool Calling**, **Forced Thinking**, dan
+**Guardrails Layer**. Ditambah optimasi tiga engine (JS, Rust GLES3, Rust LLM)
+dan Creative NLU yang sekarang sadar konteks tool.
+
+---
+
+## ⚡ 1. Flash Attention & KV Cache Terkuantisasi
+
+- `flash_attn = true` diteruskan dari UI → `LlmConfig` → JNI →
+  `vtf_llm_create_ex` → `llama_context_params.flash_attn_type`.
+- KV cache: **FP16 / Q8_0 / Q4_0** (`type_k`, `type_v`). Q8 menghemat ~50%
+  memori cache, Q4 ~75%. Bila Flash Attention dimatikan, V-cache dipaksa FP16
+  oleh validasi Rust — kombinasi yang tidak didukung tidak akan pernah dikirim.
+- Contoh nyata (Qwen 3.5 0.8B, 8K konteks): KV FP16 ≈ 448 MB → Q8_0 ≈ 224 MB →
+  Q4_0 ≈ 112 MB. Readout UI menghitung estimasi ini langsung dari
+  `n_ctx`, jumlah layer, dan tipe KV.
+- Thread tuning: `n_threads = 0` memicu `CpuTopology::tune(0)` yang membaca
+  `cpufreq` dan memakai hanya inti "big" (maks 8) — tidak lagi 8 thread di
+  semua inti yang membuat big.LITTLE saling menunggu.
+- GPU layers tetap dihormati (Vulkan/OpenCL); indikator di UI menunjukkan
+  backend yang terdeteksi.
+
+## 🧠 2. Forced Tool Calling (model tanpa tool native)
+
+- `js/ai/tool_call_engine.js` mendeteksi kapabilitas dari nama berkas +
+  penanda chat template: **native** untuk Qwen 2.5/3.x, Llama 3.1+, Mistral
+  v0.3+, Functionary, Hermes, DeepSeek, Granite; **forced** untuk Gemma, Phi-3,
+  SmolLM, TinyLlama.
+- Mode forced: skema tool disuntik ke system prompt → keluaran dibatasi
+  **grammar GBNF** (`grammarForTools`) → parser JSON toleran → validasi skema →
+  koersi argumen → retry 2× dengan prompt lebih keras → fallback NLU.
+- `strictArgs` mengunci properti wajib per tool, jadi model tidak bisa
+  "menghalusinasi" field.
+- UI: **Auto / Native / Forced** di panel AI lokal.
+
+## 🧠 3. Forced Thinking (Chain-of-Thought)
+
+- `js/ai/thinking_engine.js`: mode `off` / `auto` (hanya bila permintaan
+  ambigu) / `always`, anggaran token 0–512 (default 192).
+- System prompt meminta `<think>…</think>` lebih dulu, lalu JSON tool call;
+  grammar memisahkan blok pikir dari payload sehingga JSON tetap valid.
+- `ThinkingStream` menampilkan blok pikir sebagai panel collapsible
+  **🧠 Proses Berpikir** di chat, tahan terhadap tag yang terbelah antar token.
+- Mode `auto` otomatis naik ke `always` bila parse gagal.
+
+## 🛡️ 4. Guardrails Layer
+
+| Komponen | Berkas | Perilaku |
+| --- | --- | --- |
+| Auto-repair JSON | `output_guard.js` | koma berlebih, kurung/string belum tutup, kutip tunggal, kunci tanpa kutip, komentar, code fence |
+| Loop guard | `loop_guard.js` | n-gram (n=3), baris identik, siklus ekor; pemotongan + saran sampler |
+| Eskalasi | `escalation.js` | L0 temp 0.7 → L1 0.3 → L2 greedy → L3 NLU, setiap level dicatat alasannya |
+| Higiene konteks | `escalation.js` | jendela 6 giliran, ringkas di >80% n_ctx, system prompt ≤40% n_ctx |
+| Penjaga token | `escalation.js` | stop sequence (`</think>`, `</json>`, `</tool>`, `\n\nUser:`, `\n\nAssistant:`), banned token, logit bias opsional |
+| Circuit breaker | `escalation.js` | 3 gagal → LLM dimatikan sementara, toast "AI Lokal sibuk, pakai NLU", pulih 60 detik / reset manual |
+| Profiler model | `escalation.js` | baca metadata GGUF → Tiny (<1B) / Small (1–3B) / Standard (>3B), override UI |
+| Panel stabilitas | `ai_models_ui.js` | 🟢🟡🔴, Guardrails Strict, temperature, repetition penalty, maks retry, **Uji Model** 5 probe |
+
+## 🚀 5. Upgrade Tiga Engine
+
+**JS Core**
+
+- `engine/core/perf.js`: `ObjectPool`, `GeometryCache` (LRU berbasis byte,
+  batas 24 MB / 160 entri), `FrameMeter`.
+- `geometry.build()` kini memakai cache: geometri yang sama tidak dibangun
+  ulang saat slider digeser. `SceneGraph` mendaur ulang node (maks 128) dan
+  melepasnya saat `remove()`.
+- Efek: alokasi per frame turun drastis pada scene berulang; hitung sendiri —
+  satu sphere 32×32 = 2.048 vertex × 32 byte ≈ 64 KB, sebelumnya dibangun ulang
+  tiap perubahan.
+
+**Rust GLES3**
+
+- `simd.rs`: jalur NEON untuk `mat4_mul`, `transform_point`, `add_slices`,
+  `scale_slice`; uji membandingkan hasil dengan jalur skalar.
+- `render_opt.rs`: `SkinScratch` (buffer 128×16 dipakai ulang — dulu `Vec`
+  baru tiap draw), `UniformCache` (uniform konstan tidak dikirim ulang),
+  `plan_batches`/`DrawKey` untuk menggabungkan draw call.
+- `draw_stats_json()` melaporkan draw call, batch, dan state switch.
+
+**Rust LLM**
+
+- `vtf_llm_shim.c`: mmap (`LLAMA_LOAD_MODE_MMAP`), chat template model,
+  sampler lengkap (top-k, top-p, min-p, temp, repeat/freq/presence penalty),
+  grammar GBNF, stop sequence berbasis teks, streaming per token.
+- Mendukung GGUF Llama 3.x, Qwen 2.5/3.x, Phi-3, Gemma 3, beserta template
+  ChatML/Llama2; kuantisasi Q2–Q8.
+- Token pertama lebih cepat karena KV cache tidak di-prealloc berlebih dan
+  `use_extra_bufts` dimatikan saat tidak perlu.
+
+## 🎭 6. Creative NLU
+
+- Skill registry tetap 43 skill, tetapi NLU kini menerima konteks tool: hasil
+  tool call yang gagal divalidasi dikembalikan ke NLU dengan nama tool + alasan,
+  bukan sekadar "tidak paham".
+- Perintah campur ("bikin karakter anime terus pasang ke panggung 2") dipecah
+  menjadi dua aksi berurutan.
+
+## ✅ 7. Hasil Uji
+
+Dua model GGUF diuji **sungguhan** (bukan mock) lewat `tools/probe_models.js`,
+yang menjalankan `llama-completion` lalu menilai keluarannya dengan engine
+aplikasi (`VtfToolCall.execute` → parser → guardrails).
+
+Lingkungan uji: 2 vCPU x86-64 tanpa GPU, llama.cpp `b1-a102920`, thread 2,
+batch 128. Model tidak disertakan dalam rilis.
+
+| Skenario | Qwen 3.5 0.8B Q4_K_M (native) | Gemma 3 4B IT Q4_K_M (forced) |
+| --- | --- | --- |
+| Tool call jalur aplikasi | ✓ 3,7 dtk · 1 percobaan | ✓ 16,9 dtk · 1 percobaan |
+| Tool call + GBNF grammar | ✓ 3,6 dtk · `{"type":"sphere","count":3}` | ✓ 16,3 dtk · `{"type":"sphere"}` |
+| Forced Thinking + grammar | ✓ 5,0 dtk · pikir 66 karakter | ✓ 21,8 dtk · pikir 203 karakter |
+| Perbaikan JSON liar | ✓ 4,4 dtk · `#ff0000` | ✓ 17,4 dtk · `#ff0000` |
+| Deteksi loop | ✓ n-gram pada offset 49 | ✓ n-gram pada offset 30 |
+| **Total** | **5/5** | **5/5** |
+
+Catatan penting:
+
+- **Qwen 0.8B** memakai format native (`<tool_call>{…}</tool_call>`) dan berhasil
+  pada percobaan pertama untuk semua skenario — termasuk memilih `box` saat
+  diminta "satu kotak" dan `sphere` + `count: 3` saat diminta "tiga bola".
+- **Gemma 3 4B** tidak punya format tool sama sekali. Mode *forced* + grammar
+  membuatnya mengeluarkan JSON valid pada percobaan pertama; tanpa grammar,
+  Gemma cenderung menjawab dengan prosa ("Saya akan mengonfigurasi…") dan
+  justru inilah yang ditangkap guardrails.
+- **Forced Thinking** benar-benar mengubah perilaku: dengan batas bawah
+  grammar, kedua model menulis blok `<think>` berisi (66 dan 203 karakter),
+  bukan `<think></think>` kosong. Sebelum batas bawah ditambahkan, Qwen 0.8B
+  konsisten mengirim blok pikir kosong — perbaikan ini berasal dari uji nyata,
+  bukan asumsi.
+- **Loop guard** menangkap pengulangan kata pada kedua model; pada Qwen
+  pengulangan mulai terdeteksi setelah 49 karakter, Gemma setelah 30.
+- Angka waktu adalah latensi generasi di CPU 2 inti tanpa GPU; di HP
+  arm64 dengan 4–8 inti dan GPU Vulkan, latensi jauh lebih rendah.
+
+
+
+### Uji otomatis
+
+- `node tests/run_all.js` — **21 berkas uji lulus** (0 gagal), termasuk 7 berkas
+  baru: `test_output_guard`, `test_loop_guard`, `test_escalation`,
+  `test_forced_tool_call`, `test_forced_thinking`, `test_flash_attn_ui`,
+  `test_engine_perf`.
+- `cargo test --lib` — **104 uji lulus** (sebelumnya 87): SIMD vs skalar,
+  cache uniform, skin scratch, tuning CPU, KV type, validasi grammar.
+- `./gradlew assembleRelease` — **BUILD SUCCESSFUL**, APK per ABI tertandatangani
+  (RSA 4096, alias `vtuberforge`, SHA-256 sertifikat `D7:C9:…:66:14`).
+
+## 📦 8. Berkas Rilis
+
+| Berkas | Isi |
+| --- | --- |
+| `app-arm64-v8a-release.apk` | APK utama (arm64-v8a), tertandatangani |
+| `app-armeabi-v7a-release.apk` | APK perangkat 32-bit |
+| `catatan_release.md` | Dokumen ini |
+| `PRIVACY.md` | Kebijakan privasi |
+| `VTuberForge-2.1.0-source.zip` | Source lengkap (tanpa kunci & biner) |
+
+## ⚠️ 9. Catatan Upgrade
+
+- Format simpan tetap `vtf-engine/2` — scene lama terbuka tanpa migrasi.
+- Preferensi LLM baru disimpan terpisah (`vtf.llm.perf.v1`,
+  `vtf.llm.guard.v1`); pengaturan lama tetap dihormati.
+- APK ditandatangani kunci rilis baru. Bila versi lama terpasang dari sumber
+  lain, uninstall dulu (data hilang — ekspor scene lebih dulu).
+- Model GGUF **tidak** disertakan dalam APK maupun ZIP.
+- **APK rilis membawa llama.cpp sungguhan.** `.so` dibangun dengan
+  `--features llm,jni-bridge` dan `libllama.a` statis hasil cross-compile NDK
+  (arm64: `build-android-arm64`, v7: `build-android-armv7`). Backend stub tetap
+  menjadi default `cargo ndk` di CI agar build cepat; untuk merilis ulang
+  dengan LLM, jalankan
+  `VTF_LLAMA_CPP_DIR=…/llama.cpp VTF_LLAMA_BUILD_DIR=…/llama.cpp/build-android-arm64 cargo ndk -t arm64-v8a --platform 26 -o ../app/src/main/jniLibs build --release --features llm,jni-bridge`
+  lalu `./gradlew assembleRelease`.
+- **armeabi-v7a butuh `-DGGML_LLAMAFILE=OFF`.** Inti NEON 32-bit tidak punya
+  `vld1_f16` (fp16), sehingga `llamafile/sgemm.cpp` gagal dikompilasi; flag itu
+  mematikan jalur tersebut tanpa menghilangkan NEON biasa.
+
+---
+
+# Lampiran — catatan rilis 2.1.0 (13 Desember 2026)
+
+> Bagian ini dipertahankan dari catatan 2.1.0 awal: berisi cara memasang,
+> mengimpor model, dan batasan yang masih berlaku. Angka uji serta ukuran APK
+> di dalamnya sudah digantikan tabel di bagian ✅ 7 dan ⚠️ 9 di atas.
 
 Tanggal: 13 Desember 2026
 Version code: 210
@@ -93,12 +283,13 @@ Model tidak pernah dikirim ke jaringan.
 
 | Pemeriksaan | Hasil |
 | --- | --- |
-| `node tests/run_all.js` | 14/14 berkas, 170 assertion lulus |
-| `cargo test --lib` (stub) | 88 uji lulus |
-| `cargo build --features llm,jni-bridge` (llama.cpp statis) | kompilasi + link berhasil di host |
-| `cargo ndk -t arm64-v8a --platform 26 … --features llm,jni-bridge` | `.so` 6.5 MB, llama.cpp tertaut |
-| Audit simbol JNI (`llvm-nm -D`) | `nativeRequest` + `nativeVersion` ada di `.so` arm64 |
-| `./gradlew assembleRelease` | lulus R8 + resource shrink; APK arm64 9.0 MB, v7 1.4 MB |
+| `node tests/run_all.js` | **21/21 berkas, 296 assertion** lulus |
+| `cargo test --lib` | **104 uji** lulus (stub) |
+| `node tools/probe_models.js` (Qwen 0.8B + Gemma 3 4B) | **5/5** dan **5/5** skenario |
+| Shim C vs llama.cpp `b1-a102920` | kompilasi bersih (`-fsyntax-only`), hanya peringatan API lama |
+| `cargo ndk --features llm,jni-bridge` (llama.cpp statis) | `.so` 6,6 MB (arm64) dan 4,7 MB (v7), simbol JNI `nativeRequest`/`nativeVersion` utuh |
+| `./gradlew assembleRelease` | lulus R8 + resource shrink; APK arm64 7,9 MB, v7 6,1 MB |
+| `apksigner verify` | tervalidasi, SHA-256 `D7:C9:F2:…:66:14` |
 
 ## Batasan yang diketahui (jujur)
 
@@ -110,8 +301,10 @@ Model tidak pernah dikirim ke jaringan.
 2. **`panic` rilis = `unwind`, bukan `abort`.** JNI memakai `catch_unwind`
    supaya berkas rusak tidak mematikan aplikasi; `abort` membuat itu mustahil.
    Profil `release-abort` tersedia untuk binari CLI.
-3. **llama.cpp dipin** ke commit `4a32c88`. Upstream sering mengubah API;
-   memperbarui pin harus disertai penyesuaian `vtf_llm_shim.c` dan uji ulang.
+3. **llama.cpp mengikuti HEAD yang diuji.** Shim 2.1.0-final diverifikasi
+   terhadap `b1-a102920` (14 Des 2026). Upstream sering mengubah API; sebelum
+   menaikkan pin, jalankan `gcc -fsyntax-only` pada `vtf_llm_shim.c` dan
+   `cargo build --features llm`.
 4. **Skinned mesh belum bisa di-undo per vertex** (batasan engine lama).
 5. **Splash 850 ms** adalah waktu tunggu tetap; pada perangkat sangat lambat
    WebView bisa belum siap dan menampilkan frame gelap sebentar.
@@ -119,6 +312,9 @@ Model tidak pernah dikirim ke jaringan.
    CI yang membangun APK.
 
 ## Cara membangun dari sumber
+
+> Ringkas: perintah di bawah masih berlaku, tetapi untuk build LLM Android
+> tambahkan `-DGGML_LLAMAFILE=OFF` pada llama.cpp armeabi-v7a (lihat ⚠️ 9).
 
 ```bash
 # 1. Prasyarat

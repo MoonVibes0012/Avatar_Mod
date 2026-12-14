@@ -229,6 +229,34 @@ membuka Command Palette (Ctrl/Cmd+K di desktop).
 
 ## 6. AI lokal (Rust)
 
+### 6.0 Lapisan penalaran (JS) — baca sebelum menyentuh prompt
+
+```
+chat_popup ─► VtfLocalAi.chat
+                └► VtfToolCall.execute        (native | forced + grammar + retry)
+                     ├► VtfThinking             (off | auto | always, blok <think>)
+                     ├► VtfEscalation.run       (0.7 → 0.3 → greedy → NLU)
+                     ├► VtfLoopGuard            (n-gram, ekor, baris)
+                     └► VtfOutputGuard          (repair → validate → coerce)
+```
+
+Kontrak penting:
+
+1. **Grammar adalah sumber kebenaran format.** Kalau mengubah bentuk JSON tool
+   call, ubah `grammarForTools()` DAN `parse()` dalam satu commit — keduanya
+   harus sepakat, kalau tidak model akan "lulus grammar" tapi gagal divalidasi.
+2. **Jangan menambah tool tanpa skema.** `parameters` dipakai untuk membangun
+   GBNF (`strictArgs`) dan untuk koersi tipe. Tool tanpa `parameters` hanya
+   bisa dipanggil di mode non-strict.
+3. **`parse()` tidak boleh melempar.** Semua jalur gagal mengembalikan
+   `{ok:false, errors:[...]}`, karena dipanggil di dalam loop retry.
+4. **Thinking tidak boleh masuk jawaban.** Selalu lewat `VtfThinking.parse`
+   atau `ThinkingStream`; `output_guard.splitThink` menangani teks mentah.
+5. **Circuit breaker menyimpan alasan.** Saat menambah jalur gagal baru,
+   panggil `breaker.recordFailure(reason)` agar UI bisa menjelaskan.
+6. **Probe wajib sebelum rilis:** `node tools/probe_models.js --model <gguf>
+   --cli <llama-cli>`; hasilnya JSON dan bisa dibandingkan antar model.
+
 ```
 JS  window.VtfLlm.generate(text)        (js/ui/ai_models_ui.js)
  └► Kotlin LocalLlmBridge.call(json, id)
@@ -243,6 +271,31 @@ JS  window.VtfLlm.generate(text)        (js/ui/ai_models_ui.js)
   `chunks` bila `"stream": true`.
 - Backend nyata: `cargo build --release --features llm` dengan
   `VTF_LLAMA_CPP_DIR` dan `VTF_LLAMA_BUILD_DIR` menunjuk build llama.cpp.
+- **Android + LLM (resep yang dipakai rilis 2.1.0-final):**
+
+```bash
+NDK=$ANDROID_NDK_HOME
+# 1) llama.cpp statis untuk arm64
+cmake -B llama.cpp/build-android-arm64 -S llama.cpp \
+  -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+  -DBUILD_SHARED_LIBS=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+  -DLLAMA_BUILD_SERVER=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build llama.cpp/build-android-arm64 --target llama -j2
+
+# 2) .so dengan shim + JNI
+cd native-engine
+VTF_LLAMA_CPP_DIR=$PWD/../llama.cpp \
+VTF_LLAMA_BUILD_DIR=$PWD/../llama.cpp/build-android-arm64 \
+cargo ndk -t arm64-v8a --platform 26 -o ../app/src/main/jniLibs \
+  build --release --features llm,jni-bridge
+```
+
+- **armeabi-v7a wajib `-DGGML_LLAMAFILE=OFF`.** `llamafile/sgemm.cpp` memakai
+  `vld1_f16` yang tidak ada di NEON 32-bit; tanpa flag itu build gagal.
+- `.so` hasil resep ini 6,6 MB (arm64) / 4,7 MB (v7); tanpa `llm` hanya
+  ~1,9 MB / 1,2 MB karena backend stub.
 - `budget.rs` menolak model yang tidak muat **sebelum** memuat, dan menurunkan
   `n_ctx` lalu `n_gpu_layers` bila perlu.
 - Format: `.gguf` bisa langsung; `.safetensors` hanya dideteksi — konversi ke

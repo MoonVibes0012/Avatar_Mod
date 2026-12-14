@@ -3,6 +3,105 @@
 Semua perubahan penting dicatat di sini. Format mengikuti Keep a Changelog;
 versi mengikuti SemVer.
 
+## [2.1.0-final] — 2026-12-14
+
+Build rilis final: Flash Attention + KV cache terkuantisasi, Forced Tool Calling
+& Forced Thinking untuk model tanpa tool native, Guardrails Layer penuh, dan
+optimasi tiga engine. Semua uji lulus (JS 21 berkas, Rust 104 uji).
+
+### Ditambahkan
+
+- **`js/ai/tool_call_engine.js`** — deteksi kapabilitas model (Qwen 2.5/3.x,
+  Llama 3.1+, Mistral v0.3+, Functionary, Hermes, DeepSeek, Granite = native;
+  Gemma, Phi-3, SmolLM, TinyLlama = forced). Mode **Forced** menyuntik skema
+  tool ke system prompt, membatasi keluaran dengan **GBNF grammar**
+  (`grammarForTools`, termasuk `strictArgs` untuk mengunci properti wajib),
+  mem-parse JSON toleran, retry 2× dengan prompt lebih keras, lalu fallback ke
+  NLU.
+- **`js/ai/thinking_engine.js`** — Forced Thinking mode `off`/`auto`/`always`,
+  anggaran token pikir (default 192), grammar blok `<think>` (dengan batas
+  karakter), `ThinkingStream` yang memisahkan aliran token ke panel
+  "🧠 Proses Berpikir" dan jawaban (tahan tag yang terbelah antar token).
+- **`js/ai/output_guard.js`** — auto-repair JSON (koma berlebih, kurung/string
+  belum ditutup, kutip tunggal, kunci tanpa kutip, komentar, code fence),
+  ekstraksi objek pertama yang sadar-string, validasi subset JSON Schema, dan
+  koersi argumen (`"3"` → 3, `"true"` → true, kunci asing dibuang).
+- **`js/ai/loop_guard.js`** — deteksi n-gram (n=3), baris identik, dan siklus
+  ekor karakter; pemotongan aman; saran sampler (repeat/frequency/presence
+  penalty naik, suhu turun) untuk percobaan ulang.
+- **`js/ai/escalation.js`** — tangga eskalasi 4 level (0.7 → 0.3 → greedy →
+  NLU) dengan log alasan, `CircuitBreaker` (3 gagal → jeda 60 detik), pembaca
+  metadata **GGUF** (v2/v3) untuk profiler model (Tiny/Small/Standard + override),
+  kebersihan konteks (jendela 6 giliran, ringkas di >80%, system prompt ≤40%
+  n_ctx), dan penjaga stop sequence.
+- **`js/engine/core/perf.js`** — `ObjectPool` (dipakai `SceneGraph` untuk daur
+  ulang node yang dihapus), `GeometryCache` LRU berbasis byte, `FrameMeter`.
+- **`native-engine/src/llm/perf.rs`** — deteksi big.LITTLE dari cpufreq sysfs
+  dan `tune()` (0 = inti besar saja) + laporan topologi ke UI.
+- **`native-engine/src/simd.rs`** — jalur NEON untuk `mat4_mul`,
+  `transform_point`, `add_slices`, `scale_slice`, dengan uji kesetaraan
+  terhadap versi skalar.
+- **`native-engine/src/render_opt.rs`** — `UniformCache` (uniform yang tidak
+  berubah tidak dikirim ulang), `SkinScratch` (buffer 128×16 dipakai ulang,
+  nol alokasi per draw), `BatchPlanner`/statistik batching.
+- **`tools/probe_models.js`** — uji model GGUF sungguhan lewat `llama-cli`
+  dengan engine aplikasi sebagai penilai (bukan asumsi).
+- **UI** — seksi **⚡ Performa LLM** (toggle Flash Attention + badge "Hemat
+  30–50% KV Cache" + estimasi RAM dinamis, KV Cache FP16/Q8/Q4, slider GPU
+  layers + indikator Vulkan/OpenCL, slider thread big.LITTLE, readout
+  "Flash Attn · KV · GPU · Est RAM"), seksi **Paksa Tool Call** (Auto/Native/
+  Forced), **Thinking** (Off/Auto/Always + slider token), dan panel
+  **🛡️ Guardrails** (indikator kesehatan 🟢🟡🔴, Guardrails Strict, temperature,
+  repetition penalty, maks retry, tombol "Uji Model" 5 probe).
+- **Uji baru**: `test_output_guard.js`, `test_loop_guard.js`,
+  `test_escalation.js`, `test_forced_tool_call.js`, `test_forced_thinking.js`,
+  `test_flash_attn_ui.js`, `test_engine_perf.js`.
+
+### Diubah
+
+- **`llm_shim/vtf_llm_shim.c`** — `vtf_llm_create_ex` (flash attention, KV
+  Q8_0/Q4_0, thread), `vtf_llm_generate_ex` (penalties lengkap, top-k, min-p,
+  GBNF grammar, stop sequence berbasis teks, streaming), chat template bawaan
+  model, `vtf_llm_perf_json`. Tetap memakai API llama.cpp 2026
+  (`flash_attn_type`, `llama_model_load_from_file`, `llama_memory_clear`).
+- **`llm/core.rs`** — `KvType` (F16/Q8_0/Q4_0), field `flash_attn`, `grammar`,
+  `stops`, `top_k`, `min_p`, frequency/presence penalty; validasi memaksa
+  V-cache F16 bila flash attention mati.
+- **`llm/jni_bridge.rs`** — membaca `flash_attn`, `type_k`, `type_v`, `grammar`,
+  array `stop`, dan menuning `n_threads` lewat topologi CPU.
+- **`gles3_mali_backend.rs`** — MVP lewat `simd::mat4_mul`, skinning memakai
+  `SkinScratch` (dulu alokasi `Vec<f32>` 8 KB setiap draw), cache uniform untuk
+  metalness/gloss, statistik `draw_stats_json()`.
+- **`scene.js`/`schema.js`** — `Schema.makeNodeInto` + pool node
+  (`keepRefs` untuk pemanggil yang masih memegang referensi).
+- **`geometry.js`** — semua `build()` melewati `GeometryCache`, plus
+  `cacheStats()`, `clearCache()`, `setCacheEnabled()`.
+- **`local_ai.js`** — jalur LLM memakai ToolCallEngine (native/forced),
+  ThinkingEngine, escalation, loop guard, dan circuit breaker; `health()` dan
+  `resetBreaker()` untuk panel guardrails; hasil `think` diteruskan ke chat.
+- **`chat_popup.js`** — panel collapsible "🧠 Proses Berpikir".
+- **`ai_models_ui.js`** — ditulis ulang; preferensi performa & guardrails
+  disimpan di `localStorage` (`vtf.llm.perf.v1`, `vtf.llm.guard.v1`) dan
+  diteruskan ke `LlmConfig` saat `load()`.
+- **`.gitignore`** — memblokir `*.gguf`, `models/`, `user_keystore.md`,
+  `git_push_instructions.md`, `release.keystore`, `*.b64`, `.kotlin/`.
+- **`jniLibs/*.so` dikeluarkan dari git** (dulu ter-commit meski sudah ada di
+  `.gitignore`); `.so` dibangun ulang oleh CI/Gradle.
+
+### Diperbaiki
+
+- Berkas `dummy` di `res/mipmap-*` membuat `mergeReleaseResources` gagal
+  ("file name must end with .xml or .png") — dihapus.
+- `keystore.properties` dengan path relatif gagal di `validateSigningRelease`;
+  sekarang path absolut.
+- `escalation.configFor` tidak meneruskan flag `nlu` sehingga level 3 tetap
+  memanggil model; sudah diperbaiki.
+- Profiler model salah memilih preset saat override manual (tier tetap).
+- `output_guard.repair` tidak melacak jenis kutip sehingga string berkutip
+  tunggal menelan sisa JSON.
+- `ThinkingStream` membocorkan tag `</think>` yang terbelah antar token ke
+  panel pikir.
+
 ## [2.1.0] — 2026-12-13
 
 Rilis "Forge": LLM native asli, optimasi ARM ekstrem, fitur VTuber lengkap,
