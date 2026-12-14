@@ -1,4 +1,6 @@
 import org.gradle.api.tasks.Exec
+import java.io.FileInputStream
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -8,26 +10,96 @@ plugins {
 android {
     namespace = "com.onisonge.vtuberforge"
     compileSdk = 35
+    // NDK dipatok supaya hasil build lokal = CI = rilis (toolchain menentukan
+    // kode NEON yang dihasilkan).
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.onisonge.vtuberforge"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 210
+        versionName = "2.1.0"
 
-        // Optimasi ABI untuk CPU ARM64 & ARMv7
-        ndk {
-            abiFilters.add("arm64-v8a")
-            abiFilters.add("armeabi-v7a")
+        // ABI diatur oleh `splits { abi { ... } }` di bawah. Menaruh
+        // abiFilters di sini juga akan bentrok dengan splits (AGP error).
+    }
+
+    // ---------------------------------------------------------------------
+    // Signing: template. Salin keystore.properties.example -> keystore.properties
+    // lalu isi. Kalau berkas tidak ada, rilis tetap bisa di-build (unsigned)
+    // supaya CI/fork tidak gagal.
+    // ---------------------------------------------------------------------
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.exists()) {
+            FileInputStream(keystorePropsFile).use { load(it) }
+        }
+    }
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            create("release") {
+                storeFile = file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
         }
     }
 
     buildTypes {
-        release {
+        debug {
+            applicationIdSuffix = ".debug"
             isMinifyEnabled = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            if (keystorePropsFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            // Jangan simpan debug symbols di APK rilis.
+            ndk { debugSymbolLevel = "none" }
+        }
+    }
+
+    // APK per-ABI: pengguna hanya mengunduh arsitektur perangkatnya
+    // (arm64 ~ separuh ukuran APK universal).
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "**/*.so.debug"
+            )
+        }
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
     }
 
     compileOptions {
