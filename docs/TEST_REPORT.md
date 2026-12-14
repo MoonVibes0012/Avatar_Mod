@@ -1,4 +1,4 @@
-# Laporan Verifikasi — VTuber Forge 2.0.0
+# Laporan Verifikasi — VTuber Forge 2.1.0
 
 Dijalankan pada 2026-12-13 di lingkungan Linux (2 core, 3 GB RAM) tanpa Android
 SDK/Gradle. Semua angka di bawah adalah keluaran nyata dari perintah yang
@@ -22,8 +22,12 @@ node tests/run_all.js
 | test_toolbar_shortcuts.js | 3 | ✅ |
 | test_transform_scale_base.js | 2 | ✅ |
 | test_ui_contract.js | 13 | ✅ |
+| test_playcanvas_adapter.js | 8 | ✅ |
+| test_vtuber_core.js | 26 | ✅ |
+| test_llm_mcp_loop.js | 11 | ✅ |
+| test_ai_extensions.js | 18 | ✅ |
 
-**Hasil: 10/10 berkas, 105 assertion lulus.**
+**Hasil: 14/14 berkas, 170 assertion lulus.**
 
 ## 2. Uji Rust
 
@@ -32,29 +36,33 @@ cd native-engine && cargo test --lib
 cd native-engine && cargo test --lib --features jni-bridge
 ```
 
-**Hasil: 87 uji lulus** pada kedua konfigurasi (termasuk 22 uji modul LLM:
+**Hasil: 88 uji lulus** pada kedua konfigurasi (termasuk uji modul LLM:
 budget anti-OOM, prompt builder, sanitasi keluaran, deteksi GGUF/safetensors,
 dan protokol JSON JNI).
 
-## 3. Cross-compile Android (NDK r26c)
+## 3. Cross-compile Android (NDK 27.2.12479018)
 
 ```
 cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs \
   build --release --features jni-bridge
 ```
 
-| ABI | Berkas | Ukuran |
-| --- | --- | --- |
-| arm64-v8a | libplaycanvas_mali_gles3.so | 1.8 MB |
-| armeabi-v7a | libplaycanvas_mali_gles3.so | 1.2 MB |
+| ABI | Berkas | Ukuran | Fitur |
+| --- | --- | --- | --- |
+| arm64-v8a | libplaycanvas_mali_gles3.so | 6.5 MB | `llm,jni-bridge` (llama.cpp statis) |
+| arm64-v8a | libc++_shared.so | 1.8 MB | runtime C++ NDK |
+| armeabi-v7a | libplaycanvas_mali_gles3.so | 1.2 MB | stub (dibangun di CI dengan `llm`) |
 
 Simbol JNI `Java_com_onisonge_vtuberforge_LocalLlmBridge_nativeRequest` dan
-`…_nativeVersion` terverifikasi ada di kedua binari (`llvm-nm -D`).
+`…_nativeVersion` terverifikasi ada (`llvm-nm -D`). Untuk build arm64 dengan
+llama.cpp, `llvm-strings` menemukan simbol ggml/llama dan path
+`/tmp/llama.cpp/src/models/*` sehingga terbukti pustaka LLM benar-benar
+tertaut, bukan stub.
 
-Catatan: ukuran ini adalah build **stub** (tanpa bobot, tanpa llama.cpp).
-Mengaktifkan `--features llm` akan menambah beberapa MB per ABI (llama.cpp
-statis) — masih jauh di bawah 30 MB untuk pustaka, tetapi bobot model tetap
-1–4 GB dan karena itu diimpor terpisah oleh pengguna.
+APK hasil build lokal: `app-arm64-v8a-release-unsigned.apk` 9.0 MB (berisi
+kedua `.so` di atas) dan `app-armeabi-v7a-release-unsigned.apk` 1.4 MB tanpa
+pustaka native — versi v7 dengan LLM dibangun oleh CI. Bobot model tetap
+1–4 GB dan diimpor terpisah oleh pengguna.
 
 ## 4. Smoke test UI (Chromium 146, viewport 420×880 @2x)
 
