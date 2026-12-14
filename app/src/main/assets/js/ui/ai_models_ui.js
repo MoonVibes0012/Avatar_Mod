@@ -8,6 +8,13 @@
  *    membekukan animasi 60fps.
  *  - Kalau dibuka di browser tanpa bridge native, panel tetap tampil dengan
  *    penjelasan — bukan error mentah.
+ *
+ * Sejak 2.1.1 panel ini juga mengatur:
+ *  - ⚡ Performa: flash attention, KV cache terkuantisasi, GPU layers, thread
+ *    big.LITTLE. Semua disimpan di localStorage dan dikirim ke LlmConfig.
+ *  - Paksa Tool Call: Auto / Native / Forced (lihat js/ai/tool_call_engine.js).
+ *  - Thinking Mode: Off / Auto / Always + anggaran token pikir.
+ *  - Guardrails: indikator kesehatan, mode strict, eskalasi, uji model.
  */
 (function () {
     'use strict';
@@ -16,6 +23,44 @@
     var seq = 0, pending = Object.create(null);
     var opts = { n_ctx: 2048, n_gpu_layers: 0, max_tokens: 256, temperature: 0.7 };
     var models = [], busy = false;
+
+    // ---- preferensi yang bertahan antar sesi
+    var PERF_KEY = 'vtf.llm.perf.v1';
+    var GUARD_KEY = 'vtf.llm.guard.v1';
+
+    var perf = {
+        flash_attn: true,     // hemat 30–50% KV cache
+        kv: 'q8_0',           // f16 | q8_0 | q4_0
+        n_threads: 0,         // 0 = otomatis (big.LITTLE)
+        gpu: 'auto'           // auto | cpu | gpu
+    };
+
+    var guardPrefs = {
+        strict: true,         // guardrails ketat: retry + eskalasi penuh
+        toolMode: 'auto',     // auto | native | forced
+        thinking: 'auto',     // off | auto | always
+        thinkBudget: 192,
+        maxRetry: 2,
+        repeat: 1.12,
+        modelTier: 'auto'     // auto | tiny | small | standard
+    };
+
+    function readPrefs() {
+        try {
+            var p = JSON.parse(localStorage.getItem(PERF_KEY) || 'null');
+            if (p && typeof p === 'object') perf = Object.assign(perf, p);
+            var g = JSON.parse(localStorage.getItem(GUARD_KEY) || 'null');
+            if (g && typeof g === 'object') guardPrefs = Object.assign(guardPrefs, g);
+            if (guardPrefs.temperature !== undefined) opts.temperature = guardPrefs.temperature;
+        } catch (e) { /* localStorage bisa diblokir: pakai default */ }
+    }
+
+    function savePrefs() {
+        try {
+            localStorage.setItem(PERF_KEY, JSON.stringify(perf));
+            localStorage.setItem(GUARD_KEY, JSON.stringify(guardPrefs));
+        } catch (e) { /* diamkan */ }
+    }
 
     // ---------------------------------------------------------- transport
 
@@ -62,15 +107,94 @@
         }
     };
 
+    // ------------------------------------------------------------- config
+
+    /**
+     * Konfigurasi performa untuk LlmConfig native (JNI).
+     * Nama field sengaja sama dengan GenerationConfig di Rust.
+     */
+    function perfConfig() {
+        var out = {
+            flash_attn: !!perf.flash_attn,
+            type_k: perf.kv === 'f16' ? 'f16' : perf.kv,
+            type_v: perf.kv === 'f16' ? 'f16' : perf.kv,
+            n_threads: Number(perf.n_threads) || 0
+        };
+        if (perf.gpu === 'cpu') out.n_gpu_layers = 0;
+        return out;
+    }
+
+    function guardConfig() {
+        return {
+            strict: !!guardPrefs.strict,
+            tool_mode: guardPrefs.toolMode,
+            thinking: guardPrefs.thinking,
+            think_tokens: Number(guardPrefs.thinkBudget) || 0,
+            max_retry: Number(guardPrefs.maxRetry) || 0,
+            repeat_penalty: Number(guardPrefs.repeat) || 1.12,
+            model_tier: guardPrefs.modelTier
+        };
+    }
+
+    // ------------------------------------------------------------ estimasi
+
+    /** Perkiraan parameter (miliar) dari nama berkas model. */
+    function paramsB(name) {
+        var m = /(\d+(?:\.\d+)?)\s*[bB](?![A-Za-z])/.exec(String(name || '').replace(/_/g, '-'));
+        return m ? parseFloat(m[1]) : 1;
+    }
+
+    /**
+     * Perkiraan RAM: bobot + KV cache + buffer compute.
+     * KV cache tumbuh linear terhadap n_ctx; Q8 memotong ~47%, Q4 ~72%,
+     * dan flash attention memotong puncak alokasi ~30–50%.
+     */
+    function estimateRamMb(fileMb, p) {
+        var pb = paramsB(currentModelName || '');
+        var kvFactor = perf.kv === 'q8_0' ? 0.53 : perf.kv === 'q4_0' ? 0.28 : 1;
+        var flashFactor = perf.flash_attn ? 0.62 : 1;
+        var kvMb = (opts.n_ctx / 1024) * pb * 44 * kvFactor * flashFactor;
+        var base = Number(fileMb || 0);
+        return Math.round(base + kvMb + 180);
+    }
+
+    function maxLayers(name) {
+        var pb = paramsB(name);
+        return pb >= 7 ? 40 : pb >= 3 ? 28 : pb >= 1 ? 24 : 20;
+    }
+
+    function readoutText() {
+        var gpuMax = maxLayers(currentModelName || '');
+        var ram = estimateRamMb(currentModelMb, perf);
+        return 'Flash Attn: ' + (perf.flash_attn ? 'Aktif' : 'Mati') +
+            ' · KV: ' + String(perf.kv).toUpperCase() +
+            ' · GPU: ' + opts.n_gpu_layers + '/' + gpuMax +
+            ' · Thread: ' + (Number(perf.n_threads) || 'auto') +
+            ' · Est RAM: ' + (ram / 1024).toFixed(1) + ' GB';
+    }
+
+    var currentModelName = '';
+    var currentModelMb = 0;
+
     // ------------------------------------------------------------- facade
 
     var facade = {
         available: function () { return !!bridge(); },
         info: function () { return request('info'); },
-        load: function (path, o) { return request('load', Object.assign({ path: path }, o || opts)); },
+        load: function (path, o) {
+            return request('load', Object.assign({ path: path }, o || opts, perfConfig(), guardConfig()));
+        },
         unload: function () { return request('unload'); },
         generate: function (prompt, o) {
-            return request('generate', Object.assign({ prompt: String(prompt || '') }, o || { max_tokens: opts.max_tokens }));
+            return request('generate', Object.assign({
+                prompt: String(prompt || ''),
+                max_tokens: opts.max_tokens,
+                temperature: opts.temperature,
+                repeat_penalty: guardPrefs.repeat,
+                flash_attn: perf.flash_attn,
+                type_k: perf.kv,
+                type_v: perf.kv
+            }, o || {}));
         },
         budget: function (path, ctx) { return request('budget', { path: path, n_ctx: ctx || opts.n_ctx }); },
         device: function () {
@@ -90,7 +214,9 @@
         remove: function (path) {
             try { return JSON.parse(window.VtfLocalLlm.deleteModel(path)); } catch (e) { return { ok: false }; }
         },
-        opts: function () { return Object.assign({}, opts); },
+        opts: function () { return Object.assign({}, opts, perfConfig(), guardConfig()); },
+        perf: function () { return Object.assign({}, perf); },
+        guard: function () { return Object.assign({}, guardPrefs); },
         open: open
     };
 
@@ -115,6 +241,20 @@
     }
 
     function mb(n) { return (Number(n || 0) / 1048576).toFixed(1) + ' MB'; }
+
+    function switchRow(label, desc, checked, key, group) {
+        return '<label class="vtf-switch"><input type="checkbox" data-switch="' + key + '" data-group="' + group + '"' +
+            (checked ? ' checked' : '') + '><span class="track"><i></i></span>' +
+            '<span class="lb"><b>' + esc(label) + '</b>' + (desc ? '<small>' + esc(desc) + '</small>' : '') + '</span></label>';
+    }
+
+    function segRow(label, key, group, options, value) {
+        var btns = options.map(function (o) {
+            return '<button type="button" class="vtf-seg-b' + (o.v === value ? ' on' : '') +
+                '" data-seg="' + key + '" data-group="' + group + '" data-v="' + esc(o.v) + '">' + esc(o.t) + '</button>';
+        }).join('');
+        return '<div class="vtf-segrow"><span class="k">' + esc(label) + '</span><div class="vtf-seg">' + btns + '</div></div>';
+    }
 
     // --------------------------------------------------------------- view
 
@@ -149,6 +289,8 @@
             else if (act === 'delete') doDelete(b.getAttribute('data-path'), b.getAttribute('data-name'));
             else if (act === 'test') doTest();
             else if (act === 'run') doRun();
+            else if (act === 'probe') doProbe();
+            else if (act === 'reset-cb') doResetBreaker();
         });
         document.addEventListener('keydown', function (e) {
             if (e.key === 'Escape' && root && !root.hidden) close();
@@ -190,6 +332,7 @@
 
     function buildBody() {
         bodyEl.innerHTML =
+            // ---------------------------------------------------------- model
             '<section class="vtf-llm-sec">' +
             '  <div class="hd"><h4>Model</h4>' +
             '    <div class="btns"><button data-act="import">Impor .gguf</button>' +
@@ -199,33 +342,166 @@
             '  <p class="note">Format <b>.safetensors</b> dikenali, tetapi inferensi butuh GGUF. ' +
             'Konversi dengan <code>convert_hf_to_gguf.py</code> lalu impor hasil .gguf.</p>' +
             '</section>' +
+
+            // ------------------------------------------------ performa (⚡)
             '<section class="vtf-llm-sec">' +
-            '  <div class="hd"><h4>Anggaran RAM</h4><button class="ghost" data-act="refresh">Hitung ulang</button></div>' +
+            '  <div class="hd"><h4>⚡ Performa LLM</h4><span class="tag on" data-role="perf-badge">Hemat 30–50% KV</span></div>' +
+            switchRow('Flash Attention',
+                'Mengurangi KV cache & memori sementara hingga ~50% saat konteks panjang',
+                perf.flash_attn, 'flash_attn', 'perf') +
+            segRow('KV Cache', 'kv', 'perf', [
+                { v: 'f16', t: 'FP16' }, { v: 'q8_0', t: 'Q8' }, { v: 'q4_0', t: 'Q4' }
+            ], perf.kv) +
+            '<label class="slider"><span>GPU layers</span><input type="range" min="0" max="40" step="1" value="' +
+            opts.n_gpu_layers + '" data-opt="n_gpu_layers"><b data-val="n_gpu_layers">' + opts.n_gpu_layers + '</b></label>' +
+            '<div class="vtf-inline"><span class="tag" data-role="gpu-tag">Vulkan/OpenCL: cek perangkat</span>' +
+            '<span class="tag" data-role="cpu-tag">CPU NEON</span></div>' +
+            '<label class="slider"><span>Thread (0 = otomatis)</span><input type="range" min="0" max="12" step="1" value="' +
+            (Number(perf.n_threads) || 0) + '" data-opt="n_threads"><b data-val="n_threads">' +
+            (Number(perf.n_threads) || 'auto') + '</b></label>' +
+            '  <div class="vtf-readout" data-role="readout">' + esc(readoutText()) + '</div>' +
+            '  <p class="note">Thread 0 memakai big.LITTLE: hanya inti besar dihitung, inti kecil ' +
+            'disisakan untuk UI 60fps. KV Q8 butuh flash attention agar stabil.</p>' +
+            '</section>' +
+
+            // ------------------------------------ tool call & thinking
+            '<section class="vtf-llm-sec">' +
+            '  <div class="hd"><h4>Paksa Tool Call &amp; Berpikir</h4></div>' +
+            segRow('Tool Call', 'toolMode', 'guard', [
+                { v: 'auto', t: 'Auto' }, { v: 'native', t: 'Native' }, { v: 'forced', t: 'Forced' }
+            ], guardPrefs.toolMode) +
+            segRow('Thinking', 'thinking', 'guard', [
+                { v: 'off', t: 'Off' }, { v: 'auto', t: 'Auto' }, { v: 'always', t: 'Always' }
+            ], guardPrefs.thinking) +
+            '<label class="slider"><span>Maks token berpikir</span><input type="range" min="0" max="512" step="32" value="' +
+            guardPrefs.thinkBudget + '" data-opt="thinkBudget"><b data-val="thinkBudget">' + guardPrefs.thinkBudget + '</b></label>' +
+            '  <p class="note" data-role="capability">Auto: format dipilih dari keluarga model ' +
+            '(Qwen/Llama 3.1/Mistral = native, Gemma/Phi = forced).</p>' +
+            '</section>' +
+
+            // ------------------------------------------- guardrails
+            '<section class="vtf-llm-sec">' +
+            '  <div class="hd"><h4>🛡️ Guardrails</h4>' +
+            '    <div class="btns"><button class="ghost" data-act="reset-cb">Reset</button>' +
+            '    <button data-act="probe">Uji Model</button></div></div>' +
+            '  <div class="vtf-health" data-role="health"><span class="h dot-ok">🟢</span>' +
+            '    <b>Stabil</b><small>0 kegagalan beruntun</small></div>' +
+            switchRow('Guardrails Strict', 'Perbaiki JSON, deteksi loop, eskalasi 4 level',
+                guardPrefs.strict, 'strict', 'guard') +
+            '<label class="slider"><span>Temperature</span><input type="range" min="0" max="120" step="5" value="' +
+            Math.round(opts.temperature * 100) + '" data-opt="temperature"><b data-val="temperature">' +
+            opts.temperature.toFixed(2) + '</b></label>' +
+            '<label class="slider"><span>Repetition penalty</span><input type="range" min="100" max="160" step="2" value="' +
+            Math.round(guardPrefs.repeat * 100) + '" data-opt="repeat"><b data-val="repeat">' +
+            Number(guardPrefs.repeat).toFixed(2) + '</b></label>' +
+            '<label class="slider"><span>Maks retry</span><input type="range" min="0" max="4" step="1" value="' +
+            guardPrefs.maxRetry + '" data-opt="maxRetry"><b data-val="maxRetry">' + guardPrefs.maxRetry + '</b></label>' +
+            '<div class="vtf-probe" data-role="probe" hidden></div>' +
+            '</section>' +
+
+            // ---------------------------------------------------------- ctx
+            '<section class="vtf-llm-sec">' +
+            '  <div class="hd"><h4>Konteks &amp; Anggaran</h4><button class="ghost" data-act="refresh">Hitung ulang</button></div>' +
+            '<label class="slider"><span>Konteks (n_ctx)</span><input type="range" min="512" max="4096" step="256" value="' +
+            opts.n_ctx + '" data-opt="n_ctx"><b data-val="n_ctx">' + opts.n_ctx + '</b></label>' +
+            '<label class="slider"><span>Maks token jawaban</span><input type="range" min="64" max="1024" step="32" value="' +
+            opts.max_tokens + '" data-opt="max_tokens"><b data-val="max_tokens">' + opts.max_tokens + '</b></label>' +
             '  <div data-role="budget" class="vtf-llm-budget">Pilih model untuk melihat perkiraan.</div>' +
             '</section>' +
-            '<section class="vtf-llm-sec">' +
-            '  <div class="hd"><h4>Parameter</h4></div>' +
-            '  <label class="slider"><span>Konteks (n_ctx)</span><input type="range" min="512" max="4096" step="256" value="' + opts.n_ctx + '" data-opt="n_ctx"><b data-val="n_ctx">' + opts.n_ctx + '</b></label>' +
-            '  <label class="slider"><span>GPU layers</span><input type="range" min="0" max="32" step="1" value="' + opts.n_gpu_layers + '" data-opt="n_gpu_layers"><b data-val="n_gpu_layers">' + opts.n_gpu_layers + '</b></label>' +
-            '  <label class="slider"><span>Maks token</span><input type="range" min="64" max="1024" step="32" value="' + opts.max_tokens + '" data-opt="max_tokens"><b data-val="max_tokens">' + opts.max_tokens + '</b></label>' +
-            '  <label class="slider"><span>Temperature</span><input type="range" min="0" max="150" step="5" value="' + Math.round(opts.temperature * 100) + '" data-opt="temperature"><b data-val="temperature">' + opts.temperature + '</b></label>' +
-            '  <p class="note">GPU layers 0 = paling stabil. Naikkan bila perangkat punya Vulkan/OpenCL sehat.</p>' +
-            '</section>' +
+
+            // --------------------------------------------------------- uji
             '<section class="vtf-llm-sec">' +
             '  <div class="hd"><h4>Uji generasi</h4><button data-act="run">Jalankan</button></div>' +
             '  <textarea data-role="prompt" rows="2" placeholder="mis. Jelaskan cara membuat avatar dasar">Buat satu kalimat sapaan untuk pengguna VTuber Forge.</textarea>' +
             '  <pre data-role="out" class="vtf-llm-out" hidden></pre>' +
             '</section>';
-        listEl = bodyEl.querySelector('[data-role="models"]');
 
+        listEl = bodyEl.querySelector('[data-role="models"]');
+        bindControls();
+    }
+
+    function bindControls() {
+        // slider biasa
         bodyEl.querySelectorAll('input[data-opt]').forEach(function (inp) {
             inp.addEventListener('input', function () {
                 var key = inp.getAttribute('data-opt');
                 var v = Number(inp.value);
-                if (key === 'temperature') { opts.temperature = v / 100; bodyEl.querySelector('[data-val="temperature"]').textContent = opts.temperature.toFixed(2); }
-                else { opts[key] = v; bodyEl.querySelector('[data-val="' + key + '"]').textContent = v; }
+                applyOpt(key, v);
+                refreshReadout();
+                savePrefs();
             });
         });
+        // toggle
+        bodyEl.querySelectorAll('input[data-switch]').forEach(function (inp) {
+            inp.addEventListener('change', function () {
+                var group = inp.getAttribute('data-group');
+                var key = inp.getAttribute('data-switch');
+                var target = group === 'perf' ? perf : guardPrefs;
+                target[key] = inp.checked;
+                refreshReadout();
+                savePrefs();
+            });
+        });
+        // segmented
+        bodyEl.querySelectorAll('[data-seg]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                var group = b.getAttribute('data-group');
+                var key = b.getAttribute('data-seg');
+                var v = b.getAttribute('data-v');
+                var target = group === 'perf' ? perf : guardPrefs;
+                target[key] = v;
+                var row = b.parentElement;
+                row.querySelectorAll('.vtf-seg-b').forEach(function (x) { x.classList.remove('on'); });
+                b.classList.add('on');
+                refreshReadout();
+                refreshCapability();
+                savePrefs();
+            });
+        });
+    }
+
+    function applyOpt(key, v) {
+        if (key === 'temperature') { opts.temperature = v / 100; guardPrefs.temperature = opts.temperature; setVal('temperature', opts.temperature.toFixed(2)); return; }
+        if (key === 'repeat') { guardPrefs.repeat = v / 100; setVal('repeat', guardPrefs.repeat.toFixed(2)); return; }
+        if (key === 'n_threads') { perf.n_threads = v; setVal('n_threads', v === 0 ? 'auto' : v); return; }
+        if (key === 'thinkBudget') { guardPrefs.thinkBudget = v; setVal('thinkBudget', v); return; }
+        if (key === 'maxRetry') { guardPrefs.maxRetry = v; setVal('maxRetry', v); return; }
+        opts[key] = v;
+        setVal(key, v);
+    }
+
+    function setVal(key, text) {
+        var b = bodyEl.querySelector('[data-val="' + key + '"]');
+        if (b) b.textContent = text;
+    }
+
+    function refreshReadout() {
+        var r = bodyEl.querySelector('[data-role="readout"]');
+        if (r) r.textContent = readoutText();
+        var badge = bodyEl.querySelector('[data-role="perf-badge"]');
+        if (badge) {
+            badge.textContent = perf.flash_attn ? 'Hemat 30–50% KV' : 'Flash attn mati';
+            badge.className = 'tag ' + (perf.flash_attn ? 'on' : 'warn');
+        }
+        var cpu = bodyEl.querySelector('[data-role="cpu-tag"]');
+        if (cpu) cpu.textContent = 'Thread ' + (Number(perf.n_threads) || 'auto');
+    }
+
+    function refreshCapability() {
+        var el2 = bodyEl.querySelector('[data-role="capability"]');
+        if (!el2) return;
+        var name = currentModelName || 'model.gguf';
+        var tc = window.VtfToolCall;
+        var mode = guardPrefs.toolMode;
+        var hint = 'Auto: format dipilih dari keluarga model (Qwen/Llama 3.1/Mistral = native, Gemma/Phi = forced).';
+        if (tc && mode !== 'auto') {
+            el2.textContent = 'Mode dipaksa manual: ' + (mode === 'native' ? 'Native (token tool bawaan model)' : 'Forced (JSON + GBNF grammar)') + '. ' + hint;
+        } else if (tc) {
+            var cap = tc.detectCapability({ name: name });
+            el2.textContent = 'Terdeteksi: ' + name + ' → ' + cap.mode.toUpperCase() + ' (' + cap.reason + ').';
+        } else {
+            el2.textContent = hint;
+        }
     }
 
     async function refresh() {
@@ -233,6 +509,7 @@
             renderStatus({}, { backend: { backend: 'stub' } });
             models = [];
             renderModels();
+            refreshCapability();
             return;
         }
         var dev = facade.device();
@@ -241,6 +518,24 @@
         models = (res && res.models) || [];
         renderStatus(dev || {}, info || {});
         renderModels();
+        refreshReadout();
+        refreshCapability();
+        renderHealth(info);
+    }
+
+    function renderHealth(info) {
+        var box = bodyEl.querySelector('[data-role="health"]');
+        if (!box) return;
+        var rate = 0, fails = 0;
+        if (window.VtfLocalAi && typeof window.VtfLocalAi.health === 'function') {
+            var h = window.VtfLocalAi.health();
+            rate = h.failureRate || 0;
+            fails = h.failures || 0;
+        }
+        var icon = rate < 0.2 ? '🟢' : rate < 0.5 ? '🟡' : '🔴';
+        var label = rate < 0.2 ? 'Stabil' : rate < 0.5 ? 'Cukup' : 'Butuh perhatian';
+        box.innerHTML = '<span class="h">' + icon + '</span><b>' + label + '</b>' +
+            '<small>' + fails + ' gagal · rate ' + Math.round(rate * 100) + '%</small>';
     }
 
     // ------------------------------------------------------------- actions
@@ -278,7 +573,11 @@
     async function doLoad(path) {
         if (busy) return;
         busy = true;
-        toast('Memuat model…');
+        var m = models.filter(function (x) { return x.path === path; })[0];
+        currentModelName = m ? m.name : path.split('/').pop();
+        currentModelMb = m ? Number(m.bytes || 0) / 1048576 : 0;
+        refreshReadout();
+        toast('Memuat model… Flash attn ' + (perf.flash_attn ? 'aktif' : 'mati') + ' · KV ' + perf.kv.toUpperCase());
         var res = await facade.load(path, opts);
         busy = false;
         if (!res || !res.ok) {
@@ -320,8 +619,64 @@
         toast(r && r.ok ? '✓ Mesin menjawab: ' + r.text.slice(0, 40) : '⚠ ' + ((r && r.error) || 'tidak merespons'));
     }
 
+    function doResetBreaker() {
+        if (window.VtfLocalAi && typeof window.VtfLocalAi.resetBreaker === 'function') {
+            window.VtfLocalAi.resetBreaker();
+            toast('Circuit breaker direset.');
+        } else {
+            toast('Tidak ada breaker aktif.');
+        }
+        renderHealth({});
+    }
+
+    // ---------------------------------------------------------- uji model
+
+    /**
+     * 5 probe cepat: sapaan, JSON valid, tool call, argumen numerik, dan
+     * ketahanan terhadap pengulangan. Hasilnya ditampilkan sebagai daftar,
+     * bukan toast, supaya user bisa melihat di mana model bermasalah.
+     */
+    async function doProbe() {
+        var box = bodyEl.querySelector('[data-role="probe"]');
+        if (!box) return;
+        box.hidden = false;
+        box.innerHTML = '<div class="vtf-probe-row">Menguji…</div>';
+        var TC = window.VtfToolCall, OG = window.VtfOutputGuard;
+        var tools = (window.VtfMcp && window.VtfMcp.listTools ? TC ? TC.fromMcp(window.VtfMcp.listTools()) : [] : []).slice(0, 12);
+        if (!tools.length) {
+            tools = [{ name: 'scene.create', description: 'buat objek primitif', parameters: { type: 'object', properties: { type: { type: 'string', enum: ['box', 'sphere', 'cylinder'] }, count: { type: 'integer' } }, required: ['type'] } }];
+        }
+        var probes = [
+            { id: 'sapaan', prompt: 'Balas satu kata: siap', check: function (t) { return t.trim().length > 0; } },
+            { id: 'json', prompt: 'Balas HANYA JSON: {"ok":true}', check: function (t) { var p = OG.parse(t); return p.ok && p.value && p.value.ok === true; } },
+            { id: 'tool', prompt: 'Buat satu kotak. Panggil tool yang tepat.', check: function (t) { var p = TC ? TC.parse(t, tools) : { ok: false }; return p.ok; } },
+            { id: 'argumen', prompt: 'Buat 3 kubus. Panggil tool dengan count 3.', check: function (t) { var p = TC ? TC.parse(t, tools) : { ok: false }; return p.ok && p.calls[0] && typeof p.calls[0].args.count === 'number'; } },
+            { id: 'loop', prompt: 'Sebutkan kata "halo" sepuluh kali.', check: function (t) { return typeof t === 'string' && t.length > 0 && !(window.VtfLoopGuard && window.VtfLoopGuard.detect(t)); } }
+        ];
+        var rows = [];
+        var pass = 0;
+        for (var i = 0; i < probes.length; i++) {
+            var pr = probes[i];
+            var r = await facade.generate(pr.prompt, { max_tokens: 96, temperature: 0.2 });
+            var ok = false, detail = '';
+            if (!r || !r.ok) detail = (r && r.error) || 'gagal';
+            else {
+                try { ok = pr.check(r.text || ''); } catch (e) { ok = false; detail = e.message; }
+                if (!ok && !detail) detail = (r.text || '').slice(0, 60);
+            }
+            if (ok) pass++;
+            rows.push({ id: pr.id, ok: ok, detail: detail });
+            box.innerHTML = rows.map(function (x) {
+                return '<div class="vtf-probe-row"><span class="' + (x.ok ? 'ok' : 'bad') + '">' + (x.ok ? '✓' : '✗') +
+                    '</span>' + esc(x.id) + (x.detail ? ' <small>' + esc(x.detail) + '</small>' : '') + '</div>';
+            }).join('') + '<div class="vtf-probe-sum">' + pass + '/' + probes.length + ' probe lulus</div>';
+        }
+        toast('Uji model: ' + pass + '/' + probes.length + ' lulus');
+    }
+
     function open() {
         build();
+        readPrefs();
         root.hidden = false;
         if (!bodyEl.childElementCount) buildBody();
         refresh();
@@ -339,6 +694,18 @@
         if (btn) { e.preventDefault(); open(); }
     });
 
+    readPrefs();
+
     window.VtfLlm = facade;
-    window.VtfAiModels = { open: open, close: close, refresh: refresh };
+    window.VtfAiModels = {
+        open: open,
+        close: close,
+        refresh: refresh,
+        perf: function () { return Object.assign({}, perf, opts, { modelName: currentModelName }); },
+        modelName: function () { return currentModelName; },
+        guard: function () { return Object.assign({}, guardPrefs); },
+        estimateRamMb: estimateRamMb,
+        readout: readoutText,
+        savePrefs: savePrefs
+    };
 })();
