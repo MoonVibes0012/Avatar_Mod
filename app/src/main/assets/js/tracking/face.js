@@ -44,6 +44,33 @@
         z: 0
     };
 
+    // Filter One Euro + pengukur blur (js/tracking/one_euro.js).
+    // Saat frame blur, pose terakhir ditahan supaya kepala tidak "mengebat".
+    let _headVecFilter = null;
+    let _faceConfidence = 1;
+    let _lastFaceTime = 0;
+    let _faceFrames = 0;
+    let _faceHeldFrames = 0;
+    let _lastFrame = null;
+
+    function headFilter() {
+        if (!_headVecFilter) {
+            _headVecFilter = (window.VtfOneEuro && window.VtfOneEuro.createHeadFilter)
+                ? window.VtfOneEuro.createHeadFilter()
+                : null;
+        }
+        return _headVecFilter;
+    }
+
+    function measureFaceConfidence() {
+        const O = window.VtfOneEuro;
+        if (!O || typeof O.blurScore !== 'function' || !videoElement) return 1;
+        const sharp = O.blurScore(videoElement);
+        if (sharp === null) return 1;
+        // Blur tinggi (sharp rendah) → confidence rendah.
+        return Math.max(0, Math.min(1, sharp * 0.85 + 0.15 * _faceConfidence));
+    }
+
     function byId(id) {
         try {
             return document.getElementById(id);
@@ -161,10 +188,28 @@
         const selected = getFaceSelected();
         if (!selected || !faceTrackingActive) return;
 
-        const smooth = 0.25;
-        currentHeadRot.x += (targetHeadRot.x - currentHeadRot.x) * smooth;
-        currentHeadRot.y += (targetHeadRot.y - currentHeadRot.y) * smooth;
-        currentHeadRot.z += (targetHeadRot.z - currentHeadRot.z) * smooth;
+        const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() / 1000 : Date.now() / 1000;
+        const dt = _lastFaceTime ? Math.max(1e-3, now - _lastFaceTime) : 1 / 30;
+        _lastFaceTime = now;
+
+        const filter = headFilter();
+        let target = [targetHeadRot.x, targetHeadRot.y, targetHeadRot.z];
+        if (filter) {
+            // confidence rendah → filter "menahan" nilai terakhir (anti-blur).
+            target = filter.filter(target, now, _faceConfidence);
+            if (filter.held > _faceHeldFrames) _faceHeldFrames = filter.held;
+        } else {
+            const smooth = 0.25;
+            target = [
+                currentHeadRot.x + (targetHeadRot.x - currentHeadRot.x) * smooth,
+                currentHeadRot.y + (targetHeadRot.y - currentHeadRot.y) * smooth,
+                currentHeadRot.z + (targetHeadRot.z - currentHeadRot.z) * smooth
+            ];
+        }
+        currentHeadRot.x = target[0];
+        currentHeadRot.y = target[1];
+        currentHeadRot.z = target[2];
+        _faceFrames++;
 
         if (headBone && typeof headBone.setLocalEulerAngles === 'function') {
             const base = headBindEuler || {
@@ -207,7 +252,20 @@
         if (!faceTrackingActive) return;
 
         const landmarks = results && results.multiFaceLandmarks && results.multiFaceLandmarks[0];
-        if (!landmarks) return;
+        if (!landmarks) {
+            // Wajah keluar frame: tahan pose terakhir, jangan reset mendadak.
+            _faceConfidence = Math.max(0, _faceConfidence * 0.6);
+            return;
+        }
+
+        // Anti-blur: ukur ketajaman frame sebelum landmark dipakai.
+        _faceConfidence = measureFaceConfidence();
+        if (_faceConfidence < 0.12) {
+            // Frame terlalu blur untuk sudut kecil: pertahankan pose, tapi
+            // ekspresi tetap dinetralkan perlahan agar tidak "nyangkut".
+            applyFaceHeadRotation();
+            return;
+        }
 
         const KalidoKitRef = (typeof window.Kalidokit !== 'undefined')
         ? window.Kalidokit: ((typeof window.KalidoKit !== 'undefined') ? window.KalidoKit: null);
@@ -239,10 +297,14 @@
                 }
 
                 const selected = getFaceSelected();
+                let blinkLV = 0;
+                let blinkRV = 0;
                 if (solved && solved.eye && selected) {
                     const blinkL = 1 - Math.max(0, Math.min(1, Number(solved.eye.l) || 0));
                     const blinkR = 1 - Math.max(0, Math.min(1, Number(solved.eye.r) || 0));
                     const avgBlink = (blinkL + blinkR) * 0.5;
+                    blinkLV = blinkL;
+                    blinkRV = blinkR;
 
                     const api = window.VtfModelExpressionApi;
                     const exprMap = api ? api.getExpressionsMap(selected): {};
@@ -261,6 +323,16 @@
                     applyFaceExpressionWeight(selected, 'ou', m.U || 0, ['ou', 'u'], ['ou', 'u']);
                     applyFaceExpressionWeight(selected, 'ee', m.E || 0, ['ee', 'e'], ['ee', 'e']);
                     applyFaceExpressionWeight(selected, 'oh', m.O || 0, ['oh', 'o'], ['oh', 'o']);
+                    _lastFrame = {
+                        t: (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
+                        head: { x: targetHeadRot.x, y: targetHeadRot.y, z: targetHeadRot.z },
+                        mouth: Math.max(m.A || 0, m.O || 0, m.E || 0),
+                        blinkL: blinkLV,
+                        blinkR: blinkRV,
+                        smile: 0,
+                        brow: 0,
+                        hand: null
+                    };
                 }
             } catch (e) {
                 logFaceErrorThrottled('Kalidokit.solve', e);
@@ -500,7 +572,20 @@
         stop: stopFaceTracking,
         toggle: toggleFaceTracking,
         bindUI: bindFaceControls,
-        isActive: () => faceTrackingActive
+        isActive: () => faceTrackingActive,
+        /** Diagnostik anti-blur untuk panel AI / test UI. */
+        lastFrame: () => _lastFrame,
+        stats: () => ({
+            frames: _faceFrames,
+            confidence: Number(_faceConfidence.toFixed(3)),
+            heldFrames: _headVecFilter ? _headVecFilter.held : 0,
+            filter: _headVecFilter ? 'one-euro' : 'lerp'
+        }),
+        resetFilter: () => {
+            if (_headVecFilter) _headVecFilter.reset();
+            _faceConfidence = 1;
+            _faceFrames = 0;
+        }
     };
 
     logFace("✅ face.js loaded");
