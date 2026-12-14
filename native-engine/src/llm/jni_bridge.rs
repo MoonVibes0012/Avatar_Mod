@@ -78,16 +78,102 @@ pub fn json_bool(src: &str, key: &str) -> bool {
     false
 }
 
+/// Parser array string datar: `"stop":["</think>","</json>"]`.
+/// Cukup untuk stop sequence; tidak mencoba menjadi parser JSON lengkap.
+pub fn json_str_array(src: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{}\"", key);
+    let start = match src.find(&needle) {
+        Some(s) => s + needle.len(),
+        None => return Vec::new(),
+    };
+    let rest = &src[start..];
+    let open = match rest.find('[') {
+        Some(i) => i,
+        None => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    let mut i = start + open + 1;
+    let bytes = src.as_bytes();
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\"' => {
+                i += 1;
+                let mut token = String::new();
+                let mut escaped = false;
+                while i < bytes.len() {
+                    let c = bytes[i] as char;
+                    if escaped {
+                        token.push(match c {
+                            'n' => '\n',
+                            't' => '\t',
+                            'r' => '\r',
+                            other => other,
+                        });
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        break;
+                    } else {
+                        token.push(c);
+                    }
+                    i += 1;
+                }
+                out.push(token);
+            }
+            b']' => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
 fn cfg_from(req: &str) -> GenerationConfig {
     let mut cfg = GenerationConfig::default();
     if let Some(v) = json_num(req, "n_ctx") {
         cfg.n_ctx = v as u32;
     }
+    if req.contains("\"flash_attn\"") {
+        cfg.flash_attn = json_bool(req, "flash_attn");
+    }
+    if let Some(v) = json_str(req, "type_k") {
+        cfg.kv_k = super::core::KvType::parse(&v);
+    }
+    if let Some(v) = json_str(req, "type_v") {
+        cfg.kv_v = super::core::KvType::parse(&v);
+    }
+    if let Some(v) = json_num(req, "top_k") {
+        cfg.top_k = v as u32;
+    }
+    if let Some(v) = json_num(req, "min_p") {
+        cfg.min_p = v as f32;
+    }
+    if let Some(v) = json_num(req, "frequency_penalty") {
+        cfg.frequency_penalty = v as f32;
+    }
+    if let Some(v) = json_num(req, "presence_penalty") {
+        cfg.presence_penalty = v as f32;
+    }
+    if let Some(v) = json_num(req, "repeat_penalty") {
+        cfg.repeat_penalty = v as f32;
+    }
+    if let Some(v) = json_str(req, "grammar") {
+        if !v.trim().is_empty() {
+            cfg.grammar = Some(v);
+        }
+    }
+    let stops = json_str_array(req, "stop");
+    if !stops.is_empty() {
+        cfg.stops = stops;
+    }
     if let Some(v) = json_num(req, "n_gpu_layers") {
         cfg.n_gpu_layers = v as u32;
     }
     if let Some(v) = json_num(req, "n_threads") {
-        cfg.n_threads = v as u32;
+        // 0 = otomatis: ambil inti big saja (big.LITTLE), sisakan little
+        // untuk UI WebView supaya animasi tidak turun ke 30fps.
+        cfg.n_threads = super::perf::CpuTopology::detect().tune(v as u32);
     }
     if let Some(v) = json_num(req, "max_tokens") {
         cfg.max_tokens = v as u32;

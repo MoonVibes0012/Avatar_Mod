@@ -19,6 +19,7 @@
 pub mod budget;
 pub mod core;
 pub mod model_file;
+pub mod perf;
 
 #[cfg(feature = "llm")]
 pub mod llama_backend;
@@ -33,6 +34,7 @@ pub mod jni_bridge;
 pub use budget::{Budget, BudgetPlan, DeviceProfile, ModelFootprint};
 pub use core::{GenerationConfig, GenerationResult, LlmError, LlmSession, PromptBuilder};
 pub use model_file::{detect_format, ModelFormat};
+pub use perf::CpuTopology;
 
 /// Versi modul LLM, ditampilkan di Pengaturan.
 pub const LLM_VERSION: &str = concat!("vtf-llm/", env!("CARGO_PKG_VERSION"));
@@ -52,13 +54,15 @@ pub fn backend_name() -> &'static str {
 /// Info ringkas untuk UI Pengaturan (dipakai lewat JNI `nativeInfo`).
 pub fn runtime_info() -> String {
     let profile = DeviceProfile::detect();
+    let topo = CpuTopology::detect();
     format!(
-        "{{\"backend\":\"{}\",\"version\":\"{}\",\"cpu_threads\":{},\"ram_total_mb\":{},\"ram_free_mb\":{},\"gpu_layers_max\":{}}}",
+        "{{\"backend\":\"{}\",\"version\":\"{}\",\"cpu_threads\":{},\"ram_total_mb\":{},\"ram_free_mb\":{},\"gpu_layers_max\":{},\"topology\":{}}}",
         backend_name(),
         env!("CARGO_PKG_VERSION"),
         profile.cpu_threads,
         profile.ram_total_mb,
         profile.ram_free_mb,
-        profile.recommended_gpu_layers
+        profile.recommended_gpu_layers,
+        topo.json()
     )
 }

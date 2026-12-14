@@ -29,6 +29,42 @@ impl fmt::Display for LlmError {
 
 impl std::error::Error for LlmError {}
 
+/// Tipe penyimpanan KV cache. Kode angka dipakai lintas FFI
+/// (0 = F16, 1 = Q8_0, 2 = Q4_0) dan harus sama dengan vtf_llm_shim.c.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvType {
+    F16,
+    Q8_0,
+    Q4_0,
+}
+
+impl KvType {
+    pub fn code(self) -> i32 {
+        match self {
+            KvType::F16 => 0,
+            KvType::Q8_0 => 1,
+            KvType::Q4_0 => 2,
+        }
+    }
+
+    /// Terima nama dari UI ("f16", "q8_0", "q4_0") atau angka.
+    pub fn parse(s: &str) -> KvType {
+        match s.trim().to_lowercase().as_str() {
+            "q8" | "q8_0" | "1" => KvType::Q8_0,
+            "q4" | "q4_0" | "2" => KvType::Q4_0,
+            _ => KvType::F16,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KvType::F16 => "f16",
+            KvType::Q8_0 => "q8_0",
+            KvType::Q4_0 => "q4_0",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GenerationConfig {
     pub n_ctx: u32,
@@ -38,6 +74,19 @@ pub struct GenerationConfig {
     pub temperature: f32,
     pub top_p: f32,
     pub repeat_penalty: f32,
+    /// Flash attention: memangkas KV cache & bandwidth 30–50% pada konteks
+    /// panjang. Wajib aktif bila V-cache terkuantisasi dipakai.
+    pub flash_attn: bool,
+    pub kv_k: KvType,
+    pub kv_v: KvType,
+    pub top_k: u32,
+    pub min_p: f32,
+    pub frequency_penalty: f32,
+    pub presence_penalty: f32,
+    /// GBNF grammar (forced tool calling). `None` = tanpa batasan.
+    pub grammar: Option<String>,
+    /// Stop sequence berbasis teks; dicocokkan di sisi C saat streaming.
+    pub stops: Vec<String>,
     /// Batas aman keluaran (byte) agar UI tidak kebanjiran teks.
     pub max_output_bytes: usize,
 }
@@ -52,6 +101,15 @@ impl Default for GenerationConfig {
             temperature: 0.7,
             top_p: 0.9,
             repeat_penalty: 1.1,
+            flash_attn: true,
+            kv_k: KvType::Q8_0,
+            kv_v: KvType::Q8_0,
+            top_k: 40,
+            min_p: 0.05,
+            frequency_penalty: 0.0,
+            presence_penalty: 0.0,
+            grammar: None,
+            stops: Vec::new(),
             max_output_bytes: 32 * 1024,
         }
     }
@@ -65,6 +123,23 @@ impl GenerationConfig {
         self.temperature = self.temperature.clamp(0.0, 2.0);
         self.top_p = self.top_p.clamp(0.05, 1.0);
         self.repeat_penalty = self.repeat_penalty.clamp(0.5, 2.0);
+        self.top_k = self.top_k.clamp(1, 200);
+        self.min_p = self.min_p.clamp(0.0, 1.0);
+        self.frequency_penalty = self.frequency_penalty.clamp(0.0, 2.0);
+        self.presence_penalty = self.presence_penalty.clamp(0.0, 2.0);
+        // KV cache Q4/Q8 pada V hanya valid dengan flash attention.
+        if !self.flash_attn {
+            self.kv_v = KvType::F16;
+        }
+        // Grammar raksasa (> 64 KB) hampir pasti salah tulis; abaikan.
+        if let Some(g) = &self.grammar {
+            if g.len() > 64 * 1024 {
+                self.grammar = None;
+            }
+        }
+        if self.stops.len() > 16 {
+            self.stops.truncate(16);
+        }
         if self.max_output_bytes == 0 {
             self.max_output_bytes = 8 * 1024;
         }
@@ -265,14 +340,18 @@ impl LlmSession {
     /// Ringkasan JSON untuk UI (tanpa bobot model).
     pub fn info_json(&self) -> String {
         format!(
-            "{{\"path\":\"{}\",\"loaded\":{},\"n_ctx\":{},\"n_gpu_layers\":{},\"n_threads\":{},\"total_tokens\":{},\"backend\":\"{}\"}}",
+            "{{\"path\":\"{}\",\"loaded\":{},\"n_ctx\":{},\"n_gpu_layers\":{},\"n_threads\":{},\"total_tokens\":{},\"backend\":\"{}\",\"flash_attn\":{},\"type_k\":\"{}\",\"type_v\":\"{}\",\"grammar\":{}}}",
             escape_json(&self.path),
             self.is_loaded(),
             self.config.n_ctx,
             self.config.n_gpu_layers,
             self.config.n_threads,
             self.total_tokens,
-            backend::name()
+            backend::name(),
+            self.config.flash_attn,
+            self.config.kv_k.as_str(),
+            self.config.kv_v.as_str(),
+            self.config.grammar.is_some()
         )
     }
 }

@@ -15,6 +15,38 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 extern "C" {
+    fn vtf_llm_create_ex(
+        path: *const c_char,
+        n_ctx: i32,
+        n_gpu_layers: i32,
+        n_threads: i32,
+        flash_attn: i32,
+        type_k: i32,
+        type_v: i32,
+        err: *mut c_char,
+        errlen: i32,
+    ) -> *mut c_void;
+    fn vtf_llm_generate_ex(
+        handle: *mut c_void,
+        prompt: *const c_char,
+        max_tokens: i32,
+        temperature: f32,
+        top_p: f32,
+        repeat_penalty: f32,
+        frequency_penalty: f32,
+        presence_penalty: f32,
+        top_k: i32,
+        min_p: f32,
+        grammar: *const c_char,
+        stops: *const c_char,
+        out: *mut c_char,
+        outlen: i32,
+        cb: Option<unsafe extern "C" fn(*const c_char, i32, *mut c_void)>,
+        user: *mut c_void,
+        err: *mut c_char,
+        errlen: i32,
+    ) -> i32;
+    fn vtf_llm_perf_json(handle: *mut c_void, out: *mut c_char, outlen: i32);
     fn vtf_llm_create(
         path: *const c_char,
         n_ctx: i32,
@@ -88,12 +120,17 @@ const ERR_LEN: usize = 512;
 pub fn load(path: &str, cfg: &GenerationConfig) -> Result<u64, LlmError> {
     let cpath = CString::new(path).map_err(|_| LlmError::Io("path berisi NUL".into()))?;
     let mut err = [0i8; ERR_LEN];
+    // Konfigurasi performa diteruskan sekaligus: flash attention, tipe KV
+    // cache, jumlah layer GPU, dan jumlah thread (big.LITTLE).
     let ptr = unsafe {
-        vtf_llm_create(
+        vtf_llm_create_ex(
             cpath.as_ptr(),
             cfg.n_ctx as i32,
             cfg.n_gpu_layers as i32,
             cfg.n_threads as i32,
+            if cfg.flash_attn { 1 } else { 0 },
+            cfg.kv_k.code(),
+            cfg.kv_v.code(),
             err.as_mut_ptr() as *mut c_char,
             ERR_LEN as i32,
         )
@@ -137,16 +174,29 @@ pub fn generate(handle: u64, prompt: &str, cfg: &GenerationConfig) -> Result<Gen
     let out_cap = cfg.max_output_bytes.min(256 * 1024);
     let mut out = vec![0u8; out_cap];
     let mut err = [0i8; ERR_LEN];
+    let cgrammar = cfg
+        .grammar
+        .as_ref()
+        .and_then(|g| CString::new(g.as_str()).ok());
+    let cstops = stops_to_c(&cfg.stops);
     let n = unsafe {
-        vtf_llm_generate(
+        vtf_llm_generate_ex(
             ptr,
             cprompt.as_ptr(),
             cfg.max_tokens as i32,
             cfg.temperature,
             cfg.top_p,
             cfg.repeat_penalty,
+            cfg.frequency_penalty,
+            cfg.presence_penalty,
+            cfg.top_k as i32,
+            cfg.min_p,
+            cgrammar.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            cstops.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
             out.as_mut_ptr() as *mut c_char,
             out_cap as i32,
+            None,
+            std::ptr::null_mut(),
             err.as_mut_ptr() as *mut c_char,
             ERR_LEN as i32,
         )
@@ -165,6 +215,25 @@ pub fn generate(handle: u64, prompt: &str, cfg: &GenerationConfig) -> Result<Gen
         ms: started.elapsed().as_millis() as u64,
         backend: name(),
     })
+}
+
+/// Gabungkan stop sequence menjadi satu string `a|b|c` yang dipahami shim C
+/// (pemisah '|' dipilih karena newline tidak aman melewati FFI).
+fn stops_to_c(stops: &[String]) -> Option<CString> {
+    if stops.is_empty() {
+        return None;
+    }
+    let joined = stops
+        .iter()
+        .map(|s| s.replace('|', ""))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("|");
+    if joined.is_empty() {
+        None
+    } else {
+        CString::new(joined).ok()
+    }
 }
 
 fn handle_of(handle: u64) -> Result<*mut c_void, LlmError> {
@@ -225,14 +294,27 @@ pub fn generate_stream<F: FnMut(&str)>(
     let cprompt = CString::new(prompt).map_err(|_| LlmError::Backend("prompt berisi NUL".into()))?;
     let mut err = [0i8; ERR_LEN];
     let mut dynamic: &mut dyn FnMut(&str) = &mut sink;
+    let cgrammar = cfg
+        .grammar
+        .as_ref()
+        .and_then(|g| CString::new(g.as_str()).ok());
+    let cstops = stops_to_c(&cfg.stops);
     let n = unsafe {
-        vtf_llm_generate_stream(
+        vtf_llm_generate_ex(
             ptr,
             cprompt.as_ptr(),
             cfg.max_tokens as i32,
             cfg.temperature,
             cfg.top_p,
             cfg.repeat_penalty,
+            cfg.frequency_penalty,
+            cfg.presence_penalty,
+            cfg.top_k as i32,
+            cfg.min_p,
+            cgrammar.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            cstops.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            std::ptr::null_mut(),
+            0,
             Some(trampoline),
             &mut dynamic as *mut &mut dyn FnMut(&str) as *mut c_void,
             err.as_mut_ptr() as *mut c_char,
@@ -255,18 +337,28 @@ pub fn generate_stream<F: FnMut(&str)>(
 
 pub fn info_json() -> String {
     let loaded = SESSIONS.lock().map(|g| g.len()).unwrap_or(0);
-    let (n_ctx, n_vocab) = {
+    let (n_ctx, n_vocab, perf) = {
         let guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
         match guard.first() {
-            Some((_, h)) => unsafe { (vtf_llm_context_size(h.0), vtf_llm_vocab_size(h.0)) },
-            None => (0, 0),
+            Some((_, h)) => unsafe {
+                let mut buf = vec![0u8; 256];
+                vtf_llm_perf_json(h.0, buf.as_mut_ptr() as *mut c_char, 256);
+                let end = buf.iter().position(|b| *b == 0).unwrap_or(0);
+                (
+                    vtf_llm_context_size(h.0),
+                    vtf_llm_vocab_size(h.0),
+                    String::from_utf8_lossy(&buf[..end]).to_string(),
+                )
+            },
+            None => (0, 0, "{}".to_string()),
         }
     };
     format!(
-        "{{\"backend\":\"llama.cpp\",\"compiled\":true,\"loaded_sessions\":{},\"n_ctx\":{},\"n_vocab\":{},\"streaming\":true,\"version\":\"{}\"}}",
+        "{{\"backend\":\"llama.cpp\",\"compiled\":true,\"loaded_sessions\":{},\"n_ctx\":{},\"n_vocab\":{},\"streaming\":true,\"version\":\"{}\",\"perf\":{}}}",
         loaded,
         n_ctx,
         n_vocab,
-        version().replace('"', "")
+        version().replace('"', ""),
+        perf
     )
 }
