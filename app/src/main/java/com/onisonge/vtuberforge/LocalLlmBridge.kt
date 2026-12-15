@@ -3,6 +3,7 @@ package com.onisonge.vtuberforge
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -39,6 +40,15 @@ class LocalLlmBridge(
         var nativeAvailable: Boolean = false
             private set
 
+        /**
+         * Pesan asli dari UnsatisfiedLinkError. Disimpan (bukan hanya di-log)
+         * supaya panel AI bisa menampilkan sebab konkret + panduan, alih-alih
+         * badge "stub" tanpa penjelasan.
+         */
+        @Volatile
+        var nativeLoadError: String? = null
+            private set
+
         @JvmStatic
         external fun nativeRequest(json: String): String
 
@@ -48,16 +58,26 @@ class LocalLlmBridge(
         init {
             try {
                 System.loadLibrary("playcanvas_mali_gles3")
-                nativeAvailable = true
-                Log.i(TAG, "Pustaka native dimuat: ${runCatching { nativeVersion() }.getOrDefault("?")}")
+                // Version probe: loadLibrary bisa "berhasil" untuk .so tanpa
+                // simbol JNI sama sekali (mis. stub). Kalau probe gagal, anggap
+                // pustaka tidak siap daripada menampilkan status palsu.
+                val v = nativeVersion()
+                nativeAvailable = v.isNotBlank()
+                nativeLoadError = if (nativeAvailable) null else "nativeVersion() kosong — .so bukan build LLM"
+                Log.i(TAG, "Pustaka native dimuat: $v")
             } catch (t: Throwable) {
                 nativeAvailable = false
-                Log.w(TAG, "Pustaka native LLM tidak tersedia: ${t.message}")
+                nativeLoadError = (t.message ?: t.javaClass.simpleName)
+                Log.w(TAG, "Pustaka native LLM tidak tersedia: ${t.message}", t)
             }
         }
 
         fun modelsDir(activity: Activity): File =
             File(activity.filesDir, "models").apply { if (!exists()) mkdirs() }
+
+        /** Folder varian hasil Model Optimizer (prune/re-quant). */
+        fun optimizedDir(activity: Activity): File =
+            File(File(activity.filesDir, "llm"), "optimized").apply { if (!exists()) mkdirs() }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -144,6 +164,17 @@ class LocalLlmBridge(
         return JSONObject().put("ok", ok).toString()
     }
 
+    /** Folder tujuan varian optimasi, supaya JS tidak menebak path. */
+    @JavascriptInterface
+    fun optimizedDir(): String {
+        val dir = optimizedDir(activity)
+        return JSONObject().apply {
+            put("ok", true)
+            put("dir", dir.absolutePath)
+            put("modelsDir", modelsDir(activity).absolutePath)
+        }.toString()
+    }
+
     /** Info perangkat + status pustaka; dipakai panel Pengaturan. */
     @JavascriptInterface
     fun deviceInfo(): String {
@@ -156,6 +187,26 @@ class LocalLlmBridge(
             put("heapUsedMb", (rt.totalMemory() - rt.freeMemory()) / 1048576)
             put("cores", rt.availableProcessors())
             put("modelsDir", modelsDir(activity).absolutePath)
+            put("optimizedDir", optimizedDir(activity).absolutePath)
+            put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "?")
+            put("abis", Build.SUPPORTED_ABIS.joinToString(","))
+            put("sdk", Build.VERSION.SDK_INT)
+            put("pageSizeKb", runCatching {
+                android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) / 1024
+            }.getOrDefault(0))
+            put("nativeLibraryDir", activity.applicationInfo.nativeLibraryDir)
+            put("loadError", nativeLoadError ?: "")
+            // Daftar .so + ukuran: bukti langsung apakah pustaka LLM benar-benar
+            // ikut terpaket atau hanya .so kecil sisa build lama.
+            put("libs", org.json.JSONArray().apply {
+                val dir = File(activity.applicationInfo.nativeLibraryDir)
+                (dir.listFiles() ?: emptyArray())
+                    .filter { it.isFile && it.name.endsWith(".so") }
+                    .sortedBy { it.name }
+                    .forEach { f ->
+                        put(JSONObject().put("name", f.name).put("mb", "%.2f".format(f.length() / 1048576.0)))
+                    }
+            })
         }.toString()
     }
 
