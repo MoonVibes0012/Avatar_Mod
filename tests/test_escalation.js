@@ -107,7 +107,9 @@ function gguf(entries) {
         cb.recordFailure('a'); cb.recordFailure('b');
         cb.recordSuccess();
         assert.strictEqual(cb.failures, 0);
-        assert.strictEqual(cb.failureRate(), 0);
+        // failureRate() kini KUMULATIF (2 gagal dari 3 panggilan = 0.66).
+        // Versi lama menghitung 0 karena pembilang & penyebut sama-sama direset.
+        assert.ok(Math.abs(cb.failureRate() - 2 / 3) < 1e-9, 'rate ' + cb.failureRate());
     });
 
     test('parseGgufMeta membaca header v3', () => {
