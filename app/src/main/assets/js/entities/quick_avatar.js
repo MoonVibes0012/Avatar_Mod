@@ -6,6 +6,54 @@
 (function () {
     'use strict';
 
+    /* ---------------------------------------------------------------- katalog
+     * 3 gaya rambut × 3 pakaian, plus metrik proporsi tubuh 1:6.5.
+     * Semua angka di `bodyMetrics` dipakai bersama oleh bagian tubuh dan
+     * Morph Lab, supaya ekspresi tidak "melayang" saat proporsi diubah.
+     */
+    var HAIR_STYLES = ['short', 'long', 'twin'];
+    var OUTFITS = ['casual', 'school', 'suit'];
+    var OUTFIT_COLORS = {
+        casual: { top: [0.35, 0.42, 0.78], bottom: [0.20, 0.23, 0.34], accent: [0.92, 0.93, 0.97] },
+        school: { top: [0.94, 0.94, 0.97], bottom: [0.16, 0.22, 0.40], accent: [0.72, 0.16, 0.22] },
+        suit: { top: [0.13, 0.15, 0.21], bottom: [0.11, 0.12, 0.17], accent: [0.78, 0.78, 0.84] }
+    };
+
+    /**
+     * Proporsi tubuh realistis: kepala : badan = 1 : 6.5.
+     * `headHeight` = 0.26 m untuk tinggi total 1.69 m (≈ 6.5 kepala).
+     */
+    function bodyMetrics(totalHeight) {
+        var h = Number(totalHeight) || 1.69;
+        var headHeight = h / 6.5;
+        var headCenter = h - headHeight / 2;
+        var chin = headCenter - headHeight * 0.5;
+        var neckTop = chin + headHeight * 0.06;
+        var shoulder = chin - headHeight * 0.30;
+        var chest = shoulder - headHeight * 0.55;
+        var waist = chest - headHeight * 0.55;
+        var hip = waist - headHeight * 0.35;
+        var knee = hip * 0.52;
+        var ankle = h * 0.045;
+        return {
+            total: h,
+            headHeight: headHeight,
+            headRatio: 6.5,
+            headCenter: headCenter,
+            chin: chin,
+            neckTop: neckTop,
+            shoulder: shoulder,
+            chest: chest,
+            waist: waist,
+            hip: hip,
+            knee: knee,
+            ankle: ankle,
+            shoulderWidth: headHeight * 0.72,
+            hipWidth: headHeight * 0.62,
+            waistWidth: headHeight * 0.46
+        };
+    }
+
     function getApp() {
         if (typeof window.getPcApp === 'function') {
             try {
@@ -98,7 +146,7 @@
     /**
      * Membuat avatar stylized: kepala (mesh padat), mata, alis, mulut, badan, lengan, kaki.
      */
-    function createQuickAvatar() {
+    function createQuickAvatar(opts) {
         const pcApp = getApp();
         const st = getSt();
         if (!pcApp || !pcApp.root || !st) {
@@ -171,6 +219,17 @@
             const mouthMat = mat([0.55, 0.24, 0.28], 0.25, 0);
             const mulut = spherePart('Mulut', mouthMat, [0, 1.456, 0.168], [0.030, 0.0075, 0.006]);
 
+            // Telinga (kanan-kiri, menempel di sisi kepala) + kelopak mata +
+            // sudut mulut: detail kecil yang membuat siluet wajah terbaca.
+            const earMat = mat([0.96, 0.77, 0.66], 0.3, 0);
+            spherePart('TelingaL', earMat, [-0.183, 1.545, 0.005], [0.022, 0.042, 0.030]);
+            spherePart('TelingaR', earMat, [0.183, 1.545, 0.005], [0.022, 0.042, 0.030]);
+            const lidMat = mat([0.93, 0.72, 0.63], 0.25, 0);
+            spherePart('KelopakL', lidMat, [-0.070, 1.590, 0.150], [0.038, 0.014, 0.016]);
+            spherePart('KelopakR', lidMat, [0.070, 1.590, 0.150], [0.038, 0.014, 0.016]);
+            spherePart('SudutMulutL', mouthMat, [-0.030, 1.4555, 0.166], [0.008, 0.006, 0.005]);
+            spherePart('SudutMulutR', mouthMat, [0.030, 1.4555, 0.166], [0.008, 0.006, 0.005]);
+
             // Tandai bagian wajah supaya Morph Lab bisa menggerakkan mata/mulut
             // (blink & buka mulut) tanpa perlu rig tulang.
             [['L', [irisL, pupilL]], ['R', [irisR, pupilR]]].forEach(function (pair) {
@@ -183,85 +242,242 @@
             mulut._vtfPartOwner = head;
             mulut._vtfPartKind = 'mouth';
 
-            // --- Rambut (belahan atas bola) ---
-            const hairGeo = uvSphere(1, 32, 22);
-            const keep = [];
-            const map = new Map();
-            let newIdx = 0;
-            for (let v = 0; v < hairGeo.pos.length / 3; v++) {
-                const y = hairGeo.pos[v * 3 + 1];
-                if (y > 0.40 || hairGeo.pos[v * 3 + 2] < -0.10) {
-                    map.set(v, newIdx++);
-                    keep.push(hairGeo.pos[v * 3], hairGeo.pos[v * 3 + 1], hairGeo.pos[v * 3 + 2]);
+            // --- Rambut: 3 gaya (short / long / twin) ---
+            // Cangkang dari belahan bola, lalu ditambah panel belakang/samping
+            // sesuai gaya. Material gloss tinggi memberi kesan rambut sehat.
+            function hairShell(radiusScale, cut) {
+                const hg = uvSphere(1, 32, 22);
+                const keepP = [];
+                const mapH = new Map();
+                let ni = 0;
+                for (let v = 0; v < hg.pos.length / 3; v++) {
+                    const y = hg.pos[v * 3 + 1];
+                    const z = hg.pos[v * 3 + 2];
+                    // cut: 'top' = hanya atas, 'back' = atas + belakang
+                    const okTop = y > cut.yMin;
+                    const okBack = cut.back && z < -0.05;
+                    if (okTop || okBack) {
+                        mapH.set(v, ni++);
+                        keepP.push(hg.pos[v * 3], hg.pos[v * 3 + 1], hg.pos[v * 3 + 2]);
+                    }
                 }
-            }
-            const hairIdx = [];
-            for (let t = 0; t < hairGeo.idx.length; t += 3) {
-                const a = hairGeo.idx[t], b = hairGeo.idx[t + 1], c = hairGeo.idx[t + 2];
-                if (map.has(a) && map.has(b) && map.has(c)) {
-                    hairIdx.push(map.get(a), map.get(b), map.get(c));
+                const idxH = [];
+                for (let t = 0; t < hg.idx.length; t += 3) {
+                    const a = hg.idx[t], b = hg.idx[t + 1], c = hg.idx[t + 2];
+                    if (mapH.has(a) && mapH.has(b) && mapH.has(c)) {
+                        idxH.push(mapH.get(a), mapH.get(b), mapH.get(c));
+                    }
                 }
-            }
-            if (hairIdx.length >= 3) {
-                const hairMesh = new pc.Mesh(gd);
-                hairMesh.setPositions(keep);
-                hairMesh.setIndices(hairIdx);
-                if (typeof hairMesh.calculateNormals === 'function') hairMesh.calculateNormals();
-                hairMesh.update();
-                const hairEnt = new pc.Entity('Rambut-' + id);
-                hairEnt.addComponent('render');
-                const hairMat = mat(hair, 0.18, 0);
-                // Cangkang rambut terbuka: matikan backface culling supaya tidak tembus pandang.
-                if (pc.CULLFACE_NONE !== undefined) hairMat.cull = pc.CULLFACE_NONE;
-                hairEnt.render.meshInstances = [new pc.MeshInstance(hairMesh, hairMat)];
-                hairEnt.render.castShadows = false;
-                finalize(hairEnt, st, pcApp, { position: [0, 1.528, -0.006], scale: [0.194, 0.232, 0.190] });
+                if (idxH.length < 3) return null;
+                const hm = new pc.Mesh(gd);
+                hm.setPositions(keepP);
+                hm.setIndices(idxH);
+                if (typeof hm.calculateNormals === 'function') hm.calculateNormals();
+                hm.update();
+                return hm;
             }
 
-            // --- Badan, leher, lengan, kaki ---
-            const bodyMat = mat(cloth, 0.35, 0.05);
+            const hairMat = mat(hair, 0.62, 0.05);   // gloss tinggi = kilau rambut
+            const hairDarkMat = mat([hair[0] * 0.82, hair[1] * 0.82, hair[2] * 0.86], 0.55, 0.03);
+            const hairStyle = (opts && opts.hair && HAIR_STYLES.indexOf(opts.hair) >= 0) ? opts.hair : 'short';
+
+            const shellTop = hairShell(1, { yMin: 0.40, back: hairStyle !== 'short' });
+            if (shellTop) {
+                const he = new pc.Entity('Rambut-' + id);
+                he.addComponent('render');
+                if (pc.CULLFACE_NONE !== undefined) hairMat.cull = pc.CULLFACE_NONE;
+                he.render.meshInstances = [new pc.MeshInstance(shellTop, hairMat)];
+                he.render.castShadows = false;
+                finalize(he, st, pcApp, { position: [0, 1.528, -0.006], scale: [0.196, 0.234, 0.192] });
+            }
+
+            if (hairStyle === 'long') {
+                // panel belakang menjuntai sampai punggung
+                const back = new pc.Entity('RambutBelakang-' + id);
+                back.addComponent('render', { type: 'box' });
+                back.render.material = hairMat;
+                finalize(back, st, pcApp, { position: [0, 1.34, -0.115], scale: [0.30, 0.34, 0.07] });
+                const sideL = spherePart('RambutSisiL', hairMat, [-0.175, 1.42, 0.02], [0.052, 0.16, 0.055]);
+                const sideR = spherePart('RambutSisiR', hairMat, [0.175, 1.42, 0.02], [0.052, 0.16, 0.055]);
+                sideL._vtfPartOwner = head; sideL._vtfPartKind = 'hair';
+                sideR._vtfPartOwner = head; sideR._vtfPartKind = 'hair';
+            } else if (hairStyle === 'twin') {
+                // dua ekor kiri-kanan (twintails) + ikat
+                [-1, 1].forEach(function (dir) {
+                    const tail = spherePart('TwinTail' + (dir < 0 ? 'L' : 'R'), hairMat,
+                        [dir * 0.20, 1.36, -0.06], [0.055, 0.17, 0.055]);
+                    tail.setEulerAngles(0, 0, dir * 12);
+                    tail._vtfPartOwner = head;
+                    tail._vtfPartKind = 'hair';
+                    const tie = spherePart('TwinTie' + (dir < 0 ? 'L' : 'R'), hairDarkMat,
+                        [dir * 0.175, 1.48, -0.02], [0.026, 0.022, 0.026]);
+                    tie._vtfPartOwner = head;
+                });
+            } else {
+                // gaya pendek: poni depan
+                const fringe = spherePart('Poni', hairMat, [0, 1.585, 0.145], [0.135, 0.045, 0.055]);
+                fringe._vtfPartOwner = head;
+                fringe._vtfPartKind = 'hair';
+            }
+
+            // --- Badan, leher, lengan, tangan, kaki (proporsi 1:6.5) ---
+            const M = bodyMetrics(1.69);
+            const outfit = (opts && opts.outfit && OUTFITS.indexOf(opts.outfit) >= 0) ? opts.outfit : 'casual';
+            const OC = OUTFIT_COLORS[outfit];
+            const bodyMat = mat(OC.top, 0.35, 0.05);
+            const pantsMat = mat(OC.bottom, 0.4, 0.03);
+            const accentMat = mat(OC.accent, 0.3, 0.02);
+
             const leher = new pc.Entity('Leher-' + id);
             leher.addComponent('render', { type: 'cylinder' });
             leher.render.material = mat(skin, 0.3, 0);
-            finalize(leher, st, pcApp, { position: [0, 1.255, 0], scale: [0.075, 0.075, 0.075] });
+            finalize(leher, st, pcApp, {
+                position: [0, (M.chin + M.shoulder) / 2, 0],
+                scale: [0.070, (M.chin - M.shoulder) * 0.55, 0.070]
+            });
 
-            const badan = new pc.Entity('Badan-' + id);
-            badan.addComponent('render', { type: 'capsule' });
-            badan.render.material = bodyMat;
-            finalize(badan, st, pcApp, { position: [0, 0.95, 0], scale: [0.40, 0.31, 0.23] });
+            // Torso tiga bagian: bahu lebar → pinggang sempit → pinggul.
+            const bahu = new pc.Entity('Bahu-' + id);
+            bahu.addComponent('render', { type: 'capsule' });
+            bahu.render.material = bodyMat;
+            finalize(bahu, st, pcApp, {
+                position: [0, M.shoulder - M.headHeight * 0.12, 0],
+                scale: [M.shoulderWidth, M.headHeight * 0.24, M.shoulderWidth * 0.55]
+            });
 
-            const armL = new pc.Entity('LenganL-' + id);
-            armL.addComponent('render', { type: 'capsule' });
-            armL.render.material = bodyMat;
-            finalize(armL, st, pcApp, { position: [-0.252, 1.00, 0], scale: [0.108, 0.225, 0.108] });
+            const dada = new pc.Entity('Dada-' + id);
+            dada.addComponent('render', { type: 'capsule' });
+            dada.render.material = bodyMat;
+            finalize(dada, st, pcApp, {
+                position: [0, (M.chest + M.waist) / 2, 0],
+                scale: [M.waistWidth * 1.06, (M.chest - M.waist) * 0.85, M.waistWidth * 0.62]
+            });
 
-            const armR = new pc.Entity('LenganR-' + id);
-            armR.addComponent('render', { type: 'capsule' });
-            armR.render.material = bodyMat;
-            finalize(armR, st, pcApp, { position: [0.252, 1.00, 0], scale: [0.108, 0.225, 0.108] });
+            const pinggul = new pc.Entity('Pinggul-' + id);
+            pinggul.addComponent('render', { type: 'capsule' });
+            pinggul.render.material = outfit === 'school' ? mat(OC.bottom, 0.4, 0.03) : pantsMat;
+            finalize(pinggul, st, pcApp, {
+                position: [0, M.hip - M.headHeight * 0.12, 0],
+                scale: [M.hipWidth, M.headHeight * 0.26, M.hipWidth * 0.6]
+            });
 
-            const pantsMat = mat([0.20, 0.23, 0.34], 0.35, 0.02);
-            const legL = new pc.Entity('KakiL-' + id);
-            legL.addComponent('render', { type: 'capsule' });
-            legL.render.material = pantsMat;
-            finalize(legL, st, pcApp, { position: [-0.118, 0.35, 0], scale: [0.122, 0.30, 0.122] });
+            // Detail pakaian: kerah & dasi/aksen
+            const kerah = new pc.Entity('Kerah-' + id);
+            kerah.addComponent('render', { type: 'box' });
+            kerah.render.material = accentMat;
+            finalize(kerah, st, pcApp, {
+                position: [0, M.shoulder - M.headHeight * 0.02, 0.085],
+                scale: [M.shoulderWidth * 0.5, M.headHeight * 0.07, 0.05]
+            });
+            if (outfit === 'suit' || outfit === 'school') {
+                const dasi = new pc.Entity('Dasi-' + id);
+                dasi.addComponent('render', { type: 'box' });
+                dasi.render.material = outfit === 'school' ? mat(OC.accent, 0.45, 0.02) : mat([0.55, 0.16, 0.20], 0.45, 0.02);
+                finalize(dasi, st, pcApp, {
+                    position: [0, M.chest - M.headHeight * 0.05, 0.095],
+                    scale: [0.028, M.headHeight * 0.34, 0.02]
+                });
+            }
 
-            const legR = new pc.Entity('KakiR-' + id);
-            legR.addComponent('render', { type: 'capsule' });
-            legR.render.material = pantsMat;
-            finalize(legR, st, pcApp, { position: [0.118, 0.35, 0], scale: [0.122, 0.30, 0.122] });
+            /**
+             * Lengan 2 segmen + tangan 5 jari.
+             * Jari memakai kapsul kecil; ukurannya proporsional terhadap kepala
+             * supaya tidak terlihat seperti sosis saat skala avatar diubah.
+             */
+            function buildArm(dir) {
+                const x = dir * (M.shoulderWidth * 0.52);
+                const upper = new pc.Entity('LenganAtas' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                upper.addComponent('render', { type: 'capsule' });
+                upper.render.material = bodyMat;
+                finalize(upper, st, pcApp, {
+                    position: [x, M.shoulder - M.headHeight * 0.45, 0],
+                    scale: [M.headHeight * 0.15, (M.shoulder - M.chest) * 0.62, M.headHeight * 0.15]
+                });
+                upper.setEulerAngles(0, 0, dir * 4);
 
-            // Sepatu: kotak kecil supaya kaki tidak menggantung di atas grid.
-            const shoeMat = mat([0.12, 0.13, 0.18], 0.45, 0.05);
-            const shoeL = new pc.Entity('SepatuL-' + id);
-            shoeL.addComponent('render', { type: 'box' });
-            shoeL.render.material = shoeMat;
-            finalize(shoeL, st, pcApp, { position: [-0.118, 0.055, 0.035], scale: [0.135, 0.105, 0.22] });
+                const fore = new pc.Entity('LenganBawah' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                fore.addComponent('render', { type: 'capsule' });
+                fore.render.material = mat(skin, 0.3, 0);
+                finalize(fore, st, pcApp, {
+                    position: [x + dir * 0.012, M.waist + M.headHeight * 0.10, 0.005],
+                    scale: [M.headHeight * 0.12, (M.chest - M.waist) * 0.55, M.headHeight * 0.12]
+                });
 
-            const shoeR = new pc.Entity('SepatuR-' + id);
-            shoeR.addComponent('render', { type: 'box' });
-            shoeR.render.material = shoeMat;
-            finalize(shoeR, st, pcApp, { position: [0.118, 0.055, 0.035], scale: [0.135, 0.105, 0.22] });
+                const palm = new pc.Entity('Telapak' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                palm.addComponent('render', { type: 'box' });
+                palm.render.material = mat(skin, 0.28, 0);
+                const palmY = M.waist - M.headHeight * 0.10;
+                finalize(palm, st, pcApp, {
+                    position: [x + dir * 0.014, palmY, 0.008],
+                    scale: [M.headHeight * 0.085, M.headHeight * 0.11, M.headHeight * 0.045]
+                });
+
+                // 5 jari: 4 jari + ibu jari, tersegmentasi (2 ruas per jari).
+                const fingerLen = M.headHeight * 0.085;
+                for (let f = 0; f < 4; f++) {
+                    const off = (f - 1.5) * M.headHeight * 0.022;
+                    const seg1 = new pc.Entity('Jari' + f + (dir < 0 ? 'L' : 'R') + '-' + id);
+                    seg1.addComponent('render', { type: 'capsule' });
+                    seg1.render.material = mat(skin, 0.28, 0);
+                    finalize(seg1, st, pcApp, {
+                        position: [x + dir * 0.014 + off, palmY - fingerLen * 0.55, 0.012],
+                        scale: [M.headHeight * 0.017, fingerLen * 0.55, M.headHeight * 0.017]
+                    });
+                    const seg2 = new pc.Entity('JariUjung' + f + (dir < 0 ? 'L' : 'R') + '-' + id);
+                    seg2.addComponent('render', { type: 'capsule' });
+                    seg2.render.material = mat(skin, 0.28, 0);
+                    finalize(seg2, st, pcApp, {
+                        position: [x + dir * 0.014 + off, palmY - fingerLen * 1.25, 0.016],
+                        scale: [M.headHeight * 0.015, fingerLen * 0.5, M.headHeight * 0.015]
+                    });
+                }
+                const thumb = new pc.Entity('IbuJari' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                thumb.addComponent('render', { type: 'capsule' });
+                thumb.render.material = mat(skin, 0.28, 0);
+                finalize(thumb, st, pcApp, {
+                    position: [x + dir * (M.headHeight * 0.085), palmY - fingerLen * 0.35, 0.02],
+                    scale: [M.headHeight * 0.019, fingerLen * 0.6, M.headHeight * 0.019]
+                });
+                thumb.setEulerAngles(0, 0, dir * 38);
+            }
+            buildArm(-1);
+            buildArm(1);
+
+            // Kaki: paha + betis + sepatu (dengan ujung kaki, bukan kotak polos).
+            function buildLeg(dir) {
+                const x = dir * (M.hipWidth * 0.30);
+                const thigh = new pc.Entity('Paha' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                thigh.addComponent('render', { type: 'capsule' });
+                thigh.render.material = pantsMat;
+                finalize(thigh, st, pcApp, {
+                    position: [x, (M.hip + M.knee) / 2, 0],
+                    scale: [M.headHeight * 0.185, (M.hip - M.knee) * 0.55, M.headHeight * 0.185]
+                });
+                const calf = new pc.Entity('Betis' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                calf.addComponent('render', { type: 'capsule' });
+                calf.render.material = outfit === 'school' ? mat(skin, 0.3, 0) : pantsMat;
+                finalize(calf, st, pcApp, {
+                    position: [x, (M.knee + M.ankle) / 2 + M.headHeight * 0.04, 0],
+                    scale: [M.headHeight * 0.135, (M.knee - M.ankle) * 0.58, M.headHeight * 0.135]
+                });
+                const shoeMat = mat([0.10, 0.11, 0.15], 0.5, 0.05);
+                const shoe = new pc.Entity('Sepatu' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                shoe.addComponent('render', { type: 'box' });
+                shoe.render.material = shoeMat;
+                finalize(shoe, st, pcApp, {
+                    position: [x, M.ankle * 0.62, M.headHeight * 0.045],
+                    scale: [M.headHeight * 0.155, M.ankle * 0.95, M.headHeight * 0.24]
+                });
+                const toe = new pc.Entity('UjungSepatu' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                toe.addComponent('render', { type: 'sphere' });
+                toe.render.material = shoeMat;
+                finalize(toe, st, pcApp, {
+                    position: [x, M.ankle * 0.55, M.headHeight * 0.16],
+                    scale: [M.headHeight * 0.075, M.ankle * 0.42, M.headHeight * 0.075]
+                });
+            }
+            buildLeg(-1);
+            buildLeg(1);
 
             // Root grup TAK TERLIHAT: poros animasi spin/pulse seluruh avatar.
             // Tanpa ini, memutar avatar menimpa transform tiap bagian tubuh.
@@ -303,4 +519,11 @@
     }
 
     window.createQuickAvatar = createQuickAvatar;
+    // Katalog + metrik dipakai UI (dropdown gaya) dan unit test.
+    window.VtfAvatarCatalog = {
+        hair: HAIR_STYLES.slice(),
+        outfit: OUTFITS.slice(),
+        outfitColors: OUTFIT_COLORS,
+        bodyMetrics: bodyMetrics
+    };
 })();
