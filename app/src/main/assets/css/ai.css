@@ -432,7 +432,162 @@ button:active:not(:disabled),
 .vtf-pal li.on { background: rgba(124,108,240,.22); }
 .vtf-pal li .g { color: var(--vtf-ai-dim); font-size: 10.5px; }
 
-/* ---------- 5. Kurangi gerak ---------- */
+/* ---------- 6. 🎚️ Model Optimizer (js/ui/model_optimizer_ui.js) ---------- */
+.vtf-opt-panel {
+    position: fixed;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(6,8,14,.62);
+    backdrop-filter: blur(3px);
+    z-index: 9200;
+}
+.vtf-opt-panel .opt-head,
+.vtf-opt-panel .opt-body {
+    background: var(--vtf-ai-bg, #151a26);
+}
+.vtf-opt-panel .opt-head {
+    position: absolute;
+    top: 6vh;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(560px, 92vw);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px;
+    border-radius: 14px 14px 0 0;
+    border-bottom: 1px solid rgba(255,255,255,.07);
+    color: #eef2fb;
+    font-size: 14px;
+}
+.vtf-opt-panel .opt-close {
+    background: transparent;
+    border: 0;
+    color: #9aa6bf;
+    font-size: 15px;
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 8px;
+}
+.vtf-opt-panel .opt-close:hover { background: rgba(255,255,255,.08); color: #fff; }
+.vtf-opt-panel .opt-body {
+    width: min(560px, 92vw);
+    max-height: 76vh;
+    overflow: auto;
+    padding: 14px 16px 18px;
+    border-radius: 0 0 14px 14px;
+    color: #d7dfef;
+    font-size: 12.5px;
+}
+.vtf-opt-panel .opt-src {
+    font-size: 11.5px;
+    color: #9aa6bf;
+    margin-bottom: 10px;
+    word-break: break-all;
+}
+.vtf-opt-panel .opt-lab {
+    display: block;
+    margin: 12px 0 6px;
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: #8e9ab4;
+}
+.vtf-opt-panel .opt-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.vtf-opt-panel .opt-row input[type=range] { flex: 1; accent-color: #7c6cf0; }
+.vtf-opt-panel .opt-row input[type=number] {
+    width: 76px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.04);
+    color: #eef2fb;
+}
+.vtf-opt-panel .opt-unit { color: #8e9ab4; }
+.vtf-opt-panel .opt-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.vtf-opt-panel .chip {
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.04);
+    color: #cbd5e8;
+    font-size: 11.5px;
+    cursor: pointer;
+}
+.vtf-opt-panel .chip:hover { border-color: #7c6cf0; color: #fff; }
+.vtf-opt-panel select {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.04);
+    color: #eef2fb;
+    font-size: 12.5px;
+}
+.vtf-opt-panel .opt-preview {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(124,108,240,.10);
+    border: 1px solid rgba(124,108,240,.22);
+}
+.vtf-opt-panel .opt-line { padding: 2px 0; color: #c7d2e6; }
+.vtf-opt-panel .opt-line.strong { color: #eef2fb; font-weight: 600; }
+.vtf-opt-panel .opt-warn { margin-top: 8px; }
+.vtf-opt-panel .opt-warn-line {
+    font-size: 11.5px;
+    color: #ffcf8b;
+    padding: 3px 0;
+}
+.vtf-opt-panel .opt-actions { display: flex; gap: 8px; margin: 14px 0 6px; }
+.vtf-opt-panel .btn {
+    padding: 8px 14px;
+    border-radius: 9px;
+    border: 1px solid rgba(255,255,255,.14);
+    background: rgba(255,255,255,.05);
+    color: #e5ebf7;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+.vtf-opt-panel .btn.primary { background: #7c6cf0; border-color: #7c6cf0; color: #fff; font-weight: 600; }
+.vtf-opt-panel .btn:disabled { opacity: .55; cursor: default; }
+.vtf-opt-panel .opt-variants-head {
+    margin: 16px 0 6px;
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: #8e9ab4;
+}
+.vtf-opt-panel .opt-variant {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 9px;
+    background: rgba(255,255,255,.03);
+    margin-bottom: 5px;
+}
+.vtf-opt-panel .opt-variant b { flex: 1; font-weight: 500; font-size: 12px; }
+.vtf-opt-panel .opt-meta { color: #8e9ab4; font-size: 11px; }
+.vtf-opt-panel .btn-mini {
+    padding: 4px 9px;
+    border-radius: 7px;
+    border: 1px solid rgba(255,255,255,.14);
+    background: transparent;
+    color: #cdd7ea;
+    font-size: 11px;
+    cursor: pointer;
+}
+.vtf-opt-panel .btn-mini.danger { color: #ff9d9d; border-color: rgba(255,120,120,.35); }
+.vtf-opt-panel .opt-empty { color: #8e9ab4; font-size: 11.5px; margin: 4px 0; }
+
+/* ---------- 7. Kurangi gerak ---------- */
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
         animation-duration: 1ms !important;
