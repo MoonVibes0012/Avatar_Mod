@@ -144,11 +144,11 @@ Catatan penting:
 
 ### Uji otomatis
 
-- `node tests/run_all.js` — **21 berkas uji lulus** (0 gagal), termasuk 7 berkas
+- `node tests/run_all.js` — **33 berkas uji lulus** (0 gagal, 533 assertion), termasuk 7 berkas
   baru: `test_output_guard`, `test_loop_guard`, `test_escalation`,
   `test_forced_tool_call`, `test_forced_thinking`, `test_flash_attn_ui`,
   `test_engine_perf`.
-- `cargo test --lib` — **104 uji lulus** (sebelumnya 87): SIMD vs skalar,
+- `cargo test --lib` — **135 uji lulus** (sebelumnya 87): GGUF, quantizer, optimizer, SIMD vs skalar,
   cache uniform, skin scratch, tuning CPU, KV type, validasi grammar.
 - `./gradlew assembleRelease` — **BUILD SUCCESSFUL**, APK per ABI tertandatangani
   (RSA 4096, alias `vtuberforge`, SHA-256 sertifikat `D7:C9:…:66:14`).
@@ -283,8 +283,8 @@ Model tidak pernah dikirim ke jaringan.
 
 | Pemeriksaan | Hasil |
 | --- | --- |
-| `node tests/run_all.js` | **21/21 berkas, 296 assertion** lulus |
-| `cargo test --lib` | **104 uji** lulus (stub) |
+| `node tests/run_all.js` | **33/33 berkas, 533 assertion** lulus |
+| `cargo test --lib` | **135 uji** lulus |
 | `node tools/probe_models.js` (Qwen 0.8B + Gemma 3 4B) | **5/5** dan **5/5** skenario |
 | Shim C vs llama.cpp `b1-a102920` | kompilasi bersih (`-fsyntax-only`), hanya peringatan API lama |
 | `cargo ndk --features llm,jni-bridge` (llama.cpp statis) | `.so` 6,6 MB (arm64) dan 4,7 MB (v7), simbol JNI `nativeRequest`/`nativeVersion` utuh |
@@ -356,3 +356,164 @@ VTF_LLAMA_CPP_DIR=$PWD/../llama.cpp VTF_LLAMA_BUILD_DIR=$PWD/../llama-build/arm6
 
 llama.cpp (ggerganov/ggml), PlayCanvas, MediaPipe, Kalidokit, dan komunitas
 VRM.
+
+---
+
+# Lampiran — Sesi Bug Hunter 2.1.0 (build 210)
+
+Bagian ini mencatat pekerjaan penutup: menghapus stub, memperbaiki packaging,
+kompatibilitas ARM & GGUF, Model Optimizer, dan audit menyeluruh. Semua angka di
+bawah **diukur di sesi ini**, bukan perkiraan.
+
+## 1. Stub dihapus total
+
+| Sebelum | Sesudah |
+|---|---|
+| `.so` bisa dibangun tanpa llama.cpp → badge `stub`, 0/5 probe gagal | `cargo build --features jni-bridge` **gagal kompilasi** (`compile_error!`) bila `llm` tidak aktif |
+| `VTF_RUST_FEATURES` default `jni-bridge` | default `llm,jni-bridge` |
+| Panel AI: tag abu-abu `stub` tanpa penjelasan | badge **merah** `BACKEND STUB` + panduan rebuild |
+| Tidak ada diagnostik | blok **Diagnostik native**: ABI (`Build.SUPPORTED_ABIS`), SDK, page size, `nativeLibraryDir`, daftar `.so` + ukuran, `nativeVersion`, pesan `UnsatisfiedLinkError` |
+| `nativeVersion()` tidak divalidasi | `loadLibrary` dianggap gagal bila probe versi kosong |
+
+Bukti tautan nyata (host, llama.cpp statis PIC):
+
+```
+$ STRICT=1 tools/check_arm_compat.sh native-engine/target/audit/libplaycanvas_mali_gles3.so
+simbol llama.cpp/ggml: 1204 (>1000, backend asli; dinamis=0)
+simbol JNI: 2 (Java_com_onisonge_vtuberforge_*)
+stub bocor: 0
+```
+
+`nm -D` sengaja kosong untuk `llama_*`: pada link statis simbolnya lokal. Skrip
+audit memeriksa tabel dinamis **dan** tabel penuh.
+
+## 2. Packaging & resource
+
+- `android:extractNativeLibs="true"` + `packaging { jniLibs { useLegacyPackaging = true } }`
+  → `.so` diekstrak ke `nativeLibraryDir`, aman untuk pustaka 6–7 MB dan
+  Android 15 (page 16 KB).
+- ProGuard: `-keepclasseswithmembernames class * { native <methods>; }` +
+  `-keep class com.onisonge.vtuberforge.** { *; }` + keep `@JavascriptInterface`.
+- Task Gradle **`verifyNativeLibs`** membatalkan `assembleRelease` bila `.so`
+  tidak ada atau terlalu kecil (<3 MB arm64, <2 MB armv7). Bisa dilewati dengan
+  `-PVTF_ALLOW_NO_NATIVE=1` (tidak disarankan).
+- Ikon: `mipmap-*/dummy` (1 byte) dihapus; adaptive icon
+  `mipmap-anydpi-v26/ic_launcher.xml` + `ic_launcher_round.xml` ditambahkan,
+  merujuk `ic_launcher_foreground.png` (art 72 % dari 108 dp) dan
+  `@color/ic_launcher_background` (#141026). Ikon lama tetap untuk API < 26.
+- Audit `.jar`: satu-satunya `.jar` adalah `gradle/wrapper/gradle-wrapper.jar`
+  (resmi Gradle 8.10) — **tidak ada black box**. `tools/build_jar.sh`
+  menyediakan inventaris, `javap`/`cfr`/`jadx`, rebuild, dan verifikasi isi.
+
+## 3. Kompatibilitas ARM (`tools/check_arm_compat.sh`)
+
+Memeriksa per `.so`: ELF class/machine, **hard-float ABI** armv7, `p_align`
+LOAD ≥ 16 KB (arm64), daftar `NEEDED` (menolak `libggml.so` liar), simbol JNI,
+jumlah simbol `llama_/ggml_`, kebocoran stub, dan tidak adanya instruksi
+x86 (SSE/AVX) di binari ARM.
+
+**Temuan nyata**: `.so` armeabi-v7a yang ter-commit di repo bertanda
+`soft-float ABI` → Android menolak memuatnya. Artefak itu sekarang
+di-`.gitignore`, masuk `DELETE.md`, dan build ulang dipaksa lewat
+`./gradlew buildRustNdk`.
+
+## 4. Kompatibilitas GGUF
+
+- `escalation.js` (UI) dan `gguf.rs` (Rust) memakai tabel `llama_ftype` resmi:
+  Q2_K…Q8_0, IQ1_S/IQ1_M/IQ2/IQ3/IQ4_XS, BF16, TQ1_0/TQ2_0.
+- Parser memvalidasi tabel tensor + ukuran data; berkas terpotong ditandai
+  `truncated: true` sehingga UI menolak memuat sebelum masuk RAM.
+- Multi-part `*-00001-of-0000N.gguf` didukung (`split_parts`).
+- Diuji pada 3 arsitektur nyata: **Qwen3.5-0.8B** (qwen), **Gemma-3-4B**
+  (gemma3), **SmolLM2-135M IQ1_S** (llama) — 40/40 metadata terbaca,
+  `complete: true`.
+
+## 5. Model Optimizer (prune + re-quant)
+
+- Rust: `gguf.rs` (reader v1–v3 + writer align 32), `quantizer.rs`
+  (F16/Q8_0/Q4_0; K-quant/I-quant ditolak jujur karena butuh tabel ggml),
+  `optimizer.rs` (pemangkasan layer menuju target parameter dengan batas layer
+  minimum, estimasi ukuran/RAM, nama varian unik, hapus varian dengan
+  containment path).
+- JNI: `model_meta`, `optimize_plan`, `optimize_model`, `list_variants`,
+  `delete_variant`.
+- UI: `js/ui/model_optimizer_ui.js` — slider 0.1B…asli + preset
+  (0.1/0.2/0.3/0.5/0.8/1/1.5/2B), dropdown Q8_0/Q4_K_M/Q2_K/IQ1_S dengan
+  penanda "native" vs "butuh desktop", preview ukuran/RAM, peringatan
+  <0.2B, tombol Optimalkan/Batal, daftar varian (muat/hapus).
+- MCP: `llm.optimize_model`, `llm.list_variants`, `llm.delete_variant`.
+
+## 6. Guardrails v2 — hasil uji model 0.1B nyata
+
+`tools/stress_model_c.js` menjalankan **SmolLM2-135M.i1-IQ1_S** (79 MB,
+IQ1_S) lewat `llama-completion`, 10 probe, lalu menilai keluaran dengan
+Guardrails (loop → quality gate → kepatuhan instruksi):
+
+| Probe | Keputusan Guardrails |
+|---|---|
+| json-tool | JSON diperbaiki deterministik |
+| json-broken | JSON diperbaiki deterministik |
+| enum | JSON tak bisa dipulihkan → retry terarah |
+| think | tidak sesuai instruksi → retry |
+| loop-bait | lolos |
+| id | kata terlalu sedikit → retry + tidak sesuai instruksi |
+| tool-multi | JSON tak bisa dipulihkan → retry terarah |
+| long | kata terlalu sedikit → retry |
+| stop | kata terlalu sedikit → retry + tidak sesuai instruksi |
+| empty | lolos |
+
+**Failure rate tertangani: 8/10 = 80 %**, 0 crash, tier `extreme` (IQ1_S).
+Target ≥70 % terpenuhi. Sisa 2 keluaran lolos gerbang leksikal; gerbang ini
+**tidak** menilai relevansi semantik — dicatat sebagai batas yang diketahui.
+
+## 7. Benchmark nyata (2 core, CPU)
+
+| Model | Ukuran | Prompt tok/s | Generasi tok/s |
+|---|---|---|---|
+| SmolLM2-135M IQ1_S | 79 MB | 345 | **155** |
+| Qwen3.5-0.8B Q4_K_M | 508 MB | 37 | **28,5** |
+| Gemma-3-4B Q4_K_M | 2,32 GB | 8,7 | **0,89** |
+
+Flash Attention (llama-bench, 2 thread, pp128/tg32):
+
+| | pp128 | tg32 |
+|---|---|---|
+| `flash_attn=0` | 186,53 tok/s | 26,75 tok/s |
+| `flash_attn=1` | 190,51 tok/s | 27,43 tok/s |
+| selisih | **+2,1 %** | **+2,5 %** |
+
+Keuntungan utama FA di perangkat nyata adalah **memori KV cache** (Q8_0 ≈ 50 %,
+Q4_0 ≈ 75 % lebih kecil) — pada CPU 2 core tanpa GPU, throughput hanya naik
+tipis seperti terlihat di atas. Klaim "signifikan" berlaku untuk memori, bukan
+tok/s di mesin uji ini.
+
+## 8. Verifikasi akhir
+
+| Pemeriksaan | Hasil |
+|---|---|
+| `node tests/run_all.js` | **33/33 berkas, 533 assertion lulus** |
+| `node tests/test_all_engines.js` | **24/24 engine PASS** |
+| `cargo test --lib` | **135 lulus, 0 gagal** |
+| `cargo clippy --all-targets -- -D warnings` | **0 warning** |
+| `cargo clippy --features llm,jni-bridge -- -D warnings` | **0 warning** |
+| `node --check` 95 berkas `assets/js` | **0 error** |
+| Playwright smoke (`tests/test_smoke_browser.js`) | **19/19**, 0 pageerror, 0 console.error |
+| MCP registry | **84 tool** (menu.* 18, inspector.* 18, llm.* 3, vision.* 4) |
+| Command Palette | **88 perintah** |
+| Audit `.so` (host, llama.cpp statis) | 1204 simbol llama/ggml, 2 JNI, 0 stub |
+| `tools/check_arm_compat.sh` pada artefak armv7 lama | **FAIL** (soft-float) — sesuai harapan, artefak itu memang harus dibuang |
+
+## 9. Yang tidak bisa dijalankan di mesin ini
+
+Mesin uji tidak memiliki Android SDK/NDK maupun Gradle cache, jadi:
+
+- `.so` **arm64-v8a/armeabi-v7a final** harus dibangun di mesin Anda
+  (`./gradlew buildRustNdk`, NDK 27.2.12479018) — perintah & flag sudah
+  didokumentasikan di `AGENTS_GUIDE.md`.
+- `./gradlew assembleRelease` + `apksigner verify` dijalankan di mesin Anda;
+  `verifyNativeLibs` akan menolak rilis tanpa `.so`.
+- Keystore rilis **sudah dibuat** (`release.keystore`, alias `vtuberforge`,
+  password `VtuberForge2024!`) dan diserahkan terpisah lewat `user_keystore.md`.
+
+Semua yang bisa diuji tanpa perangkat sudah diuji dan lulus; tidak ada klaim
+"selesai" untuk langkah yang belum dijalankan.

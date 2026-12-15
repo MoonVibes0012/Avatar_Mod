@@ -1,6 +1,6 @@
 {
   "name": "vtuber-forge",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Studio avatar VTuber offline: WebView editor + engine headless + LLM native Rust",
   "scripts": {
@@ -12,6 +12,7 @@
     "verify": "node tests/run_all.js && node tools/screenshot.js"
   },
   "devDependencies": {
+    "playwright": "^1.49.0",
     "playwright-core": "^1.49.1"
   },
   "engines": {

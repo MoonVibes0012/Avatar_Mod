@@ -3,11 +3,68 @@
 Semua perubahan penting dicatat di sini. Format mengikuti Keep a Changelog;
 versi mengikuti SemVer.
 
+## [2.1.0-build210] — 2026-12-15
+
+Sesi Bug Hunter: menutup seluruh sisa stub, packaging, kompatibilitas ARM/GGUF,
+plus Model Optimizer dan gerbang kualitas keluaran. 32 bug dicatat di
+`BUG_HUNT_LOG.md`.
+
+### Diperbaiki
+
+- **Stub tidak bisa lagi ikut rilis** — `compile_error!` bila `jni-bridge`
+  aktif tanpa `llm`; `VTF_RUST_FEATURES` default `llm,jni-bridge`.
+- **Panel AI** menampilkan badge merah `BACKEND STUB` + diagnostik konkret
+  (ABI, page size, `nativeLibraryDir`, daftar `.so`, `nativeVersion`,
+  `UnsatisfiedLinkError`).
+- **Packaging**: `extractNativeLibs="true"`, `useLegacyPackaging = true`,
+  ProGuard menjaga native & seluruh paket, `verifyNativeLibs` memblokir
+  `assembleRelease` tanpa `.so`.
+- **`performance_guard`**: `dt` NaN/negatif tidak lagi meracuni FPS; riwayat
+  jadi `VecDeque` (O(1) per frame).
+- **GGUF**: `parseGgufMeta` tidak lagi kehilangan metadata setelah array besar;
+  kuantisasi `file_type` mengikuti `llama.h` (24 = IQ1_S); berkas terpotong
+  ditandai `truncated`; multi-part didukung.
+- **`.so` armeabi-v7a lama** di repo bertanda *soft-float ABI* dan tidak bisa
+  dimuat Android — di-`.gitignore`, masuk `DELETE.md`, build ulang dipaksa.
+- **Ikon**: `mipmap-*/dummy` dihapus, adaptive icon API 26+ ditambahkan.
+- **Versi** `package.json` disamakan ke 2.1.0.
+
+### Ditambahkan
+
+- **`llm/gguf.rs`** (reader v1–v3, writer align 32, layout tensor),
+  **`llm/quantizer.rs`** (F16/Q8_0/Q4_0), **`llm/optimizer.rs`**
+  (prune layer + re-quant + varian) + 4 op JNI baru.
+- **`js/ui/model_optimizer_ui.js`** — panel Optimalkan Model (slider target
+  0.1B…asli, preset, dropdown kuantisasi, preview ukuran/RAM, daftar varian).
+- **`output_guard.quality()`** — gerbang kualitas untuk keluaran model kecil
+  (rasio simbol, kata bermakna, run karakter, pola angka, validitas JSON/tool).
+- **18 fitur Menu** (`js/ui/menu_features.js`) dan **18 fitur Inspector**
+  (`js/ui/inspector_extras.js`), semuanya juga terdaftar sebagai tool MCP
+  (registry 27 → **84 tool**; Command Palette 88 perintah).
+- **Avatar**: proporsi 6,5 kepala, 3 gaya rambut, 3 pakaian, jari tersegmentasi,
+  `VtfAvatarCatalog`; morph vokal `mouth_i/u/e/o` + `brow_down`.
+- **Alat**: `tools/check_arm_compat.sh`, `tools/stress_model_c.js`,
+  `tools/build_jar.sh`.
+- **Test**: `test_gguf_compat.js`, `test_packaging_contract.js`,
+  `test_smoke_browser.js` (Playwright), `test_all_engines.js` (24 engine),
+  plus 8 uji `quality()` di `test_output_guard_v2.js`.
+
+### Catatan
+
+- `cargo test --lib` 135 lulus; `cargo clippy --all-targets -- -D warnings`
+  bersih, termasuk dengan `--features llm,jni-bridge`.
+- Stres nyata SmolLM2-135M IQ1_S: 8/10 keluaran ditangani Guardrails,
+  0 crash (lihat `catatan_release.md`).
+- Build `.so` Android final & APK tetap harus dijalankan di mesin dengan
+  NDK 27.2.12479018 (`./gradlew buildRustNdk && ./gradlew assembleRelease`).
+
 ## [2.1.0-final] — 2026-12-14
 
 Build rilis final: Flash Attention + KV cache terkuantisasi, Forced Tool Calling
 & Forced Thinking untuk model tanpa tool native, Guardrails Layer penuh, dan
-optimasi tiga engine. Semua uji lulus (JS 21 berkas, Rust 104 uji).
+optimasi tiga engine. Sesi Bug Hunter 2.1.0 menutup sisa stub, packaging,
+kompatibilitas ARM/GGUF, dan menambah Model Optimizer. Semua uji lulus
+(JS 33 berkas / 533 assertion, Rust 135 uji, clippy 0 warning).
 
 ### Ditambahkan
 

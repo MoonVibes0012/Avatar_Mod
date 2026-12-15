@@ -316,3 +316,96 @@ cargo ndk -t arm64-v8a --platform 26 -o ../app/src/main/jniLibs \
   perlu `libmtmd` + `mmproj`, belum ditautkan.
 - RAG lokal memakai TF-IDF, bukan embedding: cepat dan kecil, tapi tidak
   menangkap sinonim. Tambahkan tag saat memasukkan dokumen.
+
+## 8. Sesi Bug Hunter 2.1.0 — aturan baru yang WAJIB dipatuhi
+
+### 8.1 Jangan pernah membangun JNI tanpa `llm`
+
+`native-engine/src/llm/mod.rs` memuat `compile_error!` bila fitur
+`jni-bridge` aktif tanpa `llm` (dan tanpa `debug-stub`). Ini disengaja: `.so`
+tanpa llama.cpp membuat panel AI menampilkan badge `stub` dan 0/5 probe gagal.
+
+```bash
+# benar
+cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs \
+  build --release --features llm,jni-bridge
+
+# hanya untuk unit test di mesin tanpa llama.cpp
+cargo test --lib --features debug-stub,jni-bridge
+```
+
+### 8.2 llama.cpp statis harus PIC
+
+Tautan ke `cdylib` memerlukan Position Independent Code. Tanpa
+`-DCMAKE_POSITION_INDEPENDENT_CODE=ON`, penautan gagal dengan
+`relocation R_X86_64_PC32 ... recompile with -fPIC`.
+
+```bash
+cmake -B llama.cpp/build-android-arm64 -S llama.cpp \
+  -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+  -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+  -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF -DLLAMA_CURL=OFF \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF
+cmake --build llama.cpp/build-android-arm64 --target llama -j2
+```
+
+`--target llama` saja: target `llama-app` butuh `server-common.h` dan gagal
+saat `LLAMA_BUILD_SERVER=OFF`. Untuk armeabi-v7a **wajib**
+`-DGGML_LLAMAFILE=OFF` (tanpa `vld1_f16`).
+
+### 8.3 Sebelum rilis: dua gerbang ini harus lulus
+
+```bash
+tools/check_arm_compat.sh          # ELF, hard-float, p_align 16 KB, simbol JNI, simbol llama, no x86
+./gradlew assembleRelease          # verifyNativeLibs menolak .so hilang/kecil
+apksigner verify --verbose app/build/outputs/apk/release/app-arm64-v8a-release.apk
+```
+
+`check_arm_compat.sh` memeriksa tabel simbol dinamis **dan** penuh: pada link
+statis, simbol `llama_*` bersifat lokal sehingga `nm -D` kosong — itu normal,
+bukan stub.
+
+### 8.4 Kebijakan `.jar`
+
+- `.jar` hasil build → `.gitignore` + `DELETE.md`, dibangun ulang oleh skrip.
+- `.jar` dependensi runtime → `app/libs/`, asal-usul dicatat di sini.
+- Tidak pernah menambal `.class`: `tools/build_jar.sh --decompile` →
+  edit `.java` → `--build` → `--verify`.
+- Satu-satunya `.jar` saat ini: `gradle/wrapper/gradle-wrapper.jar` (resmi).
+
+### 8.5 Guardrails: gerbang kualitas wajib dipakai
+
+Setiap keluaran model yang akan ditampilkan **wajib** melewati:
+
+```js
+const q = window.VtfOutputGuard.quality(text, { expect: 'text' }); // atau 'json'/'tool'
+if (!q.ok) { /* retry ke q.action ('retry-terarah' | 'fallback-nlu') */ }
+```
+
+Alasannya nyata: SmolLM2-135M IQ1_S menghasilkan `");// <NAME>// 4.1.4.1.1.1`
+— bukan JSON rusak, bukan loop, tetapi tidak berarti apa pun. Lihat
+`tools/stress_model_c.js` dan `tests/test_output_guard_v2.js`.
+
+### 8.6 Model Optimizer
+
+- Backend: `gguf.rs`, `quantizer.rs`, `optimizer.rs` (fitur `llm`).
+- JNI op: `model_meta`, `optimize_plan`, `optimize_model`, `list_variants`,
+  `delete_variant`.
+- UI: `js/ui/model_optimizer_ui.js` (`window.VtfModelOptimizer`), dipanggil dari
+  `ai_models_ui.js` dan menu MCP `llm.optimize_model`.
+- Batas: K-quant/I-quant **tidak** di-re-quantize di perangkat (butuh tabel
+  ggml); permintaan itu dilaporkan sebagai `blocked_requant`, bukan gagal
+  senyap. Varian selalu ditulis ke `filesDir/llm/optimized/`.
+
+### 8.7 Test yang harus tetap hijau
+
+| Perintah | Cakupan |
+|---|---|
+| `node tests/run_all.js` | 33 berkas / 533 assertion |
+| `node tests/test_all_engines.js` | 24 engine |
+| `node tests/test_gguf_compat.js` | 7 arsitektur + model nyata (bila ada) |
+| `node tests/test_packaging_contract.js` | manifest, proguard, ikon, versi, stub |
+| `PLAYWRIGHT_BROWSERS_PATH=… node tests/test_smoke_browser.js` | 19 pemeriksaan browser |
+| `cargo test --lib` | 135 uji |
+| `cargo clippy --all-targets -- -D warnings` | 0 warning |

@@ -8,6 +8,31 @@ Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini di
 > [`catatan_release.md`](catatan_release.md) untuk ringkasan rilis dan
 > [`instruksi_untuk_pengguna.md`](instruksi_untuk_pengguna.md) untuk panduan pakai.
 
+## Yang baru di build 210 (sesi Bug Hunter)
+
+- **Stub dihapus.** Build JNI tanpa `llm` kini **gagal kompilasi**; panel AI
+  hanya punya dua status: native siap, atau error konkret + panduan. Panel
+  menampilkan **Diagnostik native** (ABI, SDK, page size, `nativeLibraryDir`,
+  daftar `.so` + ukuran, `nativeVersion`, pesan `UnsatisfiedLinkError`).
+- **Packaging benar.** `extractNativeLibs` + `useLegacyPackaging`, ProGuard
+  menjaga `native <methods>` dan seluruh paket aplikasi, task
+  `verifyNativeLibs` membatalkan rilis tanpa `.so`, adaptive icon asli,
+  `mipmap-*/dummy` dihapus.
+- **Kompatibilitas ARM & GGUF.** `tools/check_arm_compat.sh` (hard-float,
+  `p_align` 16 KB, simbol JNI, simbol `llama_`, larangan SSE/AVX);
+  `tests/test_gguf_compat.js` (7 arsitektur, GGUF v1–v3, deteksi berkas
+  terpotong, multi-part).
+- **Model Optimizer.** Prune layer + re-quant (F16/Q8_0/Q4_0) dari UI,
+  tersimpan sebagai `filesDir/llm/optimized/*.gguf`, dengan estimasi
+  ukuran/RAM dan daftar varian.
+- **Guardrails v2 + gerbang kualitas.** Model 0.1B yang menghasilkan
+  "omong kosong simbolik" (bukan JSON rusak, bukan loop) sekarang ditolak dan
+  di-retry/fallback. Stres nyata SmolLM2-135M IQ1_S: **80 % tertangani,
+  0 crash**.
+- **18 fitur Menu + 18 fitur Inspector**, avatar proporsi 6,5 kepala
+  (tiga gaya rambut, tiga pakaian), Forced Vision v2, `BUG_HUNT_LOG.md`
+  berisi 32 bug.
+
 ## Yang baru di 2.1
 
 - **⚡ Flash Attention + KV cache terkuantisasi.** Panel *Pengaturan → AI lokal*
@@ -321,10 +346,10 @@ CLI / MCP ─►  tools/vtf-engine/src      ─►  core/*.js  ─►  adapter n
 
 | Perintah | Cakupan |
 | --- | --- |
-| `node tests/run_all.js` | 21 berkas uji: engine, geometri, headless, kontrak UI, guardrails, forced tool/thinking, cache performa |
+| `node tests/run_all.js` | **33 berkas uji / 533 assertion**: engine, geometri, headless, kontrak UI & packaging, guardrails v2, retry policy, GGUF compat, forced tool/thinking, vision, optimizer, menu & inspector |
 | `node tools/probe_models.js --model …gguf` | uji model GGUF sungguhan lewat `llama-cli` (tool call, grammar, thinking, repair, loop) |
 | `node tools/vtf-engine/src/cli.js geo check` | winding & degenerasi semua primitif |
-| `cargo test --lib` (di `native-engine/`) | 104 uji Rust: budget/prompt/JNI JSON, SIMD, cache uniform, skin scratch, tuning CPU |
+| `cargo test --lib` (di `native-engine/`) | **135 uji Rust**: budget/prompt/JNI JSON, GGUF reader/writer, quantizer, optimizer, performance_guard, SIMD, skin scratch, tuning CPU |
 | `node tools/screenshot.js` | smoke test Chromium + screenshot ke `docs/screenshots/` |
 
 ## Penjelasan Folder

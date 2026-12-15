@@ -236,3 +236,76 @@ Panel untuk melihat **43 skill** yang bisa dipanggil chat/agen:
 
 Semua proses berjalan di perangkat. Tidak ada akun, analitik, iklan, atau
 unggahan. Detail lengkap ada di [`PRIVACY.md`](PRIVACY.md).
+
+---
+
+## Pembaruan build 210 — apa yang berubah untuk Anda
+
+### 1. Panel AI Lokal sekarang jujur
+
+Kalau pustaka native tidak siap, panel menampilkan **badge merah
+"BACKEND STUB"** atau pesan `loadLibrary gagal: …`, bukan sekadar tulisan
+"stub" kecil. Buka **Diagnostik native** di panel yang sama untuk melihat:
+
+- ABI perangkat (`arm64-v8a` / `armeabi-v7a`) dan versi Android,
+- lokasi `nativeLibraryDir` dan daftar `.so` beserta ukurannya,
+- `nativeVersion` dan pesan error asli.
+
+Kalau `.so` tidak ada atau ukurannya ~1 MB, APK-nya dibangun tanpa LLM.
+Gunakan APK rilis dari kanal resmi (arm64 ± 6–7 MB `.so`), bukan build lokal
+tanpa NDK.
+
+### 2. Model Optimizer (menu 🎚 Optimalkan)
+
+Di **Pengaturan → AI lokal → daftar model**, setiap model punya tombol
+**🎚 Optimalkan**:
+
+1. Pilih target parameter (slider 0.1B … ukuran asli, atau preset
+   0.1/0.2/0.3/0.5/0.8/1/1.5/2B).
+2. Pilih target kuantisasi. **Q8_0 / Q4_0** bisa diproses langsung di HP;
+   **Q4_K_M / Q2_K / IQ1_S** ditandai "butuh desktop" (butuh tabel kuantisasi
+   ggml) — varian tetap bisa dibuat tetapi tensor K-quant dibiarkan apa adanya.
+3. Lihat perkiraan ukuran & RAM sebelum menekan **Optimalkan**.
+4. Varian muncul di daftar: **Muat** atau **Hapus**. Model asli tidak pernah
+   diubah atau dihapus.
+
+Peringatan muncul bila target < 0.2B (kualitas turun drastis) atau layer yang
+dibuang melewati batas aman.
+
+### 3. Model 0.1B: apa yang realistis
+
+SmolLM2-135M IQ1_S (79 MB) sangat cepat (155 tok/s di CPU 2 core) tetapi
+jawabannya sering tidak nyambung. Guardrails sekarang menangkap 8 dari 10
+keluaran kacau (retry atau fallback NLU) — tetapi **tidak** bisa mengubah model
+0.1B menjadi pintar. Untuk chat yang enak dipakai:
+
+| Kebutuhan | Model yang disarankan |
+|---|---|
+| Uji cepat / offline ketat | SmolLM2-135M (IQ1_S) |
+| Chat ringan + tool call | Qwen3.5-0.8B (Q4_K_M) |
+| Jawaban paling masuk akal | Gemma-3-4B (Q4_K_M, ±0,9 tok/s di CPU) |
+
+### 4. Fitur baru yang mudah ditemukan
+
+- **Menu** (Command Palette: `Ctrl/⌘+K`): Project Manager, Asset Library,
+  Preset Manager, Scene Templates, Undo Timeline, Auto-Save & Versioning,
+  Import/Export Wizard, Model Manager, Tool Pack, Recording Studio,
+  Screenshot, Performance Dashboard, Theme, Shortcuts, About, Bantuan,
+  Backup & Restore, Diagnostics.
+- **Inspector**: transform lengkap, material lanjutan, mesh info, modifier
+  stack, constraint/parent, bone, morph, animation, physics, tag & layer,
+  metadata, batch, measure/ruler, LOD, hitbox, light, camera, validator +
+  auto-fix.
+- **Avatar dasar**: proporsi 6,5 kepala, tiga gaya rambut (pendek, panjang,
+  twin tail) dan tiga pakaian (kasual, sekolah, jas).
+- **Chat**: unggah foto → mode **Native / Forced / Auto**; model teks tetap
+  bisa "melihat" lewat analisis warna/komposisi (Forced Vision).
+
+### 5. Kalau aplikasi menolak memuat model
+
+1. Buka **Diagnostik native** — pastikan `versi native` bukan `-`.
+2. Pastikan ruang kosong ≥ ukuran model + 25 %.
+3. Model 4B di HP 3 GB RAM akan ditolak `budget.rs` dengan alasan jelas;
+   turunkan `n_ctx` (2048 → 1024) atau pakai model lebih kecil.
+4. Berkas `.gguf` yang terpotong sekarang ditolak lebih awal dengan pesan
+   "berkas tidak lengkap" — unduh ulang.
