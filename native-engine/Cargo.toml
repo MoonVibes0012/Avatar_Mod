@@ -21,6 +21,9 @@ llm = []
 # Simbol JNI untuk LocalLlmBridge.kt (Android). Tanpa fitur ini, hanya bagian
 # `handle_request` murni yang dikompilasi (bisa diuji di Linux).
 jni-bridge = ["dep:jni"]
+# IZINKAN stub backend ikut dibangun bersama jni-bridge. Hanya untuk unit test
+# UI/logika di mesin tanpa llama.cpp. Rilis WAJIB `llm,jni-bridge`.
+debug-stub = []
 
 [dependencies]
 glow = "0.16"
