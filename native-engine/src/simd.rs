@@ -129,8 +129,8 @@ mod tests {
     fn sample(i: usize) -> Mat4 {
         // Matriks deterministik "acak" tapi tetap invertible-ish.
         let mut d = [0.0f32; 16];
-        for k in 0..16 {
-            d[k] = ((i * 17 + k * 13) % 29) as f32 * 0.37 - 4.0;
+        for (k, slot) in d.iter_mut().enumerate() {
+            *slot = ((i * 17 + k * 13) % 29) as f32 * 0.37 - 4.0;
         }
         d[15] = 1.0;
         Mat4 { data: d }

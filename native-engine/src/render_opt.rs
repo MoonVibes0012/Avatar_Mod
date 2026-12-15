@@ -118,10 +118,9 @@ impl SkinScratch {
     /// Kapasitas tidak pernah bertambah setelah konstruksi → nol alokasi.
     pub fn fill<'a>(&'a mut self, mats: &[Mat4]) -> &'a [f32] {
         let n = mats.len().min(self.cap);
-        for i in 0..self.cap {
+        for (i, slot) in self.buf.chunks_exact_mut(16).enumerate() {
             let src = if i < n { mats[i].data } else { Mat4::IDENTITY.data };
-            let base = i * 16;
-            self.buf[base..base + 16].copy_from_slice(&src);
+            slot.copy_from_slice(&src);
         }
         &self.buf[..self.cap * 16]
     }

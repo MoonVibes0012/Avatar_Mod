@@ -6,7 +6,6 @@ pub mod mali_mp3_tuning;
 pub mod performance_guard;
 pub mod fast_asset_io;
 pub mod skinning;
-use skinning::MAX_BONES;
 pub mod animation;
 pub mod camera;
 pub mod input_manager;
@@ -19,19 +18,14 @@ pub mod render_opt;
 use glow::HasContext;
 use mali_mp3_tuning::MaliTuningProfile;
 use render_opt::{DrawKey, SkinScratch, UniformCache};
-use performance_guard::PerformanceGuard;
 use playcanvas_core::{
-    AddressMode, Application, BlendType, CameraComponent, Color, CullMode, FilterMode, FogType,
-    GraphicsBackend, IndexData, LightComponent, LightType, Logger, Mat4, Mesh, PixelFormat, Quat,
-    RenderBackend, RenderComponent, Scene, SceneLightUniform, Shader, StandardMaterial, Texture,
+    AddressMode, BlendType, Color, CullMode, FilterMode, FogType, IndexData, Mat4, Mesh, PixelFormat,
+    RenderBackend, Scene, SceneLightUniform, Shader, StandardMaterial, Texture,
     Vec3, Vertex, mat4_mul, mat4_perspective_gl,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 struct GpuMesh { vao: glow::VertexArray, vbo: glow::Buffer, ibo: glow::Buffer, index_count: i32, index_type: u32 }
 struct GpuTexture { texture: glow::Texture }
@@ -52,12 +46,22 @@ pub struct EglContext {
     instance: khronos_egl::Instance<khronos_egl::Static>,
     display: khronos_egl::Display,
     surface: khronos_egl::Surface,
+    /// Handle context disimpan hanya untuk RAII: begitu `EglContext` di-drop,
+    /// khronos-egl menghancurkan context GL. Jangan dihapus walau tidak dibaca.
+    #[allow(dead_code)]
     context: khronos_egl::Context,
     pub width: u32,
     pub height: u32,
 }
 
 impl EglContext {
+    /// Membuat surface + context EGL dan menjadikannya current di thread ini.
+    ///
+    /// # Safety
+    /// `window` harus pointer `ANativeWindow` (atau native window platform lain)
+    /// yang valid dan tetap hidup selama `EglContext` dipakai. Fungsi ini juga
+    /// mengubah state global EGL (context current), jadi hanya boleh dipanggil
+    /// dari thread pemilik window.
     pub unsafe fn new(window: *mut c_void, width: u32, height: u32) -> Result<Self, String> {
         let instance = khronos_egl::Instance::new(khronos_egl::Static);
         let display = instance.get_display(khronos_egl::DEFAULT_DISPLAY).ok_or("Failed to get EGL display")?;
@@ -79,6 +83,12 @@ impl EglContext {
         Ok(Self { instance, display, surface, context, width, height })
     }
 
+    /// Resolusi alamat fungsi GL lewat EGL.
+    ///
+    /// # Safety
+    /// Pointer hasil harus diinterpretasikan dengan signature yang benar
+    /// (loader `glow` bertanggung jawab). Jangan dipanggil setelah context
+    /// dihancurkan.
     pub unsafe fn get_proc_address(&self, name: &str) -> *const c_void {
         match self.instance.get_proc_address(name) {
             Some(f) => f as *const c_void,
@@ -86,6 +96,11 @@ impl EglContext {
         }
     }
 
+    /// Menukar buffer depan/belakang (present frame).
+    ///
+    /// # Safety
+    /// Surface EGL harus masih valid dan thread ini harus memegang context
+    /// current; pelanggaran membuat driver crash, bukan error Rust.
     pub unsafe fn swap_buffers(&self) {
         let _ = self.instance.swap_buffers(self.display, self.surface);
     }
@@ -108,6 +123,11 @@ pub struct Gles3MaliRenderer {
 }
 
 impl Gles3MaliRenderer {
+    /// Membuat renderer GLES3 di atas context EGL yang sudah current.
+    ///
+    /// # Safety
+    /// `egl` harus masih hidup dan current di thread ini; semua panggilan GL
+    /// berikutnya mengasumsikan itu.
     pub unsafe fn new(egl: &EglContext) -> Result<Self, String> {
         let gl = glow::Context::from_loader_function(|s| egl.get_proc_address(s));
         let extensions = gl.supported_extensions();
@@ -132,6 +152,11 @@ impl Gles3MaliRenderer {
         })
     }
 
+    /// Mengunggah `Texture` ke GPU (idempoten per nama).
+    ///
+    /// # Safety
+    /// Memerlukan context GL current; objek GL yang dibuat terikat pada context
+    /// tersebut dan tidak boleh dipakai setelah `destroy_all()`/context hilang.
     pub unsafe fn upload_texture(&mut self, tex: &Texture) -> Result<(), String> {
         if self.textures.contains_key(&tex.name) || tex.data.is_empty() { return Ok(()); }
         let gl_tex = self.gl.create_texture()?;
@@ -161,7 +186,7 @@ impl Gles3MaliRenderer {
                 let mut offset = 0usize;
                 for level in 0..tex.mip_count.max(1) {
                     let mw = (tex.width >> level).max(1) as usize; let mh = (tex.height >> level).max(1) as usize;
-                    let size = ((mw + bw - 1) / bw) * ((mh + bh - 1) / bh) * 16;
+                    let size = mw.div_ceil(bw) * mh.div_ceil(bh) * 16;
                     if offset + size > tex.data.len() { break; }
                     self.gl.compressed_tex_image_2d(
                         glow::TEXTURE_2D, level as i32, fmt as i32, mw as i32, mh as i32, 0, size as i32,
@@ -177,12 +202,22 @@ impl Gles3MaliRenderer {
         Ok(())
     }
 
+    /// Menghapus seluruh objek GPU yang dikelola renderer.
+    ///
+    /// # Safety
+    /// Harus dipanggil saat context GL masih current. Setelah itu semua nama
+    /// GL di struct ini menggantung dan tidak boleh dipakai lagi.
     pub unsafe fn destroy_all(&mut self) {
         for (_, m) in self.meshes.drain() { self.gl.delete_vertex_array(m.vao); self.gl.delete_buffer(m.vbo); self.gl.delete_buffer(m.ibo); }
         for (_, t) in self.textures.drain() { self.gl.delete_texture(t.texture); }
         for (_, p) in self.programs.drain() { self.gl.delete_program(p.program); }
     }
 
+    /// Mengunggah vertex/index buffer `Mesh` ke GPU (idempoten per nama).
+    ///
+    /// # Safety
+    /// Memerlukan context GL current; `mesh.vertex_buffer` harus berisi data
+    /// `Vertex` yang padat (repr(C)) karena dikirim sebagai byte mentah.
     pub unsafe fn upload_mesh(&mut self, mesh: &Mesh) -> Result<(), String> {
         if self.meshes.contains_key(&mesh.name) { return Ok(()); }
         let vao = self.gl.create_vertex_array()?; let vbo = self.gl.create_buffer()?; let ibo = self.gl.create_buffer()?;
@@ -211,6 +246,10 @@ impl Gles3MaliRenderer {
         Ok(())
     }
 
+    /// Mengompilasi program shader GLSL ES (idempoten per nama).
+    ///
+    /// # Safety
+    /// Memerlukan context GL current; program hasil terikat pada context itu.
     pub unsafe fn compile_shader(&mut self, s: &Shader) -> Result<(), String> {
         if self.programs.contains_key(&s.name) { return Ok(()); }
         let p = self.gl.create_program()?; let vs = self.gl.create_shader(glow::VERTEX_SHADER)?;

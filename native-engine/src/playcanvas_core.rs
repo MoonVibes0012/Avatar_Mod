@@ -170,7 +170,10 @@ impl Vec3 {
     #[inline] pub fn from_array(v: [f32; 3]) -> Self { Self { x: v[0], y: v[1], z: v[2] } }
     #[inline] pub fn to_array(&self) -> [f32; 3] { [self.x, self.y, self.z] }
 
+    // Nama `add`/`sub` sengaja dipakai agar 1:1 dengan API playcanvas (`vec.add`).
+    #[allow(clippy::should_implement_trait)]
     #[inline] pub fn add(self, other: &Self) -> Self { Self { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z } }
+    #[allow(clippy::should_implement_trait)]
     #[inline] pub fn sub(self, other: &Self) -> Self { Self { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z } }
     #[inline] pub fn mul_scalar(&self, s: f32) -> Self { Self { x: self.x * s, y: self.y * s, z: self.z * s } }
     /// Perkalian komponen-per-komponen (warna/modulasi).
@@ -343,6 +346,10 @@ impl Quat {
     #[inline] pub fn normalized(&self) -> Self { let mut q = *self; q.normalize(); q }
 
     /// Komposisi rotasi: `a.mul(b)` berarti rotasi b lebih dulu, lalu a.
+    ///
+    /// Sengaja bukan `std::ops::Mul`: dipanggil dengan `&Self` supaya cocok
+    /// dengan pemakaian `q.mul(&r)` di seluruh engine.
+    #[allow(clippy::should_implement_trait)]
     /// (menerima `self` by value agar tetap menang atas trait `Mul` saat dipanggil `q.mul(&r)`.)
     pub fn mul(self, other: &Self) -> Self {
         Self {
@@ -541,7 +548,7 @@ impl Mul<&Mat4> for &Mat4 { type Output = Mat4; #[inline] fn mul(self, o: &Mat4)
 
 pub fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
     let mut out = [0.0; 16];
-    for c in 0..4 { for r in 0..4 { out[c*4+r] = a.data[0*4+r]*b.data[c*4+0] + a.data[1*4+r]*b.data[c*4+1] + a.data[2*4+r]*b.data[c*4+2] + a.data[3*4+r]*b.data[c*4+3]; }}
+    for c in 0..4 { for r in 0..4 { out[c*4+r] = a.data[r]*b.data[c*4] + a.data[4+r]*b.data[c*4+1] + a.data[2*4+r]*b.data[c*4+2] + a.data[3*4+r]*b.data[c*4+3]; }}
     Mat4 { data: out }
 }
 
@@ -1003,8 +1010,8 @@ impl Mesh {
             let (t0, t1) = (lon, lon + 1);
             let (b0, b1) = (stride + lon, stride + lon + 1);
             // Sisi: (atas[phi], atas[phi+d], bawah[phi]) menghadap keluar.
-            idx.extend_from_slice(&[t0 as u32, t1 as u32, b0 as u32]);
-            idx.extend_from_slice(&[t1 as u32, b1 as u32, b0 as u32]);
+            idx.extend_from_slice(&[t0, t1, b0]);
+            idx.extend_from_slice(&[t1, b1, b0]);
             // Tutup: kipas dari pusat. Rim +Y diurutkan phi+d -> phi, rim -Y sebaliknya,
             // supaya normal geometri searah dengan normal vertex (keluar dari silinder).
             idx.extend_from_slice(&[top_center, cap_top + lon + 1, cap_top + lon]);
@@ -1301,7 +1308,7 @@ impl Scene {
             FogType::Exp => (-distance * density).exp().clamp(0.0, 1.0),
             FogType::Exp2 => {
                 let d = distance * density;
-                (-d * d * 1.442_695).exp().clamp(0.0, 1.0)
+                (-d * d * std::f32::consts::LOG2_E).exp().clamp(0.0, 1.0)
             }
         }
     }
@@ -1770,9 +1777,9 @@ mod tests {
         let m = Mat4::set_trs(Vec3::new(-4.0, 0.5, 8.0), Quat::from_euler_angles(15.0, 40.0, -70.0), Vec3::new(2.0, 0.5, 3.0));
         let inv = m.inverse();
         let id = mat4_mul(&m, &inv);
-        for i in 0..16 {
+        for (i, v) in id.data.iter().enumerate() {
             let expect = if i % 5 == 0 { 1.0 } else { 0.0 };
-            assert!(approx(id.data[i], expect, 1e-4), "elemen {} = {} (harus {})", i, id.data[i], expect);
+            assert!(approx(*v, expect, 1e-4), "elemen {} = {} (harus {})", i, v, expect);
         }
         // Matriks singular harus mengembalikan None, bukan angka tak hingga.
         let singular = Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0));

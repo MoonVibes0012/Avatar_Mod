@@ -44,8 +44,7 @@ impl OrbitCamera {
         self.pitch += dy * sensitivity;
 
         // Batasi pitch agar tidak jungkir balik (Gimbal Lock)
-        if self.pitch > 80.0 { self.pitch = 80.0; }
-        if self.pitch < -60.0 { self.pitch = -60.0; }
+        self.pitch = self.pitch.clamp(-60.0, 80.0);
 
         // Normalisasi yaw ke [0, 360) agar putaran berlebihan tidak menumpuk/overflow.
         if self.yaw.is_finite() {
@@ -57,8 +56,7 @@ impl OrbitCamera {
     pub fn zoom(&mut self, delta: f32) {
         self.distance -= delta * 0.01;
         // Batasi jarak zoom
-        if self.distance < 1.0 { self.distance = 1.0; }
-        if self.distance > 15.0 { self.distance = 15.0; }
+        self.distance = self.distance.clamp(1.0, 15.0);
     }
 
     /// Menghitung posisi kamera di ruang 3D berdasarkan Yaw, Pitch, dan Distance

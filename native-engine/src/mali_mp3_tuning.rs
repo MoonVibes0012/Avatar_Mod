@@ -57,6 +57,12 @@ impl MaliTuningProfile {
         }
     }
 
+    /// Memberi tahu driver Mali bahwa depth buffer tidak perlu di-write-back
+    /// (tile-based deferred rendering).
+    ///
+    /// # Safety
+    /// `gl` harus context GLES3 yang current; `invalidate_framebuffer` hanya
+    /// valid kalau framebuffer default sedang terikat saat frame digambar.
     pub unsafe fn apply_tbdr_optimizations(gl: &glow::Context) {
         use glow::HasContext;
         gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]);
