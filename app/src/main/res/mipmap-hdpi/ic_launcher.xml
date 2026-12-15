@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ikon adaptif (Android 8.0+, API 26+). Perangkat lama tetap memakai
+     mipmap-*/ic_launcher.png yang sudah ada. Safe zone 72/108 dp dijaga oleh
+     ic_launcher_foreground.png, jadi tidak ada bagian penting yang terpotong
+     oleh mask bulat/squircle peluncur. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>
