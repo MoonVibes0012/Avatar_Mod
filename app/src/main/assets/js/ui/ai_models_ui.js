@@ -287,6 +287,7 @@
             else if (act === 'load') doLoad(b.getAttribute('data-path'));
             else if (act === 'unload') doUnload();
             else if (act === 'delete') doDelete(b.getAttribute('data-path'), b.getAttribute('data-name'));
+            else if (act === 'optimize') doOptimize(b.getAttribute('data-path'), b.getAttribute('data-name'), b.getAttribute('data-bytes'));
             else if (act === 'test') doTest();
             else if (act === 'run') doRun();
             else if (act === 'probe') doProbe();
@@ -297,22 +298,69 @@
         });
     }
 
+    // ---- backend stub & diagnostik native -------------------------------
+    // Backend "stub" berarti .so yang termuat tidak membawa llama.cpp. Itu
+    // BUKAN "mode normal", jadi panel harus berteriak: badge merah + panduan,
+    // bukan tag abu-abu yang mudah terlewat.
+    var LOAD_HINT =
+        'Bangun ulang pustaka native: ANDROID_NDK_HOME=<ndk> ./gradlew buildRustNdk ' +
+        '(cargo ndk --features llm,jni-bridge). Tanpa langkah ini panel AI hanya bisa ' +
+        'menampilkan UI, bukan menjalankan .gguf.';
+
+    function backendName(info) {
+        var b = (info && info.backend) || {};
+        return String(b.backend || b.name || '').toLowerCase();
+    }
+
+    function isStub(info) {
+        var n = backendName(info);
+        return n === 'stub' || n === 'stub-debug' || n === 'none';
+    }
+
+    function libLines(dev) {
+        var libs = (dev && dev.libs) || [];
+        if (!libs.length) return 'tidak ada .so di nativeLibraryDir';
+        return libs.map(function (l) {
+            return String(l.name || '?') + ' (' + String(l.mb || '?') + ' MB)';
+        }).join(', ');
+    }
+
     function renderStatus(dev, info) {
-        var nativeOk = bridge();
-        var backend = (info && info.backend) || {};
+        var nativeOk = !!(dev && dev.native) && !!(bridge());
+        var stub = nativeOk && isStub(info);
+        var healthy = nativeOk && !stub;
+        var tag = backendName(info) || (nativeOk ? '?' : 'browser');
         var loaded = info && info.session && info.session.loaded;
+        var err = (dev && dev.loadError) || (info && info.error) || '';
+
         statusEl.innerHTML =
-            '<div class="row"><span class="dot ' + (nativeOk ? 'ok' : 'bad') + '"></span>' +
-            '<b>' + (nativeOk ? 'Mesin native siap' : 'Mode pratinjau (tanpa native)') + '</b>' +
-            '<span class="tag">' + esc(backend.backend || 'stub') + '</span>' +
+            '<div class="row"><span class="dot ' + (healthy ? 'ok' : 'bad') + '"></span>' +
+            '<b>' + (healthy ? 'Mesin native siap' : stub ? 'BACKEND STUB — LLM tidak aktif'
+                : nativeOk ? 'Pustaka termuat, backend tak dikenal'
+                : 'Mode pratinjau (tanpa native)') + '</b>' +
+            '<span class="tag' + (stub ? ' on' : '') + '">' + esc(tag) + '</span>' +
             (loaded ? '<span class="tag on">model dimuat</span>' : '') + '</div>' +
             '<div class="meta">' +
             '<span>RAM heap ' + esc(dev.heapUsedMb || '—') + '/' + esc(dev.heapMaxMb || '—') + ' MB</span>' +
             '<span>' + esc(dev.cores || '—') + ' core</span>' +
+            '<span>ABI ' + esc((dev && dev.abi) || '—') + '</span>' +
             '<span>' + (loaded && info.session ? ('ctx ' + info.session.n_ctx + ' · gpu ' + info.session.n_gpu_layers) : 'model belum dimuat') + '</span>' +
             '</div>' +
-            (nativeOk ? '' : '<div class="warn">Panel ini aktif penuh di aplikasi Android (build NDK). ' +
-                'Di browser, hanya pratinjau antarmuka.</div>');
+            (stub ? '<div class="warn">Backend <b>' + esc(tag) + '</b> tidak menjalankan llama.cpp' +
+                    ' (0/5 probe akan gagal). ' + LOAD_HINT + '</div>' : '') +
+            (!nativeOk && bridge() && err ? '<div class="warn">loadLibrary gagal: <code>' + esc(err) + '</code><br>' + LOAD_HINT + '</div>' : '') +
+            (!nativeOk && !bridge() ? '<div class="warn">Panel ini aktif penuh di aplikasi Android (build NDK). ' +
+                'Di browser, hanya pratinjau antarmuka.</div>' : '') +
+            '<details class="vtf-diag"><summary>Diagnostik native</summary>' +
+            '<pre class="vtf-llm-out">' +
+            'ABI         : ' + esc((dev && dev.abis) || (dev && dev.abi) || '—') + '\n' +
+            'SDK / page  : ' + esc(dev.sdk || '—') + ' / ' + esc(dev.pageSizeKb || '—') + ' KB\n' +
+            'lib dir     : ' + esc(dev.nativeLibraryDir || '—') + '\n' +
+            '.so         : ' + esc(libLines(dev)) + '\n' +
+            'versi native: ' + esc((dev && dev.version) || '—') + '\n' +
+            'backend     : ' + esc(tag) + '\n' +
+            'load error  : ' + esc(err || '—') +
+            '</pre></details>';
     }
 
     function renderModels() {
@@ -325,6 +373,7 @@
                 '<div class="nm"><b>' + esc(m.name) + '</b><span>' + esc(m.mb) + ' MB</span></div>' +
                 '<div class="acts">' +
                 '<button data-act="load" data-path="' + esc(m.path) + '">Muat</button>' +
+                '<button class="ghost" data-act="optimize" data-path="' + esc(m.path) + '" data-name="' + esc(m.name) + '" data-bytes="' + esc(m.bytes || 0) + '">🎚 Optimalkan</button>' +
                 '<button class="ghost" data-act="delete" data-path="' + esc(m.path) + '" data-name="' + esc(m.name) + '">Hapus</button>' +
                 '</div></div>';
         }).join('');
@@ -506,7 +555,7 @@
 
     async function refresh() {
         if (!bridge()) {
-            renderStatus({}, { backend: { backend: 'stub' } });
+            renderStatus({ native: false, libs: [] }, { backend: { backend: 'browser' } });
             models = [];
             renderModels();
             refreshCapability();
@@ -587,6 +636,38 @@
         }
         toast('✓ Model siap' + (res.reduced ? ' (parameter diturunkan agar tidak OOM)' : ''));
         await refresh();
+    }
+
+    /**
+     * Buka 🎚️ Model Optimizer untuk satu model. Metadata asli (arsitektur,
+     * parameter, jumlah layer) diambil dari header GGUF lewat native, supaya
+     * slider target punya batas yang benar — bukan tebakan dari ukuran berkas.
+     */
+    async function doOptimize(path, name, bytes) {
+        var opt = window.VtfModelOptimizer;
+        if (!opt || typeof opt.open !== 'function') {
+            toast('Modul Optimizer belum dimuat.');
+            return;
+        }
+        var meta = await request('model_meta', { path: path });
+        if (!meta || meta.ok === false) {
+            toast('⚠ ' + ((meta && meta.error) || 'metadata model tidak terbaca') +
+                ((meta && meta.hint) ? ' — ' + meta.hint : ''));
+            return;
+        }
+        var dev = facade.device ? (facade.device() || {}) : {};
+        var ramFree = Math.max(0, Number(dev.heapMaxMb || 0) - Number(dev.heapUsedMb || 0));
+        opt.open({
+            path: path,
+            name: name || meta.arch,
+            params: Number(meta.params || 0),
+            paramsB: Number(meta.params || 0) / 1e9,
+            layers: Number(meta.block_count || 0),
+            embd: Number(meta.embedding || 0),
+            ramFreeMb: ramFree,
+            nCtx: Number(opts.n_ctx || 2048),
+            sourceBpw: (Number(bytes || 0) * 8) / Math.max(1, Number(meta.params || 1)) || 4.85
+        });
     }
 
     async function doUnload() {
