@@ -956,6 +956,407 @@
         return { count: names.length, names: names, error: names.length ? null : 'Tidak ada tool yang cocok (periksa field "action").' };
     }
 
+    /* --- Menu (🎛️ 18 fitur) ------------------------------------------- */
+
+    /** Bungkus hasil `{ok,message,data}` dari modul UI jadi respons MCP. */
+    async function M(modName, fnName, args) {
+        var mod = window[modName];
+        if (!mod || typeof mod[fnName] !== 'function') {
+            return fail(modName + '.' + fnName + ' belum tersedia (buka di aplikasi).');
+        }
+        try {
+            var r = await mod[fnName].apply(mod, args);
+            if (!r) return fail('Tidak ada hasil dari ' + fnName + '.');
+            if (r.ok === false) return fail(r.message + (r.hint ? ' — ' + r.hint : ''));
+            return ok(r.message || 'Selesai', r.data);
+        } catch (e) {
+            return fail(fnName + ' gagal: ' + ((e && e.message) || e));
+        }
+    }
+
+    function argsOf(a, keys) {
+        return keys.map(function (k) { return a ? a[k] : undefined; });
+    }
+
+    var MENU = [
+        ['project_manager', 'Project Manager', 'Simpan/muat/hapus/ekspor proyek scene.',
+            ['list', 'save', 'load', 'delete', 'export'], ['name'],
+            { action: { type: 'string', enum: ['list', 'save', 'load', 'delete', 'export'] }, name: { type: 'string' }, id: { type: 'string' } }],
+        ['asset_library', 'Asset Library', 'Daftar & masukkan aset (primitif/material) ke scene.',
+            ['assetList', 'assetInsert'], ['id'],
+            { action: { type: 'string', enum: ['list', 'insert'] }, id: { type: 'string' }, name: { type: 'string' }, filter: { type: 'string' } }],
+        ['preset_manager', 'Preset Manager', 'Simpan & terapkan preset transform/material.',
+            ['presetList', 'presetSave', 'presetApply'], ['name'],
+            { action: { type: 'string', enum: ['list', 'save', 'apply'] }, name: { type: 'string' } }],
+        ['scene_templates', 'Scene Templates', 'Template scene siap pakai (studio/outdoor/void/neon).',
+            ['templatesList', 'templateApply'], ['id'],
+            { action: { type: 'string', enum: ['list', 'apply'] }, id: { type: 'string' } }],
+        ['undo_timeline', 'Undo Timeline', 'Riwayat langkah & mundur beberapa langkah sekaligus.',
+            ['timelineList', 'timelineRewind'], ['steps'],
+            { action: { type: 'string', enum: ['list', 'rewind'] }, steps: { type: 'integer' } }],
+        ['autosave', 'Auto-Save & Versioning', 'Auto-save berkala dengan 8 versi terakhir.',
+            ['autosaveVersions', 'autosaveStart', 'autosaveStop', 'autosaveNow'], ['seconds'],
+            { action: { type: 'string', enum: ['versions', 'start', 'stop', 'now', 'restore'] }, seconds: { type: 'integer' }, index: { type: 'integer' } }],
+        ['import_export', 'Import/Export Wizard', 'Ekspor scene (JSON/OBJ) atau impor JSON tervalidasi.',
+            ['exportWizard', 'importWizard'], ['format'],
+            { action: { type: 'string', enum: ['export', 'import'] }, format: { type: 'string' }, name: { type: 'string' }, text: { type: 'string' } }],
+        ['model_manager', 'Model Manager', 'Daftar model .gguf & pratinjau optimasi.',
+            ['modelList', 'modelOptimize'], ['path'],
+            { action: { type: 'string', enum: ['list', 'optimize'] }, path: { type: 'string' }, target_params: { type: 'integer' }, quant: { type: 'string' } }],
+        ['tool_pack', 'Tool Pack Manager', 'Daftar & impor tool pack MCP (.vtfmcp.json).',
+            ['toolpackList', 'toolpackImport'], ['json'],
+            { action: { type: 'string', enum: ['list', 'import'] }, json: { type: 'string' } }],
+        ['recording_studio', 'Recording Studio', 'Rekam kanvas ke WebM (MediaRecorder).',
+            ['recordStart', 'recordStop'], [],
+            { action: { type: 'string', enum: ['start', 'stop'] }, fps: { type: 'integer' } }],
+        ['screenshot', 'Screenshot', 'Simpan tangkapan kanvas sebagai PNG.',
+            ['screenshot'], [], {}],
+        ['performance_dashboard', 'Performance Dashboard', 'FPS, objek, vertex, memori + grade 🟢🟡🔴.',
+            ['perfSnapshot'], [], {}],
+        ['theme', 'Theme & Accent', 'Ganti tema & warna aksen antarmuka.',
+            ['themeList', 'themeApply'], ['id'],
+            { action: { type: 'string', enum: ['list', 'apply'] }, id: { type: 'string' }, accent: { type: 'string' } }],
+        ['shortcuts', 'Keyboard Shortcuts', 'Daftar & tambah pintasan keyboard.',
+            ['shortcutsList', 'shortcutBind'], ['keys'],
+            { action: { type: 'string', enum: ['list', 'bind'] }, keys: { type: 'string' }, target: { type: 'string' } }],
+        ['about', 'About & Credits', 'Versi, engine, dan kredit.',
+            ['about'], [], {}],
+        ['help', 'Bantuan & Tutorial', 'Topik bantuan singkat.',
+            ['helpTopics', 'helpShow'], ['topic'],
+            { action: { type: 'string', enum: ['topics', 'show'] }, topic: { type: 'string' } }],
+        ['backup', 'Backup & Restore', 'Bundel semua proyek/preset/tema/scene ke satu berkas.',
+            ['backupCreate', 'backupRestore'], ['text'],
+            { action: { type: 'string', enum: ['create', 'restore'] }, text: { type: 'string' } }],
+        ['diagnostics', 'Diagnostics & Logs', 'Laporan lingkungan + log error terakhir.',
+            ['diagnostics', 'diagnosticsExport'], [],
+            { action: { type: 'string', enum: ['report', 'export'] } }]
+    ];
+
+    MENU.forEach(function (def) {
+        var name = def[0], title = def[1], desc = def[2], fns = def[3], req = def[4], props = def[5];
+        tool('menu.' + name, {
+            title: title, group: 'menu',
+            description: desc,
+            inputSchema: { type: 'object', properties: props, required: req.length ? ['action'] : [] }
+        }, async function (a) {
+            var act = (a && a.action) || (fns.length === 1 ? 'run' : 'list');
+            var map = {
+                list: fns[0], save: 'projectSave', load: 'projectLoad', delete: 'projectDelete',
+                export: 'exportWizard', insert: 'assetInsert', apply: 'templateApply',
+                rewind: 'timelineRewind', versions: 'autosaveVersions', start: 'autosaveStart',
+                stop: 'autosaveStop', now: 'autosaveNow', restore: 'autosaveRestore',
+                import: 'importWizard', optimize: 'modelOptimize', bind: 'shortcutBind',
+                topics: 'helpTopics', show: 'helpShow', create: 'backupCreate',
+                report: 'diagnostics', run: fns[0]
+            };
+            var fn = map[act];
+            // beberapa tool punya nama fungsi spesifik per aksi
+            var special = {
+                'preset_manager': { list: 'presetList', save: 'presetSave', apply: 'presetApply' },
+                'asset_library': { list: 'assetList', insert: 'assetInsert' },
+                'scene_templates': { list: 'templatesList', apply: 'templateApply' },
+                'undo_timeline': { list: 'timelineList', rewind: 'timelineRewind' },
+                'autosave': { versions: 'autosaveVersions', start: 'autosaveStart', stop: 'autosaveStop', now: 'autosaveNow', restore: 'autosaveRestore' },
+                'import_export': { export: 'exportWizard', 'import': 'importWizard' },
+                'model_manager': { list: 'modelList', optimize: 'modelOptimize' },
+                'tool_pack': { list: 'toolpackList', 'import': 'toolpackImport' },
+                'recording_studio': { start: 'recordStart', stop: 'recordStop' },
+                'theme': { list: 'themeList', apply: 'themeApply' },
+                'shortcuts': { list: 'shortcutsList', bind: 'shortcutBind' },
+                'help': { topics: 'helpTopics', show: 'helpShow' },
+                'backup': { create: 'backupCreate', restore: 'backupRestore' },
+                'diagnostics': { report: 'diagnostics', export: 'diagnosticsExport' },
+                'about': { run: 'about', list: 'about' },
+                'screenshot': { run: 'screenshot', list: 'screenshot' },
+                'performance_dashboard': { run: 'perfSnapshot', list: 'perfSnapshot' }
+            };
+            var table = special[name] || {};
+            if (table[act]) fn = table[act];
+            if (!fn) return fail('Aksi "' + act + '" tidak dikenal untuk ' + name);
+
+            var call = {
+                projectSave: ['name'], projectLoad: ['id'], projectDelete: ['id'], projectExport: ['id'],
+                assetInsert: ['id', 'name'], assetList: ['filter'],
+                presetSave: ['name', 'kind'], presetApply: ['name'],
+                templateApply: ['id'], timelineRewind: ['steps'], autosaveStart: ['seconds'],
+                autosaveRestore: ['index'], exportWizard: ['format', 'name'], importWizard: ['text'],
+                modelOptimize: ['path', 'target_params', 'quant'], toolpackImport: ['json'],
+                recordStart: ['fps'], themeApply: ['id', 'accent'], shortcutBind: ['keys', 'target'],
+                helpShow: ['topic'], backupRestore: ['text']
+            }[fn] || [];
+            return M('VtfMenu', fn, argsOf(a, call));
+        });
+    });
+
+    /* --- Inspector (🔍 18 fitur) -------------------------------------- */
+
+    var INSPECT = [
+        ['transform', 'Transform lengkap', 'Posisi/rotasi/skala (+world scale).',
+            { action: { type: 'string', enum: ['get', 'set'] }, position: { type: 'object' }, rotation: { type: 'object' }, scale: { type: 'object' } }],
+        ['material', 'Material lanjutan', 'Diffuse/specular/gloss/metal/opacity/emissive/cull.',
+            { action: { type: 'string', enum: ['get', 'set'] }, diffuse: { type: 'string' }, emissive: { type: 'string' }, gloss: { type: 'number' }, metalness: { type: 'number' }, opacity: { type: 'number' } }],
+        ['mesh', 'Mesh info', 'Vertex/triangle/AABB/primitive/skin.',
+            {}],
+        ['modifier', 'Modifier stack', 'Tumpukan modifier non-destruktif (mirror/spin/offset/jitter).',
+            { action: { type: 'string', enum: ['get', 'add', 'remove', 'apply'] }, kind: { type: 'string' }, index: { type: 'integer' }, params: { type: 'object' } }],
+        ['constraint', 'Constraint & parent', 'Ubah induk objek sambil mempertahankan posisi dunia.',
+            { parent: { type: 'string' }, child: { type: 'string' }, keep_world: { type: 'boolean' } }],
+        ['bone', 'Bone inspector', 'Daftar bone pada skinned mesh.',
+            {}],
+        ['morph', 'Morph & expression', 'Baca/tulis blendshape sederhana (blink, mouth, brow).',
+            { action: { type: 'string', enum: ['get', 'set'] }, name: { type: 'string' }, value: { type: 'number' } }],
+        ['animation', 'Animation inspector', 'Klip & state animasi objek.',
+            {}],
+        ['physics', 'Physics inspector', 'Parameter spring bone.',
+            { action: { type: 'string', enum: ['get', 'set'] }, stiffness: { type: 'number' }, damping: { type: 'number' }, gravity: { type: 'number' }, length: { type: 'number' } }],
+        ['tags', 'Tag & layer', 'Tag dan layer render objek.',
+            { action: { type: 'string', enum: ['get', 'set'] }, tags: { type: 'string' }, layer: { type: 'integer' } }],
+        ['metadata', 'Metadata', 'Key/value kustom pada objek.',
+            { action: { type: 'string', enum: ['get', 'set'] }, key: { type: 'string' }, value: { type: 'string' } }],
+        ['batch', 'Batch inspector', 'Ringkasan banyak objek sekaligus.',
+            { names: { type: 'array' } }],
+        ['measure', 'Measure & ruler', 'Jarak antar objek/posisi.',
+            { to: { type: 'string' } }],
+        ['lod', 'LOD Manager', 'Konfigurasi level of detail.',
+            { action: { type: 'string', enum: ['get', 'set'] }, levels: { type: 'array' } }],
+        ['collision', 'Collision & hitbox', 'Ukuran hitbox kustom + AABB otomatis.',
+            { action: { type: 'string', enum: ['get', 'set'] }, size: { type: 'object' } }],
+        ['light', 'Light inspector', 'Tipe/warna/intensitas/range/shadow.',
+            { action: { type: 'string', enum: ['get', 'set'] }, color: { type: 'string' }, intensity: { type: 'number' }, range: { type: 'number' }, castShadows: { type: 'boolean' } }],
+        ['camera', 'Camera inspector', 'FOV/clip/posisi kamera.',
+            { action: { type: 'string', enum: ['get', 'set'] }, fov: { type: 'number' }, nearClip: { type: 'number' }, farClip: { type: 'number' }, position: { type: 'object' } }],
+        ['validator', 'Validator + auto-fix', 'Cari & perbaiki nama duplikat, skala nol, NaN, material hilang.',
+            { action: { type: 'string', enum: ['check', 'fix'] } }]
+    ];
+
+    INSPECT.forEach(function (def) {
+        var name = def[0], title = def[1], desc = def[2], props = def[3];
+        tool('inspector.' + name, {
+            title: title, group: 'inspector',
+            description: desc,
+            inputSchema: { type: 'object', properties: props, required: [] }
+        }, async function (a) {
+            var act = (a && a.action) || 'get';
+            var I = window.VtfInspector;
+            if (!I) return fail('Inspector belum dimuat.');
+            var ent = (window.S && window.S.selected) || null;
+            switch (name) {
+                case 'transform':
+                    return M('VtfInspector', act === 'set' ? 'transformSet' : 'transformGet', act === 'set' ? [ent, a] : [ent]);
+                case 'material':
+                    if (act === 'get') return M('VtfInspector', 'materialGet', [ent]);
+                    return M('VtfInspector', 'materialPatch', [ent, a]);
+                case 'mesh': return M('VtfInspector', 'meshInfo', [ent]);
+                case 'modifier':
+                    if (act === 'add') return M('VtfInspector', 'stackAdd', [ent, a.kind, a.params]);
+                    if (act === 'remove') return M('VtfInspector', 'stackRemove', [ent, a.index]);
+                    if (act === 'apply') return M('VtfInspector', 'stackApply', [ent]);
+                    return M('VtfInspector', 'stackGet', [ent]);
+                case 'constraint': return M('VtfInspector', 'parentSet', [a.child, a.parent, a.keep_world !== false]);
+                case 'bone': return M('VtfInspector', 'bones', [ent]);
+                case 'morph':
+                    if (act === 'set') return M('VtfInspector', 'morphSet', [ent, a.name, a.value]);
+                    return M('VtfInspector', 'morphGet', [ent]);
+                case 'animation': return M('VtfInspector', 'animInfo', [ent]);
+                case 'physics':
+                    if (act === 'set') return M('VtfInspector', 'physicsSet', [ent, a]);
+                    return M('VtfInspector', 'physicsGet', [ent]);
+                case 'tags':
+                    if (act === 'set') return M('VtfInspector', 'tagsSet', [ent, a.tags, a.layer]);
+                    return M('VtfInspector', 'tagsGet', [ent]);
+                case 'metadata':
+                    if (act === 'set') return M('VtfInspector', 'metaSet', [ent, a.key, a.value]);
+                    return M('VtfInspector', 'metaGet', [ent]);
+                case 'batch': return M('VtfInspector', 'batchInfo', [a.names]);
+                case 'measure': return M('VtfInspector', 'measure', [null, a.to]);
+                case 'lod':
+                    if (act === 'set') return M('VtfInspector', 'lodSet', [ent, a.levels]);
+                    return M('VtfInspector', 'lodGet', [ent]);
+                case 'collision':
+                    if (act === 'set') return M('VtfInspector', 'hitboxSet', [ent, a.size]);
+                    return M('VtfInspector', 'hitboxGet', [ent]);
+                case 'light':
+                    if (act === 'set') return M('VtfInspector', 'lightSet', [ent, a]);
+                    return M('VtfInspector', 'lightGet', [ent]);
+                case 'camera':
+                    if (act === 'set') return M('VtfInspector', 'cameraSet', [a]);
+                    return M('VtfInspector', 'cameraGet', []);
+                case 'validator': return M('VtfInspector', 'validateAll', [act === 'fix']);
+                default: return fail('Inspector tidak dikenal: ' + name);
+            }
+        });
+    });
+
+    /* --- LLM / Model Optimizer (🎚️) ---------------------------------- */
+
+    /** Panggil native LLM lewat modul optimizer (satu jalur, satu map pending). */
+    function llmNative(body) {
+        var opt = window.VtfModelOptimizer;
+        if (!opt || typeof opt.call !== 'function') {
+            return Promise.resolve({ ok: false, error: 'Model Optimizer belum dimuat', hint: 'buka aplikasi Android' });
+        }
+        return opt.call(body);
+    }
+
+    function optDir(a) {
+        if (a && a.dir) return a.dir;
+        try {
+            var j = JSON.parse(window.VtfLocalLlm.optimizedDir());
+            if (j && j.dir) return j.dir;
+        } catch (e) {}
+        return '';
+    }
+
+    tool('llm.optimize_model', {
+        title: 'Optimalkan model GGUF', group: 'ai',
+        description: 'Memangkas layer dan/atau re-kuantisasi model GGUF menjadi varian lebih kecil (target 0.1B–asli). Model asli tidak diubah. Butuh aplikasi Android.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                path: { type: 'string', description: 'path model .gguf sumber' },
+                target_params: { type: 'integer', description: 'target parameter (mis. 300000000). 0 = tanpa pruning' },
+                quant: { type: 'string', enum: ['KEEP', 'Q8_0', 'Q4_0'], description: 'kuantisasi target yang bisa dibuat di perangkat' },
+                min_layers: { type: 'integer', description: 'layer minimal yang disisakan (default 4)' },
+                apply: { type: 'boolean', description: 'false = pratinjau saja (default false)' },
+                dir: { type: 'string', description: 'folder tujuan (default filesDir/llm/optimized)' }
+            },
+            required: ['path']
+        }
+    }, async function (a) {
+        if (!a.path) return fail('path model wajib diisi.');
+        var body = {
+            op: a.apply ? 'optimize_model' : 'optimize_plan',
+            path: a.path,
+            out_dir: optDir(a),
+            quant: a.quant || 'KEEP',
+            target_params: Math.max(0, Number(a.target_params) || 0),
+            min_layers: Math.max(1, Number(a.min_layers) || 4)
+        };
+        var r = await llmNative(body);
+        if (!r || r.ok === false) return fail((r && r.error) || 'optimasi gagal');
+        if (a.apply) {
+            return ok('Varian dibuat: ' + r.name + ' (' + r.mb + ' MB)', r);
+        }
+        var lines = [
+            'Layer ' + r.layers_keep + '/' + r.layers_total,
+            'Parameter ' + (r.params_total / 1e9).toFixed(2) + 'B → ' + (r.params_estimate / 1e9).toFixed(2) + 'B',
+            'Perkiraan ' + r.est_mb + ' MB',
+            'Nama: ' + r.out_name
+        ].concat((r.warnings || []).map(function (w) { return '⚠ ' + w; }));
+        return ok(lines.join('\n'), r);
+    });
+
+    tool('llm.list_variants', {
+        title: 'Daftar varian model', group: 'ai', readOnly: true,
+        description: 'Menampilkan varian hasil optimasi di filesDir/llm/optimized.',
+        inputSchema: { type: 'object', properties: { dir: { type: 'string' } } }
+    }, async function (a) {
+        var dir = optDir(a);
+        if (!dir) return fail('Folder varian tidak tersedia (bukan aplikasi Android).');
+        var r = await llmNative({ op: 'list_variants', dir: dir });
+        if (!r || r.ok === false) return fail((r && r.error) || 'gagal membaca daftar');
+        var text = r.items.length
+            ? r.items.map(function (it) { return '- ' + it.name + ' (' + it.mb + ' MB)'; }).join('\n')
+            : 'Belum ada varian.';
+        return ok(text, r);
+    });
+
+    tool('llm.delete_variant', {
+        title: 'Hapus varian model', group: 'ai',
+        description: 'Menghapus satu varian hasil optimasi (tidak pernah menyentuh model asli).',
+        inputSchema: {
+            type: 'object',
+            properties: { name: { type: 'string' }, dir: { type: 'string' } },
+            required: ['name']
+        }
+    }, async function (a) {
+        var dir = optDir(a);
+        if (!dir) return fail('Folder varian tidak tersedia.');
+        if (!a.name) return fail('nama varian wajib diisi.');
+        var r = await llmNative({ op: 'delete_variant', dir: dir, name: a.name });
+        if (!r || r.ok === false) return fail((r && r.error) || 'gagal menghapus');
+        return ok('Dihapus: ' + a.name, r);
+    });
+
+    /* --- Vision (🖼️) --------------------------------------------------- */
+
+    function vision() {
+        return (window.VtfVision && typeof window.VtfVision.analyze === 'function') ? window.VtfVision : null;
+    }
+
+    function canvasNow() {
+        var c = window.canvas || document.querySelector('canvas');
+        return c || null;
+    }
+
+    tool('vision.describe', {
+        title: 'Deskripsikan gambar', group: 'vision', readOnly: true,
+        description: 'Menganalisis kanvas/gambar (resolusi, kecerahan, kontras, warna dominan, grid 3×3) untuk model text-only. Forced Vision.',
+        inputSchema: { type: 'object', properties: { selector: { type: 'string' }, maxColors: { type: 'integer' } } }
+    }, function (a) {
+        var v = vision();
+        if (!v) return fail('Vision agent belum dimuat.');
+        var c = a.selector ? document.querySelector(a.selector) : canvasNow();
+        if (!c) return fail('Kanvas tidak ditemukan.');
+        var info = v.analyze(c);
+        var colors = (info.dominant || []).slice(0, Math.max(1, Number(a.maxColors) || 5))
+            .map(function (d) { return d.hex + ' (' + d.name + ', ' + Math.round(d.share * 100) + '%)'; });
+        var text = 'Kanvas ' + info.width + '×' + info.height + ' (rasio ' + info.aspect.toFixed(2) + ')\n' +
+            'Kecerahan ' + Math.round(info.brightness * 100) + '% · kontras ' + Math.round(info.contrast * 100) +
+            '% · saturasi ' + Math.round(info.saturation * 100) + '%\n' +
+            'Warna dominan: ' + colors.join(', ') + '\n' +
+            'Tone: ' + info.tone;
+        return ok(text, info);
+    });
+
+    tool('vision.extractColors', {
+        title: 'Ambil warna dominan', group: 'vision', readOnly: true,
+        description: 'Mengekstrak warna dominan sebagai hex + nama (siap dipakai material.set).',
+        inputSchema: {
+            type: 'object',
+            properties: { count: { type: 'integer' }, selector: { type: 'string' } }
+        }
+    }, function (a) {
+        var v = vision();
+        if (!v) return fail('Vision agent belum dimuat.');
+        var c = a.selector ? document.querySelector(a.selector) : canvasNow();
+        if (!c) return fail('Kanvas tidak ditemukan.');
+        var list = v.extractColors(c, Math.max(1, Number(a.count) || 5));
+        return ok(list.map(function (d) { return d.hex + ' ' + d.name; }).join(', '), { colors: list });
+    });
+
+    tool('vision.ocr', {
+        title: 'OCR gambar', group: 'vision', readOnly: true,
+        description: 'Membaca teks dari kanvas bila Tesseract.js tersedia; kalau tidak, laporkan alasannya dengan jujur.',
+        inputSchema: { type: 'object', properties: { selector: { type: 'string' } } }
+    }, async function (a) {
+        var v = vision();
+        if (!v || typeof v.ocr !== 'function') return fail('Vision agent belum dimuat.');
+        var c = a.selector ? document.querySelector(a.selector) : canvasNow();
+        if (!c) return fail('Kanvas tidak ditemukan.');
+        var r = await v.ocr(c);
+        if (!r || r.ok === false) return fail((r && r.error) || 'OCR tidak tersedia');
+        return ok(r.text || '(tidak ada teks terbaca)', r);
+    });
+
+    tool('vision.compare', {
+        title: 'Bandingkan dua gambar', group: 'vision', readOnly: true,
+        description: 'Membandingkan dua kanvas/gambar: selisih kecerahan, warna dominan, dan grid.',
+        inputSchema: {
+            type: 'object',
+            properties: { a: { type: 'string' }, b: { type: 'string' } },
+            required: ['a', 'b']
+        }
+    }, function (a) {
+        var v = vision();
+        if (!v || typeof v.compare !== 'function') return fail('Vision agent belum dimuat.');
+        var ca = document.querySelector(a.a), cb = document.querySelector(a.b);
+        if (!ca || !cb) return fail('Salah satu elemen tidak ditemukan.');
+        var r = v.compare(ca, cb);
+        return ok('Selisih kecerahan ' + Math.round(r.brightnessDelta * 100) + '%, warna dominan ' +
+            (r.sameDominant ? 'sama' : 'berbeda'), r);
+    });
+
     // ------------------------------------------------ resources & prompts
 
     resources['scene://graph'] = {

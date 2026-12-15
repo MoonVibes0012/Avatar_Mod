@@ -113,6 +113,30 @@
         var o = Object.assign({}, DEFAULTS, opts || {});
         var s = String(text || '');
         var ws = words(s);
+        // 0) Pengulangan n-gram KARAKTER — hanya untuk keluaran pendek (JSON tool
+        // call). Teks panjang tetap dinilai oleh n-gram kata di bawah.
+        // Kasus nyata: JSON pendek yang mengulang pasangan kunci-nilai
+        //   {"type":"torus","type":"torus","type":"torus","type":"torus"}
+        // hanya 1 "kata", jadi guard di bawah tidak pernah jalan.
+        if (ws.length < o.minWords && s.length >= 24) {
+            // 0a) Pasangan kunci-nilai JSON yang sama muncul ≥3×: pola loop yang
+            // paling sering pada tool call model kecil. Dicek semantik, bukan
+            // hanya kedekatan karakter, karena koma pemisah memutus kecocokan.
+            var pairRe = /"([^"]{1,40})"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null)/g;
+            var counts = Object.create(null), pm;
+            while ((pm = pairRe.exec(s))) {
+                counts[pm[0]] = (counts[pm[0]] || 0) + 1;
+                if (counts[pm[0]] >= 3) {
+                    return { kind: 'repeat-field', at: pm.index, detail: pm[0].slice(0, 32) + ' muncul 3×' };
+                }
+            }
+            // 3 kemunculan sudah cukup: JSON pendek biasanya berakhir tanpa koma
+            // sehingga blok terakhir tidak identik dengan blok sebelumnya.
+            var rep = /(.{8,40}?)\1{2,}/.exec(s);
+            if (rep) {
+                return { kind: 'char-ngram', at: rep.index, detail: '"' + rep[1].slice(0, 24) + '" diulang' };
+            }
+        }
         if (ws.length < o.minWords) return null;
         var from = Math.max(0, ws.length - o.windowWords);
         var win = ws.slice(from);
@@ -143,6 +167,10 @@
             }
         }
 
+        // 2b) pengulangan n-gram KARAKTER.
+        // Kasus nyata: model JSON mengulang pasangan pendek
+        //   {"type":"torus","type":"torus","type":"torus","type":"torus"}
+        // Kalimat ini hanya 1 "kata", jadi cek kata di atas tidak pernah jalan.
         // 3) siklus ekor (karakter)
         for (var len = o.tailMin; len <= o.tailMax && len * o.tailRepeats <= s.length; len++) {
             var tail = s.slice(-len);

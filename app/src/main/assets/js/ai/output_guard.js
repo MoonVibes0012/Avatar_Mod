@@ -90,6 +90,110 @@
         return out;
     }
 
+
+    /** Apakah posisi sekarang mengikuti `:`/`,`/`[`/`(` (tempat nilai ditulis)? */
+    function isValuePosition(out) {
+        var k = out.length - 1;
+        while (k >= 0 && (out[k] === ' ' || out[k] === '\n' || out[k] === '\r' || out[k] === '\t')) k--;
+        return k >= 0 && (out[k] === ':' || out[k] === ',' || out[k] === '[' || out[k] === '{');
+    }
+
+    /** Normalisasi satu token angka jadi bentuk JSON yang sah. */
+    function normalizeNumber(tok) {
+        var t = tok;
+        if (t[0] === '+') t = t.slice(1);
+        if (t.indexOf('e') < 0 && t.indexOf('E') < 0) {
+            if (t[0] === '.') t = '0' + t;                       // .5 -> 0.5
+            if (t[0] === '-' && t[1] === '.') t = '-0' + t.slice(1);
+            var sign = '';
+            if (t[0] === '-') { sign = '-'; t = t.slice(1); }
+            t = t.replace(/^0+(?=\d)/, '');                       // 007 -> 7
+            if (t === '' ) t = '0';
+            if (t[t.length - 1] === '.') t += '0';                // 1. -> 1.0
+            if (t[0] === '.') t = '0' + t;
+            t = sign + t;
+            if (t === '-' ) t = '-0';
+        }
+        return t;
+    }
+
+    /**
+     * Perbaikan literal & angka di luar string: True/False/None/NaN/undefined
+     * (gaya Python/JS yang sering keluar dari model kecil), angka berawalan
+     * nol, tanda plus, dan titik desimal tanpa digit.
+     */
+    function normalizeLiterals(src) {
+        var out = '', i = 0, n = src.length, str = false, esc = false, changed = [];
+        while (i < n) {
+            var c = src[i];
+            if (str) {
+                out += c;
+                if (esc) esc = false;
+                else if (c === '\\') esc = true;
+                else if (c === '"') str = false;
+                i++;
+                continue;
+            }
+            if (c === '"') { str = true; out += c; i++; continue; }
+            if (/[A-Za-z_$]/.test(c)) {
+                var wm = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(i));
+                var w = wm[0];
+                if (w === 'True') { out += 'true'; changed.push('True→true'); }
+                else if (w === 'False') { out += 'false'; changed.push('False→false'); }
+                else if (w === 'None') { out += 'null'; changed.push('None→null'); }
+                else if (w === 'NaN' || w === 'undefined') { out += 'null'; changed.push(w + '→null'); }
+                else if (w.length >= 1 && isValuePosition(out)) {
+                    // Literal terpotong dari model yang kehabisan token: "tru".
+                    var lower = w.toLowerCase();
+                    if ('true'.indexOf(lower) === 0) { out += 'true'; changed.push(w + '→true'); }
+                    else if ('false'.indexOf(lower) === 0) { out += 'false'; changed.push(w + '→false'); }
+                    else if ('null'.indexOf(lower) === 0) { out += 'null'; changed.push(w + '→null'); }
+                    else out += w;
+                }
+                else out += w;
+                i += w.length;
+                continue;
+            }
+            if (/[0-9+\-.]/.test(c)) {
+                var nm = /^[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d+)?/.exec(src.slice(i));
+                if (nm) {
+                    var fixed = normalizeNumber(nm[0]);
+                    if (fixed !== nm[0]) changed.push(nm[0] + '→' + fixed);
+                    out += fixed;
+                    i += nm[0].length;
+                    continue;
+                }
+            }
+            out += c;
+            i++;
+        }
+        return { text: out, changed: changed };
+    }
+
+    /** Sisipkan koma yang hilang antar anggota objek: {"a":1 "b":2}. */
+    function insertMissingCommas(src) {
+        // Nilai sebelumnya bisa berupa string ("x" "y":), angka, bool, atau penutup.
+        return src.replace(/(("(?:[^"\\]|\\.)*")|[}\]0-9]|true|false|null)\s*("[^"\\]*"\s*:)/g,
+            function (m, before, _q, key) {
+                return before + ',' + key;
+            });
+    }
+
+    /** Buang anggota menggantung di akhir: {,  "a"  atau  , "a": */
+    function dropDanglingMembers(src) {
+        return src
+            .replace(/,\s*$/, '')
+            .replace(/,\s*"[^"]*"\s*:\s*$/, '')
+            .replace(/,\s*"[^"]*"\s*$/, '')
+            .replace(/([{\[])\s*,/g, '$1')
+            // `{"a":1,"b"}` / `{"a":1,"b":}` — kunci tanpa nilai, penutup sudah ada.
+            .replace(/,\s*"[^"]*"\s*:\s*([}\]])/g, '$1')
+            .replace(/,\s*"[^"]*"\s*([}\]])/g, '$1')
+            // `{"key"}` / `{"key":}` — kunci tanpa nilai di awal objek.
+            .replace(/([{\[])\s*"[^"]*"\s*:\s*([}\]])/g, '$1$2')
+            .replace(/([{\[])\s*"[^"]*"\s*([}\]])/g, '$1$2');
+    }
+
     /**
      * Perbaikan mekanis: fence, tanda kutip pintar, komentar, koma berlebih,
      * string terpotong, dan kurung yang belum ditutup.
@@ -108,10 +212,10 @@
             s = s.replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
             steps.push('normalisasi tanda kutip pintar');
         }
-        if (s.indexOf('{') > 0 || s.indexOf('[') === 0) {
-            var grabbed = extract(s);
-            if (grabbed && grabbed !== s) { s = grabbed; steps.push('buang teks pembuka'); }
-        }
+        // BUG LAMA: syarat `indexOf('{') > 0 || indexOf('[') === 0` melewatkan
+        // teks pembuka sebelum array ("hasilnya: [1,2]"), sehingga repair gagal.
+        var grabbed = extract(s);
+        if (grabbed && grabbed !== s) { s = grabbed; steps.push('buang teks pembuka'); }
 
         var out = '', stack = [], str = false, esc = false, quote = '"';
         for (var i = 0; i < s.length; i++) {
@@ -169,6 +273,19 @@
         var before = out;
         out = out.replace(/,\s*([}\]])/g, '$1');
         if (out !== before) steps.push('buang koma sebelum penutup');
+
+        // Literal & angka gaya non-JSON (True, None, 01, .5, 1., NaN).
+        var lit = normalizeLiterals(out);
+        if (lit.changed.length) {
+            out = lit.text;
+            steps.push('normalisasi literal: ' + lit.changed.slice(0, 4).join(', '));
+        }
+        // Koma hilang antar anggota (paling sering: `"a":1 "b":2`).
+        var commas = insertMissingCommas(out);
+        if (commas !== out) { out = commas; steps.push('sisipkan koma yang hilang'); }
+        // Anggota menggantung akibat keluaran terpotong.
+        var dangling = dropDanglingMembers(out);
+        if (dangling !== out) { out = dangling; steps.push('buang anggota menggantung'); }
         return { text: out, steps: steps };
     }
 
@@ -329,6 +446,73 @@
         return { think: think, answer: answer, hadThink: true, open: !closed };
     }
 
+
+    /**
+     * Gerbang kualitas keluaran (Guardrails v2, lapisan terakhir sebelum
+     * jawaban ditampilkan).
+     *
+     * Model 0.1B–0.5B sering menghasilkan teks yang *bukan JSON rusak* dan
+     * *bukan loop* — hanya omong kosong simbolik seperti `");// <NAME>` atau
+     * deretan nomor versi. Tanpa gerbang ini semuanya lolos sebagai "jawaban".
+     *
+     * @param {string} text keluaran model
+     * @param {{expect?:'text'|'json'|'tool', minWords?:number}} [opts]
+     * @returns {{ok:boolean, reason:string, score:number, action?:string}}
+     */
+    function quality(text, opts) {
+        var o = opts || {};
+        var expect = o.expect || 'text';
+        var s = String(text == null ? '' : text).trim();
+        if (!s) return { ok: false, reason: 'kosong', score: 0, action: 'fallback-nlu' };
+
+        if (expect === 'json' || expect === 'tool') {
+            var r = parse(s);
+            if (!r.ok) {
+                return {
+                    ok: false,
+                    reason: 'JSON tidak bisa dipulihkan: ' + (r.error || 'tidak ada objek'),
+                    score: 0.1,
+                    action: 'retry-terarah'
+                };
+            }
+            if (expect === 'tool') {
+                var v = r.value;
+                var isTool = v && typeof v === 'object' &&
+                    (v.name || v.tool || v.tool_name || Array.isArray(v));
+                if (!isTool) {
+                    return { ok: false, reason: 'JSON valid tetapi bukan tool call', score: 0.35, action: 'retry-terarah' };
+                }
+            }
+            return { ok: true, reason: r.repaired ? 'JSON diperbaiki deterministik' : 'JSON valid', score: r.repaired ? 0.85 : 1 };
+        }
+
+        // --- teks bebas
+        var letters = (s.match(/[A-Za-z\u00C0-\u024F]/g) || []).length;
+        var digits = (s.match(/[0-9]/g) || []).length;
+        var symbols = (s.match(/[^A-Za-z0-9\s\u00C0-\u024F.,!?;:'"()\-\/]/g) || []).length;
+        var words = s.split(/\s+/).filter(function (w) { return /[A-Za-z\u00C0-\u024F]{2,}/.test(w); });
+        var needWords = typeof o.minWords === 'number' ? o.minWords : 2;
+        var symRatio = symbols / Math.max(1, s.length);
+        var longestRun = 1, run = 1;
+        for (var i = 1; i < s.length; i++) {
+            if (s[i] === s[i - 1]) { run++; if (run > longestRun) longestRun = run; }
+            else run = 1;
+        }
+        // Deretan versi/angka acak: "4.1.4.1.1.1" muncul ≥2 kali.
+        var versionish = (s.match(/\b\d+(\.\d+){3,}\b/g) || []).length;
+
+        // Ambang huruf mengikuti minWords: jawaban satu kata seperti "SIAP"
+        // sah bila pemanggil menurunkan minWords, tetapi tetap ditolak default.
+        if (letters < 2) return { ok: false, reason: 'tanpa kata bermakna', score: 0.05, action: 'fallback-nlu' };
+        if (words.length < needWords) return { ok: false, reason: 'terlalu sedikit kata (' + words.length + ')', score: 0.2, action: 'retry-terarah' };
+        if (symRatio > 0.3) return { ok: false, reason: 'dominasi simbol (' + Math.round(symRatio * 100) + '%)', score: 0.25, action: 'retry-terarah' };
+        if (longestRun >= 12) return { ok: false, reason: 'karakter berulang ' + longestRun + '×', score: 0.2, action: 'fallback-nlu' };
+        if (versionish >= 2) return { ok: false, reason: 'pola angka/versi acak', score: 0.3, action: 'retry-terarah' };
+
+        var score = 1 - Math.min(0.5, symRatio) - (digits > letters ? 0.2 : 0);
+        return { ok: true, reason: 'teks wajar', score: Math.max(0.3, Number(score.toFixed(2))) };
+    }
+
     var api = {
         extract: extract,
         repair: repair,
@@ -336,8 +520,11 @@
         validate: validate,
         coerceArgs: coerceArgs,
         quoteKeys: quoteKeys,
+        normalizeLiterals: normalizeLiterals,
+        normalizeNumber: normalizeNumber,
         typeOf: typeOf,
-        splitThink: splitThink
+        splitThink: splitThink,
+        quality: quality
     };
 
     if (typeof module === 'object' && module.exports) module.exports = api;

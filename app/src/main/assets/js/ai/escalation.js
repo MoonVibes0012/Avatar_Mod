@@ -58,6 +58,20 @@
             if (cfg.nlu) {
                 entry.result = 'nlu';
                 entry.reason = 'LLM gagal di semua level; serahkan ke NLU';
+                if (typeof o.nlu === 'function') {
+                    try {
+                        var nluOut = await o.nlu(lastError, log);
+                        entry.nlu = nluOut;
+                        if (nluOut && nluOut.ok) {
+                            entry.ok = true;
+                            log.push(entry);
+                            if (o.onLevel) o.onLevel(entry);
+                            return { ok: true, level: lv, text: nluOut.text || '', log: log, viaNlu: true };
+                        }
+                    } catch (e) {
+                        entry.nluError = String(e && e.message || e);
+                    }
+                }
                 log.push(entry);
                 if (o.onLevel) o.onLevel(entry);
                 return { ok: false, level: lv, text: '', log: log, error: lastError || 'fallback NLU' };
@@ -91,27 +105,54 @@
         var o = opts || {};
         this.threshold = o.threshold || 3;
         this.cooldownMs = o.cooldownMs || 60000;
+        // `failures` = kegagalan BERTURUT-TURUT (pemicu breaker, direset sukses).
         this.failures = 0;
         this.successes = 0;
+        // Kumulatif seumur sesi: dipakai panel stabilitas.
+        // BUG LAMA: failureRate() dihitung dari `failures/successes` yang keduanya
+        // direset, jadi selalu 0 atau 1 — bukan tingkat kegagalan nyata.
+        this.totalCalls = 0;
+        this.totalFailures = 0;
+        this.perModel = Object.create(null);
         this.openedAt = 0;
         this.reason = '';
     }
 
-    CircuitBreaker.prototype.recordSuccess = function () {
+    CircuitBreaker.prototype.recordSuccess = function (model) {
         this.failures = 0;
         this.successes++;
+        this.totalCalls++;
+        this._model(model).ok++;
         this.openedAt = 0;
         this.reason = '';
     };
 
-    CircuitBreaker.prototype.recordFailure = function (reason) {
+    CircuitBreaker.prototype.recordFailure = function (reason, model) {
         this.failures++;
+        this.totalCalls++;
+        this.totalFailures++;
         this.reason = reason || 'gagal';
+        this._model(model).fail++;
         if (this.failures >= this.threshold && !this.openedAt) {
             this.openedAt = Date.now();
             return true;
         }
         return false;
+    };
+
+    /** Statistik per model (dipanggil dari UI saat mengganti model). */
+    CircuitBreaker.prototype._model = function (model) {
+        var key = String(model || 'default');
+        if (!this.perModel[key]) this.perModel[key] = { calls: 0, ok: 0, fail: 0 };
+        this.perModel[key].calls = this.perModel[key].ok + this.perModel[key].fail;
+        return this.perModel[key];
+    };
+
+    /** Tingkat kegagalan kumulatif 0..1 untuk model tertentu. */
+    CircuitBreaker.prototype.modelFailureRate = function (model) {
+        var m = this.perModel[String(model || 'default')];
+        if (!m || !m.calls) return 0;
+        return m.fail / m.calls;
     };
 
     CircuitBreaker.prototype.isOpen = function (now) {
@@ -136,8 +177,24 @@
 
     /** 0..1 — dipakai indikator kesehatan 🟢🟡🔴. */
     CircuitBreaker.prototype.failureRate = function () {
-        var total = this.failures + this.successes;
-        return total ? this.failures / total : 0;
+        return this.totalCalls ? this.totalFailures / this.totalCalls : 0;
+    };
+
+    /** Ringkasan untuk panel stabilitas (health 🟢🟡🔴). */
+    CircuitBreaker.prototype.stats = function (model, now) {
+        var rate = this.failureRate();
+        var open = this.isOpen(now);
+        return {
+            calls: this.totalCalls,
+            failures: this.totalFailures,
+            consecutive: this.failures,
+            failureRate: Math.round(rate * 1000) / 1000,
+            modelFailureRate: Math.round(this.modelFailureRate(model) * 1000) / 1000,
+            open: open,
+            remainingMs: open ? this.remainingMs(now) : 0,
+            reason: this.reason,
+            health: open || rate >= 0.5 ? 'red' : rate >= 0.2 ? 'yellow' : 'green'
+        };
     };
 
     // ------------------------------------------------------------- profiler
@@ -161,16 +218,56 @@
         var magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
         if (magic !== 'GGUF') return null;
         var version = dv.getUint32(4, true);
+        if (version < 1 || version > 3) return null;
         var off = 8;
-        var nTensors = Number(dv.getBigUint64(off, true)); off += 8;
-        var nKv = Number(dv.getBigUint64(off, true)); off += 8;
+        var v1 = version === 1;   // GGUF v1 memakai uint32 untuk panjang string & jumlah
+        var nTensors, nKv;
+        if (v1) {
+            nTensors = dv.getUint32(off, true); off += 4;
+            nKv = dv.getUint32(off, true); off += 4;
+        } else {
+            nTensors = Number(dv.getBigUint64(off, true)); off += 8;
+            nKv = Number(dv.getBigUint64(off, true)); off += 8;
+        }
+        if (!Number.isFinite(nKv) || nKv > 100000) return null;
 
         function readString() {
-            var len = Number(dv.getBigUint64(off, true)); off += 8;
+            var len = v1 ? dv.getUint32(off, true) : Number(dv.getBigUint64(off, true));
+            off += v1 ? 4 : 8;
             if (len < 0 || off + len > dv.byteLength) throw new Error('string melewati buffer');
             var bytes = new Uint8Array(dv.buffer, dv.byteOffset + off, len);
             off += len;
             return new TextDecoder('utf-8').decode(bytes);
+        }
+
+        // BUG LAMA: array besar (vocab `tokenizer.ggml.tokens`, 30k–150k string)
+        // dijawab dengan `off = dv.byteLength`, sehingga SEMUA metadata setelahnya
+        // hilang — termasuk general.file_type dan tokenizer.chat_template.
+        // Sekarang array dilewati dengan menghitung panjang tiap elemen.
+        function itemSize(type) {
+            switch (type) {
+                case 0: case 1: case 7: return 1;
+                case 2: case 3: return 2;
+                case 4: case 5: case 6: return 4;
+                case 10: case 11: case 12: return 8;
+                default: return -1;
+            }
+        }
+
+        function skipArray(itemType, count) {
+            var sz = itemSize(itemType);
+            if (sz > 0) { off += sz * count; return null; }
+            if (itemType === 8 || itemType === 9) {
+                for (var q = 0; q < count; q++) {
+                    if (off + (v1 ? 4 : 8) > dv.byteLength) throw new Error('array melewati buffer');
+                    var len = v1 ? dv.getUint32(off, true) : Number(dv.getBigUint64(off, true));
+                    off += v1 ? 4 : 8;
+                    off += len;
+                    if (off > dv.byteLength) throw new Error('array melewati buffer');
+                }
+                return null;
+            }
+            throw new Error('tipe elemen array tidak dikenal: ' + itemType);
         }
 
         function readValue(type) {
@@ -189,8 +286,13 @@
                 case 12: { var k2 = dv.getFloat64(off, true); off += 8; return k2; }
                 case 9: {
                     var itemType = dv.getUint32(off, true); off += 4;
-                    var count = Number(dv.getBigUint64(off, true)); off += 8;
-                    if (count > 4096) { off = dv.byteLength; return []; }
+                    var count = v1 ? dv.getUint32(off, true) : Number(dv.getBigUint64(off, true));
+                    off += v1 ? 4 : 8;
+                    if (count > dv.byteLength) throw new Error('jumlah array tidak masuk akal');
+                    if (count > 4096) {
+                        skipArray(itemType, count);
+                        return { __array: count, itemType: itemType, skipped: true };
+                    }
                     var arr = [];
                     for (var q = 0; q < count; q++) arr.push(readValue(itemType));
                     return arr;
@@ -201,17 +303,71 @@
         }
 
         var kv = {};
+        var kvParsed = 0;
         try {
             for (var i = 0; i < nKv && off < dv.byteLength; i++) {
                 var key = readString();
                 var type = dv.getUint32(off, true); off += 4;
                 if (!GGUF_TYPES[type]) break;
                 kv[key] = readValue(type);
+                kvParsed++;
             }
         } catch (e) {
-            // sebagian metadata sudah cukup untuk klasifikasi
+            // Sebagian metadata tetap berguna untuk klasifikasi, TETAPI berkas
+            // harus ditandai tidak lengkap supaya UI tidak memuat model rusak.
         }
-        return { magic: magic, version: version, kv: kv, tensors: nTensors };
+
+        // Validasi tabel tensor: nama, dimensi, tipe, offset. Kalau berkas
+        // terpotong di tengah tabel (atau data section lebih pendek dari yang
+        // diklaim tensor), `truncated` = true. Tanpa ini, model setengah
+        // terunduh tetap "terbaca" dan baru gagal saat inferensi.
+        var truncated = kvParsed < nKv;
+        var tableBytes = 0;
+        var dataNeed = 0;
+        try {
+            var toff = off;
+            for (var t = 0; t < nTensors; t++) {
+                var nlen = v1 ? dv.getUint32(toff, true) : Number(dv.getBigUint64(toff, true));
+                toff += v1 ? 4 : 8;
+                if (toff + nlen > dv.byteLength) throw new Error('nama tensor melewati buffer');
+                toff += nlen;
+                var nDims = dv.getUint32(toff, true); toff += 4;
+                if (nDims > 8) throw new Error('dimensi tensor tidak masuk akal');
+                var elems = 1;
+                for (var d = 0; d < nDims; d++) {
+                    var dim = v1 ? dv.getUint32(toff, true) : Number(dv.getBigUint64(toff, true));
+                    toff += v1 ? 4 : 8;
+                    if (!Number.isFinite(dim) || dim <= 0) throw new Error('dimensi tensor nol');
+                    elems *= dim;
+                    if (elems > 1e12) throw new Error('dimensi tensor tidak masuk akal');
+                }
+                var ttype = dv.getUint32(toff, true); toff += 4;
+                var tOff = Number(dv.getBigUint64(toff, true)); toff += 8;
+                if (toff > dv.byteLength) throw new Error('info tensor melewati buffer');
+                tableBytes = toff;
+                var lay = TENSOR_LAYOUT[ttype];
+                if (lay) {
+                    var bytes = Math.floor(elems / lay[0]) * lay[1];
+                    dataNeed = Math.max(dataNeed, tOff + bytes);
+                }
+            }
+        } catch (e2) {
+            truncated = true;
+        }
+        var dataAvail = dv.byteLength - tableBytes;
+        if (dataNeed > 0 && dataAvail < dataNeed) truncated = true;
+
+        return {
+            magic: magic,
+            version: version,
+            kv: kv,
+            kvCount: kvParsed,
+            kvExpected: nKv,
+            tensors: nTensors,
+            headerEnd: tableBytes || off,
+            truncated: truncated,
+            complete: !truncated
+        };
     }
 
     /**
@@ -220,24 +376,79 @@
      * dengan asumsi kuantisasi Q4_K_M (~4.5 bit/bobot).
      * @param {{name?:string, bytes?:number, meta?:object, override?:string}} info
      */
+    // Bit per bobot rata-rata per kuantisasi (untuk estimasi ukuran/RAM).
+    var QUANT_BPW = {
+        F32: 32, F16: 16, BF16: 16, Q8_0: 8.5, Q6_K: 6.6, Q5_K_M: 5.7, Q5_K_S: 5.5, Q5_0: 5.5,
+        Q4_K_M: 4.85, Q4_K_S: 4.6, Q4_0: 4.5, Q3_K_M: 3.9, Q3_K_S: 3.5, Q3_K_L: 4.1,
+        Q2_K: 2.9, Q2_K_S: 2.7, IQ4_XS: 4.25, IQ4_NL: 4.5, IQ3_XS: 3.3, IQ3_XXS: 3.06,
+        IQ3_S: 3.44, IQ3_M: 3.66, IQ2_XXS: 2.06, IQ2_XS: 2.31, IQ2_S: 2.5, IQ2_M: 2.7,
+        IQ1_S: 1.56, IQ1_M: 1.75, TQ1_0: 1.7
+    };
+    // (elemen per blok, byte per blok) — sama dengan ggml & gguf.rs.
+    var TENSOR_LAYOUT = {
+        0: [1, 4], 1: [1, 2], 2: [32, 18], 3: [32, 20], 6: [32, 22], 7: [32, 24],
+        8: [32, 34], 9: [32, 36], 10: [256, 84], 11: [256, 110], 12: [256, 144],
+        13: [256, 176], 14: [256, 210], 15: [256, 292], 16: [256, 66], 17: [256, 74],
+        18: [256, 98], 19: [256, 50], 20: [32, 18], 21: [256, 110], 22: [256, 82],
+        23: [256, 136], 24: [1, 1], 25: [1, 2], 26: [1, 4], 27: [1, 8], 28: [1, 8],
+        29: [256, 56], 30: [1, 2], 34: [256, 54], 35: [256, 66]
+    };
+
+    var QUANT_RE = /(IQ1_S|IQ1_M|IQ2_XXS|IQ2_XS|IQ3_XS|IQ3_XXS|IQ4_XS|Q2_K|Q3_K_S|Q3_K_M|Q3_K_L|Q4_0|Q4_K_S|Q4_K_M|Q5_0|Q5_K_S|Q5_K_M|Q6_K|Q8_0|F16|BF16|F32)/i;
+
+    /** Deteksi kuantisasi dari nama berkas atau metadata GGUF. */
+    function detectQuant(name, meta) {
+        var s = String(name || '');
+        var m = QUANT_RE.exec(s.replace(/_/g, '_'));
+        if (m) {
+            var q = m[1].toUpperCase();
+            return QUANT_BPW[q] ? q : q;
+        }
+        var ftype = meta && meta.kv && meta.kv['general.file_type'];
+        // Tabel resmi `llama_ftype` (include/llama.h). Versi lama modul ini salah
+        // memetakan 24 → IQ3_XXS (seharusnya IQ1_S) sehingga model 1-bit tidak
+        // pernah masuk Extreme Mode.
+        var BY_TYPE = {
+            0: 'F32', 1: 'F16', 2: 'Q4_0', 3: 'Q4_1', 7: 'Q8_0', 8: 'Q5_0', 9: 'Q5_1',
+            10: 'Q2_K', 11: 'Q3_K_S', 12: 'Q3_K_M', 13: 'Q3_K_L', 14: 'Q4_K_S', 15: 'Q4_K_M',
+            16: 'Q5_K_S', 17: 'Q5_K_M', 18: 'Q6_K', 19: 'IQ2_XXS', 20: 'IQ2_XS', 21: 'Q2_K_S',
+            22: 'IQ3_XS', 23: 'IQ3_XXS', 24: 'IQ1_S', 25: 'IQ4_NL', 26: 'IQ3_S', 27: 'IQ3_M',
+            28: 'IQ2_S', 29: 'IQ2_M', 30: 'IQ4_XS', 31: 'IQ1_M', 32: 'BF16', 36: 'TQ1_0'
+        };
+        return (ftype !== undefined && BY_TYPE[ftype]) ? BY_TYPE[ftype] : 'unknown';
+    }
+
     function profile(info) {
         var i = info || {};
         var name = String(i.name || '');
         var bytes = Number(i.bytes || 0);
         var meta = i.meta || null;
         var arch = (meta && meta.kv && meta.kv['general.architecture']) || '';
+        var quant = detectQuant(name, meta);
+        var bpw = QUANT_BPW[quant] || 4.5;
 
         var params = 0;
-        var m = /(\d+(?:\.\d+)?)\s*[bB](?![\w])/.exec(name.replace(/_/g, '-'));
+        var norm = name.replace(/_/g, '-');
+        var m = /(\d+(?:\.\d+)?)\s*[bB](?![\w])/.exec(norm);
         if (m) params = parseFloat(m[1]) * 1e9;
+        if (!params) {
+            // Nama gaya "135M"/"100m" (SmolLM2-135M, Falcon-H1-Tiny-100M).
+            var mm = /(?<![0-9.])(\d+(?:\.\d+)?)\s*[mM](?![\w])/.exec(norm);
+            if (mm) params = parseFloat(mm[1]) * 1e6;
+        }
         if (!params && meta && meta.kv) {
             var layers = meta.kv[arch + '.block_count'] || meta.kv['general.block_count'];
             var emb = meta.kv[arch + '.embedding_length'];
             if (layers && emb) params = layers * 12 * emb * emb; // perkiraan kasar transformer
         }
-        if (!params && bytes) params = (bytes * 8) / 4.5;
+        if (!params && bytes) params = (bytes * 8) / bpw;
 
         var tier = params >= 3e9 ? 'standard' : params >= 1e9 ? 'small' : 'tiny';
+        // EXTREME: ≤150M parameter, atau kuantisasi 1–2 bit, atau model abliterated.
+        var extremeParam = params > 0 && params <= 150e6;
+        var extremeQuant = /^IQ1|^IQ2/i.test(quant);
+        var extremeName = /abliterat/i.test(name);
+        var extreme = extremeParam || extremeQuant || extremeName;
         var family = /qwen/i.test(name + ' ' + arch) ? 'qwen'
             : /gemma/i.test(name + ' ' + arch) ? 'gemma'
                 : /llama/i.test(name + ' ' + arch) ? 'llama'
@@ -246,19 +457,28 @@
                             : 'unknown';
 
         var PRESETS = {
+            extreme: {
+                max_tokens: 128, thinking: 0, temperature: 0.15, top_p: 0.9, repeat_penalty: 1.25,
+                maxRetry: 3, alwaysGbnf: true, forceRepair: true, timeoutMs: 20000, n_ctx: 1024
+            },
             tiny: { max_tokens: 192, thinking: 96, temperature: 0.6, repeat_penalty: 1.15, maxRetry: 2 },
             small: { max_tokens: 256, thinking: 160, temperature: 0.7, repeat_penalty: 1.12, maxRetry: 2 },
             standard: { max_tokens: 384, thinking: 256, temperature: 0.7, repeat_penalty: 1.1, maxRetry: 1 }
         };
-        var effective = (i.override && PRESETS[i.override]) ? i.override : tier;
+        var auto = extreme ? 'extreme' : tier;
+        var effective = (i.override && PRESETS[i.override]) ? i.override : auto;
         var result = {
             tier: effective,
-            detected: tier,
+            detected: auto,
+            extreme: effective === 'extreme',
             params: Math.round(params),
-            paramsLabel: params ? (params / 1e9).toFixed(2) + 'B' : '?',
+            paramsLabel: params ? (params >= 1e9 ? (params / 1e9).toFixed(2) + 'B' : Math.round(params / 1e6) + 'M') : '?',
+            quant: quant,
+            bitsPerWeight: bpw,
             family: family,
             arch: arch,
-            override: i.override || null
+            override: i.override || null,
+            estimatedBytesQ4: params ? Math.round(params * 4.85 / 8) : 0
         };
         result.preset = Object.assign({}, PRESETS[effective]);
         return result;
@@ -307,12 +527,19 @@
         var used = systemTokens + msgs.reduce(function (a, m) { return a + estimateTokens(m.text) + 4; }, 0);
         var ratio = used / nCtx;
         var summarized = false;
+        // Giliran yang dibuang tetap diwakili satu baris ringkasan agar konteks
+        // tidak hilang diam-diam (sebelumnya hanya dihitung di `dropped`).
+        if (dropped.length) {
+            var droppedText = dropped.map(function (m) { return m.text; }).join(' ');
+            summary = o.summarizer ? o.summarizer(droppedText) : condensed(droppedText, 160);
+        }
         if (ratio > 0.8) {
             var keep = Math.max(2, Math.floor(msgs.length / 2));
             var old = msgs.slice(0, msgs.length - keep);
             msgs = msgs.slice(-keep);
             var joined = old.map(function (m) { return m.text; }).join(' ');
-            summary = o.summarizer ? o.summarizer(joined) : condensed(joined, 240);
+            var oldSummary = o.summarizer ? o.summarizer(joined) : condensed(joined, 240);
+            summary = summary ? (summary + ' … ' + oldSummary).slice(0, 400) : oldSummary;
             summarized = true;
             used = systemTokens + msgs.reduce(function (a, m) { return a + estimateTokens(m.text) + 4; }, 0) + estimateTokens(summary);
             ratio = used / nCtx;
@@ -384,6 +611,8 @@
         run: run,
         CircuitBreaker: CircuitBreaker,
         parseGgufMeta: parseGgufMeta,
+        detectQuant: detectQuant,
+        QUANT_BPW: QUANT_BPW,
         profile: profile,
         estimateTokens: estimateTokens,
         hygiene: hygiene,
