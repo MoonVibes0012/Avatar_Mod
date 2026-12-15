@@ -88,8 +88,13 @@ android {
                 "**/*.so.debug"
             )
         }
+        // useLegacyPackaging = true  =>  .so diekstrak ke nativeLibraryDir saat
+        // instalasi. Penting untuk llama.cpp: pustaka 6–7 MB lebih andal di-dlopen
+        // dari direktori nyata (bukan mmap langsung dari dalam APK), dan
+        // dlopen dari APK gagal di sebagian perangkat ARM 32-bit / Android 15
+        // dengan page size 16 KB bila ELF belum align.
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
     }
 
@@ -120,7 +125,10 @@ android {
  * memuat "playcanvas_mali_gles3" lewat System.loadLibrary.
  * Dipisah dari build normal supaya developer tanpa NDK tetap bisa build UI.
  */
-val vtfRustFeatures = (System.getenv("VTF_RUST_FEATURES") ?: "jni-bridge")
+// Rilis WAJIB memuat backend LLM asli: tanpa `llm`, `llm/mod.rs` menolak
+// dikompilasi bersama `jni-bridge` (compile_error!) supaya APK tidak pernah
+// lagi menampilkan badge "stub".
+val vtfRustFeatures = (System.getenv("VTF_RUST_FEATURES") ?: "llm,jni-bridge")
 val vtfNdkHome = System.getenv("ANDROID_NDK_HOME")
     ?: System.getenv("ANDROID_NDK_ROOT")
     ?: ""
@@ -146,6 +154,47 @@ tasks.register<Exec>("buildRustNdk") {
         "--features", vtfRustFeatures
     )
 }
+
+/**
+ * Penjaga rilis: APK tanpa .so asli pernah terkirim dan membuat panel AI
+ * menampilkan "pustaka native belum dibangun". Task ini menghentikan
+ * assembleRelease bila jniLibs kosong atau hanya berisi stub kecil.
+ *
+ *   lewati (tidak disarankan): -PVTF_ALLOW_NO_NATIVE=1
+ *   audit ABI lengkap       : tools/check_arm_compat.sh
+ */
+tasks.register("verifyNativeLibs") {
+    group = "vtf"
+    description = "Pastikan jniLibs berisi .so arm64-v8a & armeabi-v7a yang realistis"
+    doLast {
+        if (project.hasProperty("VTF_ALLOW_NO_NATIVE")) {
+            logger.warn("VTF_ALLOW_NO_NATIVE=1 -> verifikasi jniLibs dilewati (APK tanpa LLM native)")
+            return@doLast
+        }
+        val abis = listOf("arm64-v8a" to 3_000_000L, "armeabi-v7a" to 2_000_000L)
+        val missing = mutableListOf<String>()
+        abis.forEach { (abi, minBytes) ->
+            val dir = rootProject.file("app/src/main/jniLibs/$abi")
+            val sos = dir.listFiles { f -> f.isFile && f.name.endsWith(".so") } ?: emptyArray()
+            if (sos.isEmpty()) {
+                missing += "$abi: tidak ada .so (jalankan ./gradlew buildRustNdk)"
+            } else if (sos.none { it.length() >= minBytes }) {
+                missing += "$abi: .so terlalu kecil (<${minBytes / 1_000_000} MB) — curigai stub"
+            }
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Rilis dibatalkan:\n  " + missing.joinToString("\n  ") +
+                "\n\nBangun pustaka native dulu (butuh NDK 27.2.12479018 + llama.cpp statis):" +
+                "\n  ./gradlew buildRustNdk" +
+                "\nAudit: tools/check_arm_compat.sh"
+            )
+        }
+    }
+}
+
+tasks.matching { it.name.startsWith("assembleRelease") || it.name.startsWith("bundleRelease") }
+    .configureEach { dependsOn("verifyNativeLibs") }
 
 // Build Rust otomatis hanya bila diminta eksplisit (VTF_BUILD_RUST=1).
 if (System.getenv("VTF_BUILD_RUST") == "1") {

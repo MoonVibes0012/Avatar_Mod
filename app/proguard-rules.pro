@@ -27,6 +27,14 @@
     native <methods>;
 }
 
+# ------------------------------------------------------- Paket aplikasi (luas)
+# Aplikasi ini digerakkan JavaScript lewat WebView + JNI, jadi nama kelas dan
+# method di paket aplikasi dipakai sebagai string (refleksi, addJavascriptInterface,
+# Java_com_onisonge_vtuberforge_*). Rename/remove akan memutus jembatan itu.
+# Konsekuensi: R8 tidak menyusutkan kelas kita sendiri — itu disengaja.
+-keep class com.onisonge.vtuberforge.** { *; }
+-keep interface com.onisonge.vtuberforge.** { *; }
+
 # ------------------------------------------------------------ Android basics
 -keep public class * extends android.app.Activity
 -keep public class * extends android.app.Application
