@@ -46,39 +46,11 @@ extern "C" {
         err: *mut c_char,
         errlen: i32,
     ) -> i32;
+    // Catatan: shim C juga mengekspor vtf_llm_create/vtf_llm_generate/
+    // vtf_llm_generate_stream (API lama tanpa konfigurasi). Rust hanya memakai
+    // varian `_ex` yang menerima flash_attn/type_k/type_v, jadi deklarasi mati
+    // dihapus agar `cargo clippy -D warnings` bersih.
     fn vtf_llm_perf_json(handle: *mut c_void, out: *mut c_char, outlen: i32);
-    fn vtf_llm_create(
-        path: *const c_char,
-        n_ctx: i32,
-        n_gpu_layers: i32,
-        n_threads: i32,
-        err: *mut c_char,
-        errlen: i32,
-    ) -> *mut c_void;
-    fn vtf_llm_generate(
-        handle: *mut c_void,
-        prompt: *const c_char,
-        max_tokens: i32,
-        temperature: f32,
-        top_p: f32,
-        repeat_penalty: f32,
-        out: *mut c_char,
-        outlen: i32,
-        err: *mut c_char,
-        errlen: i32,
-    ) -> i32;
-    fn vtf_llm_generate_stream(
-        handle: *mut c_void,
-        prompt: *const c_char,
-        max_tokens: i32,
-        temperature: f32,
-        top_p: f32,
-        repeat_penalty: f32,
-        cb: Option<unsafe extern "C" fn(*const c_char, i32, *mut c_void)>,
-        user: *mut c_void,
-        err: *mut c_char,
-        errlen: i32,
-    ) -> i32;
     fn vtf_llm_apply_chat_template(
         handle: *mut c_void,
         system: *const c_char,

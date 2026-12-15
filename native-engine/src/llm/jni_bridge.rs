@@ -8,7 +8,9 @@
 
 use super::budget::{Budget, DeviceProfile, ModelFootprint, BudgetVerdict};
 use super::core::{escape_json, GenerationConfig, LlmSession};
+use super::gguf::GgufModel;
 use super::model_file::{detect_format, estimate_layers};
+use super::optimizer::{self, OptimizePlan, OptimizeRequest, QuantTarget};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -347,7 +349,164 @@ pub fn handle_request(req: &str) -> String {
                 None => format!("{{\"ok\":true,\"backend\":{},\"session\":null}}", backend),
             }
         }
-        other => err_json(&format!("op tidak dikenal: {}", other), "op: load|generate|unload|info|budget"),
+        "model_meta" => {
+            let path = json_str(req, "path").unwrap_or_default();
+            meta_report(&path)
+        }
+        "optimize_plan" => {
+            let path = json_str(req, "path").unwrap_or_default();
+            let out_dir = json_str(req, "out_dir").unwrap_or_default();
+            let mut r = OptimizeRequest::new(&path, if out_dir.is_empty() { ".".to_string() } else { out_dir });
+            r.target_params = json_num(req, "target_params").unwrap_or(0.0).max(0.0) as u64;
+            r.quant = QuantTarget::from_label(&json_str(req, "quant").unwrap_or_default())
+                .unwrap_or(QuantTarget::Keep);
+            if let Some(v) = json_num(req, "min_layers") {
+                r.min_layers = v.max(1.0) as u32;
+            }
+            plan_report(&r, false)
+        }
+        "optimize_model" => {
+            let path = json_str(req, "path").unwrap_or_default();
+            let out_dir = json_str(req, "out_dir").unwrap_or_default();
+            if path.trim().is_empty() {
+                return err_json("path model kosong", "pilih berkas .gguf dulu");
+            }
+            if out_dir.trim().is_empty() {
+                return err_json("folder tujuan kosong", "pakai filesDir/llm/optimized");
+            }
+            let mut r = OptimizeRequest::new(&path, out_dir);
+            r.target_params = json_num(req, "target_params").unwrap_or(0.0).max(0.0) as u64;
+            r.quant = QuantTarget::from_label(&json_str(req, "quant").unwrap_or_default())
+                .unwrap_or(QuantTarget::Keep);
+            if let Some(v) = json_num(req, "min_layers") {
+                r.min_layers = v.max(1.0) as u32;
+            }
+            plan_report(&r, true)
+        }
+        "list_variants" => {
+            let dir = json_str(req, "dir").unwrap_or_default();
+            if dir.trim().is_empty() {
+                return err_json("folder varian kosong", "pakai filesDir/llm/optimized");
+            }
+            let items = optimizer::list_variants(Path::new(&dir));
+            let body = items
+                .iter()
+                .map(|(p, sz)| {
+                    format!(
+                        "{{\"name\":\"{}\",\"path\":\"{}\",\"bytes\":{},\"mb\":{:.1}}}",
+                        escape_json(p.file_name().and_then(|s| s.to_str()).unwrap_or("")),
+                        escape_json(&p.display().to_string()),
+                        sz,
+                        *sz as f64 / 1048576.0
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{{\"ok\":true,\"dir\":\"{}\",\"count\":{},\"items\":[{}]}}", escape_json(&dir), items.len(), body)
+        }
+        "delete_variant" => {
+            let dir = json_str(req, "dir").unwrap_or_default();
+            let name = json_str(req, "name").unwrap_or_default();
+            if dir.trim().is_empty() || name.trim().is_empty() {
+                return err_json("dir/name kosong", "kirim nama berkas varian");
+            }
+            match optimizer::delete_variant(Path::new(&dir), &name) {
+                Ok(()) => format!("{{\"ok\":true,\"deleted\":\"{}\"}}", escape_json(&name)),
+                Err(e) => err_json(&e, "hanya berkas di dalam folder optimized yang bisa dihapus"),
+            }
+        }
+        other => err_json(
+            &format!("op tidak dikenal: {}", other),
+            "op: load|generate|unload|info|budget|model_meta|optimize_plan|optimize_model|list_variants|delete_variant",
+        ),
+    }
+}
+
+/// Metadata GGUF untuk panel UI (arsitektur, kuantisasi, parameter, template).
+pub fn meta_report(path: &str) -> String {
+    let p = Path::new(path);
+    if !p.exists() {
+        return err_json("berkas model tidak ditemukan", "impor ulang berkas .gguf");
+    }
+    let model = match GgufModel::open(p) {
+        Ok(m) => m,
+        Err(e) => return err_json(&e, "berkas mungkin terpotong atau bukan GGUF"),
+    };
+    let params = model.param_estimate();
+    let parts = GgufModel::split_parts(p);
+    let tensors = model.tensors.len();
+    format!(
+        "{{\"ok\":true,\"arch\":\"{}\",\"quant\":\"{}\",\"params\":{},\"params_label\":\"{:.2}B\",\"block_count\":{},\"embedding\":{},\"tensors\":{},\"file_mb\":{:.1},\"has_chat_template\":{},\"version\":{},\"split_parts\":{}}}",
+        escape_json(&model.arch()),
+        escape_json(&model.quant_label()),
+        params,
+        params as f64 / 1e9,
+        model.block_count().unwrap_or(0),
+        model.embedding_length().unwrap_or(0),
+        tensors,
+        model.file_size as f64 / 1048576.0,
+        model.chat_template().is_some(),
+        model.version,
+        parts.len()
+    )
+}
+
+/// Pratinjau/eksekusi optimasi. `apply=false` hanya menghitung.
+pub fn plan_report(req: &OptimizeRequest, apply: bool) -> String {
+    let model = match GgufModel::open(&req.src) {
+        Ok(m) => m,
+        Err(e) => return err_json(&e, "berkas model tidak valid"),
+    };
+    let plan = match OptimizePlan::build(&model, req) {
+        Ok(p) => p,
+        Err(e) => return err_json(&e, "model terlalu kecil untuk dioptimasi"),
+    };
+    let warnings = plan
+        .warnings
+        .iter()
+        .map(|w| format!("\"{}\"", escape_json(w)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let blocked = plan
+        .blocked_requant
+        .iter()
+        .take(8)
+        .map(|w| format!("\"{}\"", escape_json(w)))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    if !apply {
+        return format!(
+            "{{\"ok\":true,\"applied\":false,\"arch\":\"{}\",\"quant_source\":\"{}\",\"layers_total\":{},\"layers_keep\":{},\"params_total\":{},\"params_estimate\":{},\"bytes_estimate\":{},\"est_mb\":{:.1},\"out_name\":\"{}\",\"requant\":{},\"blocked\":[{}],\"warnings\":[{}]}}",
+            escape_json(&plan.arch),
+            escape_json(&plan.quant_source),
+            plan.layers_total,
+            plan.layers_keep,
+            plan.params_total,
+            plan.params_estimate,
+            plan.bytes_estimate,
+            plan.bytes_estimate as f64 / 1048576.0,
+            escape_json(plan.out_path.file_name().and_then(|s| s.to_str()).unwrap_or("")),
+            plan.requant,
+            blocked,
+            warnings
+        );
+    }
+    match optimizer::execute(&model, req, &plan, |_, _| {}) {
+        Ok(out) => {
+            let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            format!(
+                "{{\"ok\":true,\"applied\":true,\"path\":\"{}\",\"name\":\"{}\",\"bytes\":{},\"mb\":{:.1},\"layers_keep\":{},\"params_estimate\":{},\"warnings\":[{}]}}",
+                escape_json(&out.display().to_string()),
+                escape_json(out.file_name().and_then(|s| s.to_str()).unwrap_or("")),
+                bytes,
+                bytes as f64 / 1048576.0,
+                plan.layers_keep,
+                plan.params_estimate,
+                warnings
+            )
+        }
+        Err(e) => err_json(&e, "pastikan ruang penyimpanan cukup dan model tidak sedang dipakai"),
     }
 }
 
@@ -395,7 +554,7 @@ mod jni_exports {
     /// Versi pustaka untuk ditampilkan di Pengaturan.
     #[no_mangle]
     pub extern "system" fn Java_com_onisonge_vtuberforge_LocalLlmBridge_nativeVersion(
-        mut env: JNIEnv,
+        env: JNIEnv,
         _class: JClass,
     ) -> jstring {
         let v = crate::llm::LLM_VERSION;
@@ -518,5 +677,37 @@ mod tests {
         let out = handle_request(&req);
         assert!(out.contains("rejected"), "hasil: {}", out);
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn meta_report_rejects_missing_file_gracefully() {
+        let out = meta_report("/tmp/tidak-ada-model-xyz.gguf");
+        assert!(out.contains("\"ok\":false"));
+        assert!(out.contains("hint"));
+    }
+
+    #[test]
+    fn optimize_plan_for_missing_file_is_error_json() {
+        let out = handle_request("{\"op\":\"optimize_model\",\"path\":\"/tmp/nope.gguf\",\"out_dir\":\"/tmp\"}");
+        assert!(out.contains("\"ok\":false"), "{}", out);
+    }
+
+    #[test]
+    fn list_variants_of_missing_dir_returns_empty_not_error() {
+        let out = handle_request("{\"op\":\"list_variants\",\"dir\":\"/tmp/tidak-ada-dir-xyz\"}");
+        assert!(out.contains("\"ok\":true"), "{}", out);
+        assert!(out.contains("\"count\":0"));
+    }
+
+    #[test]
+    fn delete_variant_outside_dir_is_refused() {
+        let out = handle_request("{\"op\":\"delete_variant\",\"dir\":\"/tmp\",\"name\":\"../../etc/passwd\"}");
+        assert!(out.contains("\"ok\":false"), "{}", out);
+    }
+
+    #[test]
+    fn unknown_op_lists_supported_ops() {
+        let out = handle_request("{\"op\":\"nope\"}");
+        assert!(out.contains("optimize_model"), "{}", out);
     }
 }

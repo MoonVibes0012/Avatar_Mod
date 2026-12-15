@@ -448,8 +448,7 @@ mod tests {
     #[test]
     #[cfg(not(feature = "llm"))]
     fn generation_is_bounded_by_max_tokens() {
-        let mut cfg = GenerationConfig::default();
-        cfg.max_tokens = 8;
+        let cfg = GenerationConfig { max_tokens: 8, ..Default::default() };
         let mut sess = LlmSession::new("/tmp/none.gguf", cfg);
         sess.load().unwrap();
         let out = sess.generate("apa kabar").unwrap();

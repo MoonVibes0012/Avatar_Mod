@@ -18,11 +18,23 @@
 
 pub mod budget;
 pub mod core;
+pub mod gguf;
 pub mod model_file;
+pub mod optimizer;
 pub mod perf;
+pub mod quantizer;
 
 #[cfg(feature = "llm")]
 pub mod llama_backend;
+
+// Stub TIDAK boleh ikut ke rilis Android. Kombinasi `jni-bridge` tanpa `llm`
+// berarti APK akan menampilkan badge "stub" dan 0/5 probe — persis bug yang
+// dilaporkan. Sekarang kombinasi itu gagal saat kompilasi, bukan saat dipakai.
+#[cfg(all(feature = "jni-bridge", not(feature = "llm"), not(feature = "debug-stub")))]
+compile_error!(
+    "Build JNI tanpa backend LLM asli. Tambahkan --features llm,jni-bridge, \
+     atau paksa stub untuk unit test dengan --features debug-stub."
+);
 
 #[cfg(not(feature = "llm"))]
 pub mod stub_backend;
@@ -34,6 +46,8 @@ pub mod jni_bridge;
 pub use budget::{Budget, BudgetPlan, DeviceProfile, ModelFootprint};
 pub use core::{GenerationConfig, GenerationResult, LlmError, LlmSession, PromptBuilder};
 pub use model_file::{detect_format, ModelFormat};
+pub use gguf::{GgufModel, GgufWritePlan, MetaValue, TensorInfo};
+pub use optimizer::{OptimizePlan, OptimizeRequest, QuantTarget};
 pub use perf::CpuTopology;
 
 /// Versi modul LLM, ditampilkan di Pengaturan.
@@ -47,7 +61,7 @@ pub fn backend_name() -> &'static str {
     }
     #[cfg(not(feature = "llm"))]
     {
-        "stub"
+        "stub-debug"
     }
 }
 

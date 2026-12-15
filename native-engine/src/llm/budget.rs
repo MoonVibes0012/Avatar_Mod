@@ -124,12 +124,12 @@ impl ModelFootprint {
 /// karena layers-nya lebih sedikit.
 pub fn estimate_kv_cache_bytes(n_layers: u32, n_ctx: u32) -> u64 {
     let hidden: u64 = 4096;
-    let bytes = 2u64
+    
+    2u64
         .saturating_mul(n_layers as u64)
         .saturating_mul(n_ctx as u64)
         .saturating_mul(hidden)
-        .saturating_mul(2);
-    bytes
+        .saturating_mul(2)
 }
 
 #[derive(Debug, Clone)]

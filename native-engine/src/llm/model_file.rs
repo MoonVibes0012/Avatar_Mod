@@ -41,8 +41,8 @@ pub fn detect_format(path: &Path) -> ModelFormat {
         return ModelFormat::Gguf;
     }
     let header_len = u64::from_le_bytes(magic);
-    if header_len > 16 && header_len < 256 * 1024 * 1024 {
-        if f.seek(SeekFrom::Start(8)).is_ok() {
+    if header_len > 16 && header_len < 256 * 1024 * 1024
+        && f.seek(SeekFrom::Start(8)).is_ok() {
             let mut buf = [0u8; 1];
             if f.read_exact(&mut buf).is_ok() && buf[0] == b'{' {
                 // baca potongan header untuk memastikan ini JSON tensor
@@ -56,7 +56,6 @@ pub fn detect_format(path: &Path) -> ModelFormat {
                 }
             }
         }
-    }
     ModelFormat::Unknown
 }
 
