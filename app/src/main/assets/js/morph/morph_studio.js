@@ -388,7 +388,13 @@
         const mouthA = mk('Mouth A');
         const smile = mk('Smile');
         const brow = mk('Brow Up');
+        const browDown = mk('Brow Down');
         const squint = mk('Squint');
+        // Vokal mulut A/I/U/E/O: bentuk berbeda supaya lip-sync tidak monoton.
+        const mouthI = mk('Mouth I');
+        const mouthU = mk('Mouth U');
+        const mouthE = mk('Mouth E');
+        const mouthO = mk('Mouth O');
 
         for (let i = 0; i < n; i++) {
             const x = pos[i * 3];
@@ -416,8 +422,21 @@
             const mouthHoriz = Math.max(0, 1 - ax / (b.w * 0.16));
             const mouthFactor = mouthVert * mouthHoriz;
             if (mouthFactor > 0) {
+                // A: buka lebar ke bawah
                 mouthA.deltas[i3 + 1] = -b.h * 0.075 * mouthFactor;
                 mouthA.deltas[i3 + 2] = b.d * 0.015 * mouthFactor;
+                // I: sudut mulut melebar, bukaan tipis
+                mouthI.deltas[i3] = side * b.w * 0.012 * mouthFactor;
+                mouthI.deltas[i3 + 1] = -b.h * 0.012 * mouthFactor;
+                // U: mulut menyempit & maju (pucker)
+                mouthU.deltas[i3] = -side * b.w * 0.010 * mouthFactor;
+                mouthU.deltas[i3 + 2] = b.d * 0.020 * mouthFactor;
+                // E: bukaan sedang + lebar sedikit
+                mouthE.deltas[i3 + 1] = -b.h * 0.040 * mouthFactor;
+                mouthE.deltas[i3] = side * b.w * 0.006 * mouthFactor;
+                // O: bulat, maju, tanpa melebar
+                mouthO.deltas[i3 + 1] = -b.h * 0.055 * mouthFactor;
+                mouthO.deltas[i3 + 2] = b.d * 0.027 * mouthFactor;
             }
 
             // Sudut mulut naik saat senyum.
@@ -433,11 +452,12 @@
             const browFactor = smoothFalloff(y, browY, b.h * 0.07) * Math.max(0, 1 - ax / (b.w * 0.34));
             if (browFactor > 0) {
                 brow.deltas[i3 + 1] = b.h * 0.025 * browFactor;
+                browDown.deltas[i3 + 1] = -b.h * 0.018 * browFactor;
             }
         }
 
-        const sources = [blinkL, blinkR, mouthA, smile, brow, squint];
-        const ids = ['blink_l', 'blink_r', 'mouth_a', 'smile', 'brow_up', 'squint'];
+        const sources = [blinkL, blinkR, mouthA, mouthI, mouthU, mouthE, mouthO, smile, brow, browDown, squint];
+        const ids = ['blink_l', 'blink_r', 'mouth_a', 'mouth_i', 'mouth_u', 'mouth_e', 'mouth_o', 'smile', 'brow_up', 'brow_down', 'squint'];
         let created = 0;
         sources.forEach(function (s, idx) {
             // Buang shape yang tidak menggerakkan apa pun.
