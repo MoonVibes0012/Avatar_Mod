@@ -8,6 +8,9 @@ rustflags = [
   "-C", "target-feature=+neon,+fp-armv8,+dotprod",
   "-C", "link-arg=-Wl,--gc-sections",
   "-C", "link-arg=-Wl,--exclude-libs,ALL",
+  # Android 15+ memakai halaman 16 KB: LOAD segment wajib p_align >= 0x4000,
+  # kalau tidak .so gagal dipetakan di perangkat baru.
+  "-C", "link-arg=-Wl,-z,max-page-size=16384",
 ]
 
 # Android 32-bit: NEON opsional di ARMv7, tapi semua perangkat target
@@ -17,6 +20,7 @@ rustflags = [
   "-C", "target-cpu=cortex-a53",
   "-C", "target-feature=+neon,+vfp4",
   "-C", "link-arg=-Wl,--gc-sections",
+  "-C", "link-arg=-Wl,-z,max-page-size=16384",
 ]
 
 [target.x86_64-unknown-linux-gnu]
