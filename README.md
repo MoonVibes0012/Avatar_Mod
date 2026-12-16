@@ -8,6 +8,23 @@ Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini di
 > [`catatan_release.md`](catatan_release.md) untuk ringkasan rilis dan
 > [`instruksi_untuk_pengguna.md`](instruksi_untuk_pengguna.md) untuk panduan pakai.
 
+## Yang baru di 2.1.0 final (rilis ini)
+
+- **APK ter-sign benar-benar ada.** `app-arm64-v8a-release.apk` (4,25 MiB) dan
+  `app-armeabi-v7a-release.apk` (4,04 MiB), skema v2+v3, sertifikat
+  `D7:C9:…:66:14`. `.so` berisi llama.cpp statis: audit menemukan **5.044**
+  (arm64) / **5.030** (armv7) simbol `llama_*`/`ggml_*`.
+- **Modul LLM high-level baru**: `native-engine/src/llm/llama.rs` + submodul
+  (`context`, `session`, `streaming`, `grammar`, `sampling`, `metrics`).
+  `llama_backend.rs` sekarang adaptor tipis — API lama tidak berubah.
+- **Matriks 6 model 0.1B Q1** (+2 model rusak): 5 dimuat & mengalir
+  135–204 tok/s (CPU host), 2 ditolak dengan pesan jelas tanpa crash.
+  Lihat `docs/model_matrix.json`.
+- **Flash Attention terukur**: +11…12% gen tok/s pada SmolLM/Aclevo; model
+  hibrida Falcon-H1 justru **wajib** FA ON (`docs/flash_attn_bench.json`).
+- **Laporan serah-terima lengkap**: `HANDOFF.md`, `BUG_HUNT_LOG.md` (+14 bug
+  baru: BH-33…BH-46), `RELEASE_BUILD_NOTES.md`.
+
 ## Yang baru di build 210 (sesi Bug Hunter)
 
 - **Stub dihapus.** Build JNI tanpa `llm` kini **gagal kompilasi**; panel AI
@@ -121,7 +138,7 @@ export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.2.12479018
 rustup target add aarch64-linux-android armv7-linux-androideabi
 cargo install cargo-ndk
 
-cd native-engine && cargo test --lib        # 88 uji Rust (stub backend)
+cd native-engine && cargo test --lib        # 167 uji Rust (stub backend)
 cd .. && ./gradlew buildRustNdk             # .so arm64-v8a + armeabi-v7a
 ```
 
@@ -349,7 +366,7 @@ CLI / MCP ─►  tools/vtf-engine/src      ─►  core/*.js  ─►  adapter n
 | `node tests/run_all.js` | **33 berkas uji / 533 assertion**: engine, geometri, headless, kontrak UI & packaging, guardrails v2, retry policy, GGUF compat, forced tool/thinking, vision, optimizer, menu & inspector |
 | `node tools/probe_models.js --model …gguf` | uji model GGUF sungguhan lewat `llama-cli` (tool call, grammar, thinking, repair, loop) |
 | `node tools/vtf-engine/src/cli.js geo check` | winding & degenerasi semua primitif |
-| `cargo test --lib` (di `native-engine/`) | **135 uji Rust**: budget/prompt/JNI JSON, GGUF reader/writer, quantizer, optimizer, performance_guard, SIMD, skin scratch, tuning CPU |
+| `cargo test --lib` (di `native-engine/`) | **167 uji Rust** (183 dengan `--features llm`): budget/prompt/JNI JSON, GGUF reader/writer, quantizer, optimizer, performance_guard, SIMD, skin scratch, tuning CPU |
 | `node tools/screenshot.js` | smoke test Chromium + screenshot ke `docs/screenshots/` |
 
 ## Penjelasan Folder

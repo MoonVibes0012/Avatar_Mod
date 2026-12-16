@@ -1,7 +1,8 @@
 # VTuber Forge 2.1.0 — Final Release
 
-**Tanggal:** 14 Desember 2026 · **Build:** 210 (`com.onisonge.vtuberforge`) ·
-**APK:** `app-arm64-v8a-release.apk` (utama), `app-armeabi-v7a-release.apk`
+**Tanggal:** 16 Desember 2026 · **Build:** 210 (`com.onisonge.vtuberforge`) ·
+**APK:** `app-arm64-v8a-release.apk` (4,25 MiB, utama), `app-armeabi-v7a-release.apk` (4,04 MiB) ·
+**Sertifikat SHA-256:** `D7:C9:F2:B5:B8:32:16:C4:8C:6E:6A:D2:E8:35:29:A4:15:AD:1E:5D:E1:88:A7:34:AB:22:DB:52:C6:2D:66:14`
 
 Rilis ini menutup siklus 2.1 dengan empat hal yang benar-benar mengubah
 pengalaman memakai model kecil di HP: **Flash Attention + KV cache

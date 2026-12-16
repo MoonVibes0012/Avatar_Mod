@@ -65,7 +65,10 @@ tools/vtf-engine/src/mcp_server.js server MCP stdio (vtf-mcp)
 tools/screenshot.js               smoke test Chromium + screenshot
 tests/                            semua uji Node
 native-engine/src/llm/            LLM native Rust (budget, core, backend, JNI)
-native-engine/llm_shim/           shim C tipis di atas llama.cpp
+native-engine/src/llm/llama.rs    module root + Engine (registry sesi, switch model)
+native-engine/src/llm/llama/      context | session | streaming | grammar | sampling | metrics
+native-engine/llm_shim/           shim C++ di atas llama.cpp (sampler, KV, error)
+native-engine/examples/           llm_matrix (matriks 6 model) + fa_bench (FA ON/OFF)
 app/src/main/java/.../LocalLlmBridge.kt  JS -> Kotlin -> Rust
 app/src/main/java/.../VmcBridge.kt       OSC/UDP dari WebView
 app/src/main/java/.../SplashActivity.kt  splash native (bukan HTML)
@@ -228,6 +231,28 @@ Contoh: mengetik **"Buka menu perintah"** di chat memanggil `palette.run` dan
 membuka Command Palette (Ctrl/Cmd+K di desktop).
 
 ## 6. AI lokal (Rust)
+
+### 6.-1 Peta `llm/llama` (baru di 2.1.0)
+
+```
+llama.rs        Engine: load / session / switch_model / unload_all / status_json
+llama/context   FFI ke vtf_llm_*, RuntimeConfig, multipart GGUF, chat template
+llama/session   generate + generate_stream (trampolin C, catch_unwind per potongan)
+llama/streaming CancelToken, GenOptions (stops, reuse_kv), ThinkSplitter, Segment
+llama/grammar   GBNF: json_object_grammar, tool_call_grammar, validate (multi-baris)
+llama/sampling  SamplerConfig (validate/clamp, tiny_model_profile), urutan chain
+llama/metrics   Metrics (prompt/gen tok/s, TTFT), ThroughputMeter
+```
+
+Aturan yang tidak boleh dilanggar:
+
+1. **Jangan menyalin bobot ke JS/Java.** Yang menyeberang batas hanya teks/JSON.
+2. **Jangan memanggil `llama.cpp` langsung dari `jni_bridge`.** Semua lewat
+   `llm::llama` supaya `catch_unwind` dan metrik tetap bekerja.
+3. **Model hibrida (Falcon-H1) tidak boleh dipangkas KV-nya sebagian** —
+   `seq_rm` parsial membuat decode berikutnya gagal. Lihat BH-37.
+4. **`libc++_shared.so` wajib ikut `jniLibs/<abi>/`**, kalau tidak `dlopen`
+   gagal di perangkat (BH-39).
 
 ### 6.0 Lapisan penalaran (JS) — baca sebelum menyentuh prompt
 

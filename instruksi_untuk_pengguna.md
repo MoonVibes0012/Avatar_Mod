@@ -72,9 +72,12 @@ Kalau model mengulang-ulang di dalam blok pikir, loop guard memotongnya.
 
 ## 1. Memasang aplikasi
 
-1. Unduh APK yang sesuai perangkat:
-   - **arm64-v8a** — hampir semua HP Android 2017 ke atas (disarankan).
-   - **armeabi-v7a** — perangkat 32-bit lama.
+1. Unduh APK yang sesuai perangkat (ada di `VTuberForge-2.1.0-release-files.zip`):
+   - **arm64-v8a** (`app-arm64-v8a-release.apk`, 4,25 MiB) — hampir semua HP
+     Android 2017 ke atas (disarankan).
+   - **armeabi-v7a** (`app-armeabi-v7a-release.apk`, 4,04 MiB) — perangkat 32-bit.
+   Keduanya sudah ditandatangani sertifikat rilis
+   `D7:C9:…:66:14`; unduhan ±4 MB karena `.so` dikompres di dalam APK.
 2. Buka berkas APK → izinkan "Instal dari sumber ini" bila diminta.
 3. Versi rilis ditandatangani; kalau muncul "aplikasi tidak terpasang", hapus
    versi lama (data scene akan hilang, ekspor dulu).
@@ -252,7 +255,9 @@ Kalau pustaka native tidak siap, panel menampilkan **badge merah
 - `nativeVersion` dan pesan error asli.
 
 Kalau `.so` tidak ada atau ukurannya ~1 MB, APK-nya dibangun tanpa LLM.
-Gunakan APK rilis dari kanal resmi (arm64 ± 6–7 MB `.so`), bukan build lokal
+APK rilis 2.1.0 membawa `libplaycanvas_mali_gles3.so` **5,4 MB (arm64)** /
+**3,9 MB (armv7)** berisi llama.cpp statis + `libc++_shared.so`; pakai APK dari
+kanal resmi, bukan build lokal
 tanpa NDK.
 
 ### 2. Model Optimizer (menu 🎚 Optimalkan)

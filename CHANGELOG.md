@@ -3,6 +3,54 @@
 Semua perubahan penting dicatat di sini. Format mengikuti Keep a Changelog;
 versi mengikuti SemVer.
 
+## [2.1.0] — 2026-12-16 (build 210, APK final)
+
+Rilis penutup: modul LLM high-level baru, toolchain Android dibangun dari nol,
+dan APK ter-sign benar-benar dihasilkan (bukan lagi "belum bisa").
+
+### Ditambahkan
+
+- **`native-engine/src/llm/llama`** — lapisan LLM high-level di atas llama.cpp:
+  `Engine` (registry sesi, switch model atomik), `Session` (streaming + cancel
+  token + KV reuse), `RuntimeConfig` (n_ctx/n_batch/n_ubatch/threads big.LITTLE/
+  Flash Attention/KV Q8_0), `SamplerConfig`, `ThinkSplitter` (`<think>` tahan
+  potongan terbelah), `Metrics`, dan GBNF (`json_object_grammar`,
+  `tool_call_grammar`) dengan validator multi-baris.
+- **`native-engine/examples/llm_matrix.rs`** — harness matriks model (load,
+  streaming tok/s, TTFT, tool call, forced thinking, budget, 10 probe, 2 model
+  rusak) yang mengisi `docs/model_matrix.json`.
+- **`native-engine/examples/fa_bench.rs`** — benchmark Flash Attention ON/OFF
+  lewat API publik (pengganti `llama-bench` yang tidak dibangun).
+- **`docs/flash_attn_bench.json`**, **`docs/guardrails_stress_0.1b.json`**,
+  **`HANDOFF.md`**.
+- **APK ter-sign**: `app-arm64-v8a-release.apk` (4,25 MiB) dan
+  `app-armeabi-v7a-release.apk` (4,04 MiB), skema v2+v3, sertifikat
+  `D7:C9:…:66:14`.
+
+### Diperbaiki
+
+- `android_main` demo yang mustahil dikompilasi untuk Android (BH-33) —
+  memblokir seluruh build `.so`.
+- KV cache tidak dibersihkan saat prefix = 0 (BH-36) dan state model hibrida
+  Mamba (BH-37) — prompt kedua gagal decode.
+- Penjaga JSON meloloskan karakter mustahil (BH-38).
+- `libc++_shared.so` tidak ikut APK (BH-39) — `dlopen` akan gagal.
+- APK hanya v2 (BH-40), `.so` tanpa alignment 16 KB (BH-41).
+- Audit ARM: aturan hard-float salah (BH-34), `nm` host salah hitung (BH-35).
+- `test_flash_attn_ui.js` menunjuk berkas `.c` yang sudah jadi `.cpp` (BH-42).
+- `.kotlin/` membuat uji packaging merah (BH-43).
+- Matriks tidak deterministik (BH-44), uji kurung salah hitung (BH-45),
+  4 lint clippy (BH-46).
+
+### Catatan
+
+- Benchmark: SmolLM/SmolLM2/Aclevo +11…12% gen tok/s dengan Flash Attention;
+  Falcon-H1 (hibrida) justru **wajib** FA ON.
+- 5 model 0.1B Q1 dimuat & mengalir 135–204 tok/s (CPU host); 2 model rusak
+  ditolak dengan pesan jelas tanpa crash.
+- Uji runtime di perangkat Android **belum** dilakukan (tanpa emulator/ADB) —
+  lihat `HANDOFF.md` §5.
+
 ## [2.1.0-build210] — 2026-12-15
 
 Sesi Bug Hunter: menutup seluruh sisa stub, packaging, kompatibilitas ARM/GGUF,

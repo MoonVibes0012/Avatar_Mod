@@ -38,6 +38,17 @@ Format tabel: | Path | Alasan | Wajib/Opsional |
 | `*.gguf` (mis. `models/*.gguf`, `Qwen_Qwen3.5-0.8B-*.gguf`) | Bobot model 0,5–2,5 GB; melampaui batas GitHub dan bukan source. | **Wajib** |
 | `*.log` build (`llama_build.log`, `gradle_build.log`) | Log lokal. | **Wajib** |
 
+## 1b. Artefak build 2.1.0 (jangan pernah di-commit)
+
+| Path | Alasan | Wajib/Opsional |
+|---|---|---|
+| `app/src/main/jniLibs/<abi>/*.so` | Hasil `cargo ndk` + `libc++_shared.so` NDK; 4–6 MB, biner. .gitignore sudah menutup `*.so`. | **Wajib** (jangan di-commit) |
+| `app/build/`, `build/`, `.gradle/`, `.kotlin/` | Keluaran Gradle. `.kotlin/` baru muncul setelah `assembleRelease` dan membuat `test_packaging_contract.js` merah bila tersisa. | **Wajib** |
+| `local.properties` | Berisi `sdk.dir` milik mesin build. | **Wajib** |
+| `keystore.properties` | Password keystore. Sudah dihapus dari sandbox setelah build. | **Wajib** |
+| `release.keystore`, `*.jks`, `user_keystore.md` | Kunci rilis. Pengguna memegang salinannya; jangan masuk repo/ZIP. | **Wajib** |
+| `native-engine/target/`, `native-engine/examples/*.so` | Objek Rust. | **Wajib** |
+
 ## 2. Opsional (boleh disimpan, tapi sebaiknya tidak)
 
 | Path | Alasan | Wajib/Opsional |

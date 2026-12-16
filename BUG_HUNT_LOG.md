@@ -435,3 +435,153 @@ Ringkasan verifikasi akhir (lihat laporan rilis):
   ELF-nya, dan tiga model GGUF nyata (Qwen3.5-0.8B, Gemma-3-4B, SmolLM2-135M
   IQ1_S) dijalankan lewat `llama-completion` untuk memastikan jalur inferensi
   benar-benar hidup.
+
+---
+
+# Sesi rilis 2.1.0 (build 210) — delta Bug Hunter
+
+Fokus sesi ini: delta yang belum tuntas (modul `llm/llama`, build Android,
+packaging, UI). 32 bug sesi sebelumnya tetap berlaku; di bawah ini yang **baru**.
+
+## BH-33 — `android_main` mustahil dikompilasi untuk Android (blokir seluruh `.so`)
+
+- **Gejala**: `cargo ndk -t arm64-v8a build` gagal dengan 30 error
+  (`cannot find type Application/GraphicsBackend/CameraComponent/LightComponent`,
+  `PathBuf`, `Quat`, `MAX_BONES`). Tanpa `.so`, tidak ada APK.
+- **Lokasi**: `native-engine/src/gles3_mali_backend.rs` (blok
+  `#[cfg(target_os = "android")] pub fn android_main`).
+- **Akar masalah**: kode demo NativeActivity ditulis tanpa `use` yang diperlukan
+  dan tidak pernah dikompilasi (target Android tidak pernah aktif di sesi lama).
+  APK sebenarnya memakai Activity Kotlin + JNI, jadi fungsi itu mati.
+- **Perbaikan**: blok dihapus + komentar penjelas. Dependency `android-activity`
+  tidak lagi dipakai jalur produksi.
+- **Status**: FIXED — `cargo ndk` untuk kedua ABI selesai.
+
+## BH-34 — Skrip audit menolak armeabi-v7a yang sah (softfp vs hard-float)
+
+- **Gejala**: `check_arm_compat.sh` → `FAIL armv7 tanpa hard-float ABI
+  (0x5000200, Version5 EABI, soft-float ABI)`.
+- **Akar masalah**: Android **armeabi-v7a memakai softfp** — `libc++_shared.so`
+  milik NDK 27 sendiri juga `0x5000200`. Aturan "harus hard-float" berasal dari
+  Linux armhf, bukan Android.
+- **Perbaikan**: terima EABI5 + VFP (`0x5000xxx`), tolak yang bukan EABI5.
+- **Status**: FIXED.
+
+## BH-35 — `nm` host membuat 5.044 simbol terlihat seperti 700 ("stub")
+
+- **Gejala**: audit melaporkan `hanya 700 simbol llama_/ggml_ — backend LLM
+  kemungkinan stub`, padahal `.so` 5,4 MB dan menaut llama.cpp statis.
+- **Akar masalah**: (1) `nm` binutils x86 tidak membaca seluruh tabel simbol
+  ELF ARM; (2) simbol C++ ggml termangling (`_ZN...ggml_...`) tidak cocok pola
+  ` (llama_|ggml_)`.
+- **Perbaikan**: pakai `llvm-nm` NDK; hitung simbol C (`C=`) dan simbol
+  termangled terpisah, ambang 1000 memakai gabungan.
+- **Hasil**: arm64 5.044 (C=700), armv7 5.030 (C=706).
+- **Status**: FIXED.
+
+## BH-36 — KV cache tidak dibersihkan saat prefix bersama = 0
+
+- **Gejala**: pada matriks, prompt pertama sukses lalu semua prompt berikutnya
+  gagal: `backend: decode prompt gagal (konteks penuh / RAM kurang?)`.
+  llama.cpp menulis: `the last position stored in the memory module ... X = 34
+  ... starting position of Y = 1`.
+- **Lokasi**: `llm_shim/vtf_llm_shim.cpp` (cabang KV reuse).
+- **Akar masalah**: hanya `seq_rm` parsial yang dijalankan; ketika tidak ada
+  token bersama, sel KV lama tetap menempati posisi 0.. sehingga decode baru
+  menabraknya.
+- **Perbaikan**: kalau `common == 0`, `llama_memory_clear` + reset `n_cached`.
+- **Status**: FIXED — seluruh 10 probe × 5 model kembali menghasilkan teks.
+
+## BH-37 — Model hibrida (Falcon-H1) tetap gagal walau cache dibersihkan
+
+- **Gejala**: setelah BH-36, Falcon-H1 tetap `inconsistent sequence positions`
+  di setiap prompt kedua.
+- **Akar masalah**: Falcon-H1 = Mamba + attention. State rekuren tidak bisa
+  dipangkas sebagian; `llama_memory_clear(mem, true)` saja tidak membuang state
+  modul "mixed slots".
+- **Perbaikan**: `seq_rm(0, 0, -1)` penuh menyertai `clear`, ditambah deteksi
+  `llama_model_is_recurrent()/is_hybrid()` → paksa buang seluruh state bila
+  model tidak mendukung pemangkasan parsial. Konsekuensi jujur: `kv_reuse = 0`
+  untuk Falcon.
+- **Status**: FIXED.
+
+## BH-38 — Penjaga JSON meloloskan karakter mustahil di luar string
+
+- **Gejala**: keluaran tool call berisi `{"name":"KOL".!3172059.4<` — balanced
+  kurung, tetapi mustahil diperbaiki menjadi JSON.
+- **Lokasi**: `json_step()` di `vtf_llm_shim.cpp`.
+- **Perbaikan**: di luar string hanya boleh whitespace, `{}[],:`, angka/desimal,
+  dan huruf penyusun `true|false|null`.
+- **Status**: FIXED (repairable naik dari 2/5 ke 3/5 model; sisanya batas model).
+
+## BH-39 — `libc++_shared.so` tidak ikut APK
+
+- **Gejala**: APK hanya memuat `libplaycanvas_mali_gles3.so`; `readelf -d`
+  menunjukkan `NEEDED libc++_shared.so` → `dlopen` akan gagal di perangkat.
+- **Akar masalah**: `build.rs` menaut `-lc++` dinamis; NDK tidak menyalin
+  `.so` itu otomatis ke `jniLibs`.
+- **Perbaikan**: salin `libc++_shared.so` NDK ke `jniLibs/<abi>/` (dan dokumentasi
+  di `RELEASE_BUILD_NOTES.md`).
+- **Status**: FIXED — `unzip -l` APK memuat kedua `.so` di kedua ABI.
+
+## BH-40 — APK hanya ditandatangani skema v2
+
+- **Gejala**: `apksigner verify -v` → `v3 scheme: false`.
+- **Perbaikan**: `enableV1Signing=false, enableV2Signing=true,
+  enableV3Signing=true` (minSdk 26 tidak butuh v1).
+- **Status**: FIXED — v2 dan v3 `true` pada kedua APK.
+
+## BH-41 — `.so` gagal di perangkat dengan halaman 16 KB
+
+- **Gejala**: `p_align` LOAD = `0x1000` (< `0x4000`).
+- **Perbaikan**: `-C link-arg=-Wl,-z,max-page-size=16384` untuk kedua target
+  Android di `.cargo/config.toml`.
+- **Status**: FIXED — audit `p_align 0x4000` lulus untuk dua ABI.
+
+## BH-42 — `test_flash_attn_ui.js` membaca berkas yang sudah diganti nama
+
+- **Gejala**: suite mati dengan `ENOENT ... vtf_llm_shim.c`.
+- **Perbaikan**: test membaca `vtf_llm_shim.cpp` (FFI kini C++ karena memakai
+  sampler chain bertipe).
+- **Status**: FIXED — 21/21 assertion.
+
+## BH-43 — `.kotlin/` hasil Gradle membuat uji packaging merah
+
+- **Gejala**: `test_packaging_contract.js` → `masih ada: .kotlin/ (tidak kosong)`
+  setelah `./gradlew assembleRelease`.
+- **Perbaikan**: folder dihapus sebelum uji; sudah ada di `.gitignore` (baris 45)
+  dan dikecualikan dari ZIP source.
+- **Status**: FIXED.
+
+## BH-44 — Matriks model tidak deterministik
+
+- **Gejala**: dua kali jalan menghasilkan tok/s dan sampel berbeda; laporan
+  rilis tidak bisa direproduksi.
+- **Perbaikan**: `SamplerConfig.seed = 20211231` di harness `llm_matrix`.
+- **Status**: FIXED.
+
+## BH-45 — Uji kurung menghitung `{`/`}` di dalam string
+
+- **Gejala**: `✗ SmolLM2-135M...: kurung tidak pernah negatif (1/2)` padahal
+  keluaran sah (kurung hanya muncul di dalam nilai string).
+- **Perbaikan**: uji mem-parse status string/escape sebelum menghitung.
+- **Status**: FIXED.
+
+## BH-46 — Lint clippy baru memblokir `-D warnings`
+
+- **Gejala**: `clippy --all-targets --features llm,jni-bridge -- -D warnings`
+  gagal: `clamp-like pattern`, `field assignment outside of initializer` (×2),
+  `redundant reference in println!`.
+- **Perbaikan**: `clamp(1024, 256*1024)`, struct update syntax di test, hapus `&`.
+- **Status**: FIXED — 0 warning.
+
+---
+
+## Catatan metode (sesi ini)
+
+- Setiap bug di atas punya bukti sebelum/sesudah: log build, keluaran matriks,
+  `readelf`/`llvm-nm`, atau assertion test.
+- Bug yang **tidak** bisa ditutup di mesin ini dicatat eksplisit, bukan
+  diklaim selesai: uji runtime di perangkat/emulator (§5 `HANDOFF.md`).
+- Model 0.1B yang tetap menghasilkan JSON tak utuh **bukan** bug backend:
+  grammar memaksa awalan dan menjaga kurung, selebihnya tugas repair+retry.
