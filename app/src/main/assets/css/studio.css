@@ -1,0 +1,1714 @@
+/* ============================================================================
+   VTuber Forge — css/studio.css
+   Lapisan sistem desain "instrumen studio" (lihat DESIGN_RULES.md).
+
+   Urutan pemuatan: style.css (token & kerangka lama) → ai.css (komponen AI)
+   → studio.css (lapisan ini). Berkas ini TIDAK menghapus style.css/ai.css;
+   ia menormalkan bahasa visualnya: permukaan datar, garis rambut 1px, radius
+   ≤ 12px, tanpa blur kaca, tanpa gradient dekoratif, tanpa font default.
+
+   Setiap nilai warna/font/radius berasal dari token di bagian 1.
+   ========================================================================== */
+
+/* ===== 1. FONT (dimuat lokal, aplikasi offline) ============================ */
+
+@font-face {
+    font-family: "Plex Sans VTF";
+    src: url("../fonts/plexsans-400.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Plex Sans VTF";
+    src: url("../fonts/plexsans-500.woff2") format("woff2");
+    font-weight: 500;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Plex Sans VTF";
+    src: url("../fonts/plexsans-600.woff2") format("woff2");
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Plex Mono VTF";
+    src: url("../fonts/plexmono-400.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Plex Mono VTF";
+    src: url("../fonts/plexmono-500.woff2") format("woff2");
+    font-weight: 500;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Grotesk VTF";
+    src: url("../fonts/grotesk-500.woff2") format("woff2");
+    font-weight: 500;
+    font-style: normal;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Grotesk VTF";
+    src: url("../fonts/grotesk-600.woff2") format("woff2");
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+}
+
+/* ===== 2. TOKEN =========================================================== */
+
+:root {
+    /* permukaan */
+    --bg: #0c0e10;
+    --bg-deep: #08090a;
+    --panel: #121417;
+    --raised: #191c20;
+    --raised-2: #21252a;
+    --sunken: #0e1012;
+
+    /* garis */
+    --rule: #262a2f;
+    --rule-strong: #3c434b;
+
+    /* teks */
+    --text: #e7e9ec;
+    --text-2: #a4abb2;
+    --text-3: #6f777f;
+
+    /* status (aksen hanya untuk status) */
+    --accent: #5fb3a1;
+    --accent-ink: #04120f;
+    --accent-soft: #1b2f2b;
+    --danger: #d4635b;
+    --warn: #cf9b4e;
+    --ok: #6fa86b;
+
+    /* type */
+    --font-ui: "Plex Sans VTF", "Helvetica Neue", sans-serif;
+    --font-display: "Grotesk VTF", "Plex Sans VTF", sans-serif;
+    --font-num: "Plex Mono VTF", ui-monospace, monospace;
+
+    /* radius — maksimum 12 */
+    --r-xs: 4px;
+    --r-sm: 6px;
+    --r-md: 8px;
+    --r-lg: 10px;
+    --r-xl: 12px;
+
+    /* spasi 4/8/12/16/24/32 */
+    --s1: 4px;
+    --s2: 8px;
+    --s3: 12px;
+    --s4: 16px;
+    --s5: 24px;
+    --s6: 32px;
+
+    /* ukuran tetap */
+    --top-h: 58px;
+    --dock-h: 62px;
+    --touch: 44px;
+
+    /* alias token lama supaya modul yang memakai nama lama tetap terbaca */
+    --bg-0: var(--bg);
+    --bg-1: var(--panel);
+    --bg-2: var(--raised);
+    --txt: var(--text);
+    --txt-2: var(--text-2);
+    --txt-3: var(--text-3);
+    --line: var(--rule);
+    --line-2: var(--rule-strong);
+    --cyan: var(--accent);
+    --violet: #8f8f8f;
+    --pink: var(--danger);
+    --lime: var(--ok);
+    --amber: var(--warn);
+    --r-s: var(--r-sm);
+    --r-m: var(--r-md);
+    --r-l: var(--r-lg);
+    --glass: var(--panel);
+    --glass-2: var(--raised);
+    --tile: transparent;
+    --tile-2: var(--raised);
+    --glow-cyan: none;
+    --shadow-panel: none;
+    --vtf-touch: var(--touch);
+    --vtf-radius-md: var(--r-md);
+    --vtf-radius-lg: var(--r-lg);
+    --vtf-line: var(--rule);
+    --vtf-text: var(--text);
+    --vtf-text-dim: var(--text-3);
+    --vtf-glass-strong: var(--panel);
+    --vtf-ai-bg: var(--bg);
+    --vtf-ai-panel: var(--panel);
+    --vtf-ai-line: var(--rule);
+    --vtf-ai-text: var(--text);
+    --vtf-ai-dim: var(--text-3);
+    --vtf-ai-accent: var(--accent);
+    --vtf-ai-accent-2: var(--accent);
+    --vtf-accent: var(--accent);
+    --vtf-accent-2: var(--accent);
+}
+
+/* ===== 3. DASAR =========================================================== */
+
+html,
+body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.45;
+    overflow: hidden;
+    overflow-x: clip;
+}
+
+body {
+    background: var(--bg);
+}
+
+/* Grid lantai viewport: tetap ada karena fungsional (skala ruang), dibuat tipis. */
+.fx { z-index: 1; }
+.fx-grid {
+    background-image:
+        linear-gradient(to right, rgba(255, 255, 255, .035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, .035) 1px, transparent 1px);
+    background-size: 40px 40px;
+    mask-image: none;
+    -webkit-mask-image: none;
+}
+.fx-frame::before,
+.fx-frame::after {
+    background: var(--rule);
+}
+
+h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: 0;
+}
+
+::selection {
+    background: var(--accent-soft);
+    color: var(--text);
+}
+
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+/* ===== 4. HEADER ========================================================== */
+
+.top {
+    height: calc(var(--top-h) + var(--safe-t));
+    padding: var(--safe-t) var(--s2) 0;
+    gap: var(--s2);
+    background: var(--panel);
+    border-bottom: 1px solid var(--rule);
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    z-index: 60;
+}
+
+.brand {
+    gap: var(--s2);
+}
+
+.brand-logo {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-sm);
+    background: var(--raised-2);
+    border: 1px solid var(--rule-strong);
+    color: var(--text);
+    font-family: var(--font-num);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: .04em;
+    box-shadow: none;
+}
+
+.brand-text b {
+    font-family: var(--font-display);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--text);
+}
+
+.brand-text small {
+    font-family: var(--font-num);
+    font-size: 9px;
+    font-weight: 400;
+    letter-spacing: .04em;
+    color: var(--text-3);
+    text-transform: none;
+}
+
+.top-actions {
+    gap: var(--s1);
+}
+
+/* Toolbar: ikon + label teks di bawahnya (bukan ikon telanjang). */
+.tb {
+    width: 46px;
+    height: 48px;
+    min-width: 46px;
+    min-height: 46px;
+    flex-direction: column;
+    gap: 1px;
+    padding: 4px 0 2px;
+    border-radius: var(--r-sm);
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text-2);
+    touch-action: manipulation;
+}
+
+.tb svg {
+    width: 17px;
+    height: 17px;
+    stroke-width: 1.6;
+}
+
+.tb-lb {
+    display: block;
+    font-family: var(--font-ui);
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1.1;
+    letter-spacing: 0;
+    color: var(--text-3);
+    max-width: 44px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tb:active,
+.tb.on,
+.tb[aria-expanded="true"],
+.tb.active {
+    color: var(--text);
+    border-color: var(--rule-strong);
+    background: var(--raised);
+    box-shadow: none;
+    transform: none;
+}
+
+.tb.on .tb-lb,
+.tb[aria-expanded="true"] .tb-lb {
+    color: var(--accent);
+}
+
+/* Tooltip in-app (bukan title bawaan browser) */
+.vtip {
+    position: fixed;
+    z-index: 120;
+    max-width: 216px;
+    padding: var(--s2) var(--s3);
+    background: var(--raised-2);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-sm);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    line-height: 1.35;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.vtip.show { opacity: 1; }
+.vtip kbd {
+    font-family: var(--font-num);
+    font-size: 10px;
+    color: var(--text-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-xs);
+    padding: 0 3px;
+}
+
+/* ===== 5. DOCK ============================================================ */
+
+.dock {
+    left: var(--s2);
+    right: var(--s2);
+    bottom: calc(var(--s2) + var(--safe-b));
+    transform: none;
+    width: auto;
+    gap: 0;
+    padding: var(--s1);
+    border-radius: var(--r-lg);
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.dock-item {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 50px;
+    min-height: 50px;
+    gap: 2px;
+    padding: 4px 2px;
+    border-radius: var(--r-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-3);
+}
+
+.dock-item svg {
+    width: 19px;
+    height: 19px;
+    stroke-width: 1.6;
+}
+
+.dock-item span {
+    font-family: var(--font-ui);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+.dock-item:active,
+.dock-item.on,
+.dock-item[aria-expanded="true"] {
+    color: var(--text);
+    background: var(--raised);
+    border-color: var(--rule);
+    box-shadow: none;
+    transform: none;
+}
+
+.dock-primary {
+    color: var(--text);
+    background: var(--raised-2);
+    border-color: var(--rule-strong);
+    box-shadow: none;
+}
+
+/* ===== 6. STATUS ========================================================== */
+
+.status-pill {
+    /* Status pindah ke bawah header: di bawah layar ia bertabrakan dengan dock
+       dan sheet panel (bukti: kotak 194x25 di y=551 menabrak panel y=570). */
+    top: calc(var(--top-h) + var(--safe-t) + var(--s2));
+    bottom: auto;
+    max-width: calc(100vw - 48px);
+    padding: var(--s1) var(--s3);
+    border-radius: var(--r-xs);
+    background: var(--sunken);
+    border: 1px solid var(--rule);
+    color: var(--text-2);
+    font-family: var(--font-num);
+    font-size: 10.5px;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    transition: opacity 120ms ease;
+}
+
+.status-pill::before {
+    border-radius: 0;
+    width: 5px;
+    height: 5px;
+    background: var(--ok);
+    box-shadow: none;
+}
+
+/* ===== 7. PANEL (sheet) ==================================================== */
+
+.panel-backdrop {
+    background: rgba(4, 5, 6, .62);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.panel {
+    left: var(--s2);
+    right: var(--s2);
+    bottom: calc(var(--dock-h) + var(--s2) + var(--safe-b));
+    width: auto;
+    max-width: 560px;
+    margin: 0 auto;
+    height: auto;
+    max-height: min(74vh, 620px);
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-xl);
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    overflow: hidden;
+    z-index: 70;
+}
+
+.panel.mobile-open,
+.panel.open {
+    display: flex;
+    opacity: 1;
+    transform: none;
+}
+
+.panel::before,
+.panel::after {
+    content: none;
+}
+
+.sheet-grab {
+    width: 36px;
+    height: 4px;
+    margin: var(--s2) auto 0;
+    border-radius: 2px;
+    background: var(--rule-strong);
+}
+
+.panel-header {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: var(--touch);
+    padding: var(--s2) var(--s3);
+    border-bottom: 1px solid var(--rule);
+    background: transparent;
+}
+
+.panel-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 0;
+    background: var(--accent);
+    box-shadow: none;
+}
+
+.panel-title {
+    flex: 1;
+    font-family: var(--font-display);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    color: var(--text-2);
+}
+
+.panel-header .btn-close-panel {
+    width: var(--touch);
+    height: var(--touch);
+    min-width: var(--touch);
+    border-radius: var(--r-sm);
+    background: transparent;
+    border: 1px solid var(--rule);
+    color: var(--text-2);
+    font-size: 15px;
+    line-height: 1;
+}
+
+.panel-header .btn-close-panel:active {
+    background: var(--raised);
+    color: var(--text);
+}
+
+.panel-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: var(--s2) var(--s3) var(--s4);
+    display: block;
+}
+
+/* ===== 8. SECTION (details.sec) =========================================== */
+
+.panel .sec,
+.sec {
+    border: 0;
+    border-top: 1px solid var(--rule);
+    border-radius: 0;
+    background: transparent;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    box-shadow: none;
+}
+
+.panel .sec[open],
+.sec[open] {
+    border-color: var(--rule);
+}
+
+.sec > summary,
+.sec-title {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: var(--touch);
+    padding: var(--s2) 0;
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text);
+    list-style: none;
+    cursor: pointer;
+}
+
+.sec > summary::-webkit-details-marker { display: none; }
+.sec-title::-webkit-details-marker { display: none; }
+
+.sec-title::before {
+    content: "";
+    width: 2px;
+    height: 12px;
+    border-radius: 0;
+    background: var(--accent);
+    box-shadow: none;
+    flex: none;
+}
+
+.sec > summary::after {
+    content: "+";
+    margin-left: auto;
+    font-family: var(--font-num);
+    font-size: 12px;
+    color: var(--text-3);
+}
+
+.sec[open] > summary::after {
+    content: "−";
+}
+
+.sec-title .hint-long {
+    font-family: var(--font-ui);
+    font-size: 10.5px;
+    font-weight: 400;
+    color: var(--text-3);
+    letter-spacing: 0;
+}
+
+/* ===== 9. KONTROL ========================================================= */
+
+button,
+.btn {
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+    background: var(--raised);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-sm);
+    min-height: 38px;
+    padding: 6px 10px;
+    letter-spacing: 0;
+    text-transform: none;
+    box-shadow: none;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.panel button,
+.panel .btn {
+    min-height: var(--touch);
+}
+
+button:active,
+.btn:active {
+    background: var(--raised-2);
+    border-color: var(--rule-strong);
+    transform: none;
+}
+
+button.on,
+button[aria-pressed="true"],
+.btn.on {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--text);
+}
+
+button:disabled,
+.btn:disabled,
+button[aria-disabled="true"] {
+    color: var(--text-3);
+    background: transparent;
+    border-color: var(--rule);
+    opacity: .7;
+    cursor: not-allowed;
+}
+
+button.primary,
+.btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+}
+
+input,
+select,
+textarea {
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    color: var(--text);
+    background: var(--sunken);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-sm);
+    min-height: 36px;
+    padding: 4px 8px;
+    box-shadow: none;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+    border-color: var(--accent);
+    outline: none;
+}
+
+input[type="range"] {
+    min-height: var(--touch);
+    background: transparent;
+    border: 0;
+    padding: 0;
+    accent-color: var(--accent);
+}
+
+input[type="checkbox"] {
+    min-height: 0;
+    accent-color: var(--accent);
+}
+
+.grid2,
+.grid3 {
+    gap: var(--s2);
+}
+
+.row,
+.trow {
+    gap: var(--s2);
+}
+
+.hint-long,
+.note,
+.meta {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-3);
+}
+
+/* ===== 10. WELCOME ======================================================== */
+
+.welcome-card {
+    background: var(--panel);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-xl);
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.welcome-kicker {
+    font-family: var(--font-num);
+    font-size: 10px;
+    letter-spacing: .04em;
+    color: var(--text-3);
+}
+
+.welcome-title {
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.wc-btn {
+    background: var(--raised);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-md);
+}
+
+.wc-btn.wc-primary {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+}
+
+.wc-ico {
+    background: var(--raised-2);
+    border-radius: var(--r-sm);
+    color: var(--text-2);
+}
+
+/* ===== 11. PANEL AI LOKAL ================================================= */
+
+.vtf-llm-sheet {
+    inset: 0;
+    padding: 0;
+    align-items: stretch;
+    justify-content: stretch;
+    background: var(--bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    z-index: 80;
+}
+
+.vtf-llm-card {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--panel);
+    box-shadow: none;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    animation: none;
+}
+
+.vtf-llm-card > header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    padding: var(--s3) var(--s4);
+    min-height: var(--top-h);
+    border-bottom: 1px solid var(--rule);
+    background: var(--panel);
+}
+
+.vtf-llm-card h3 {
+    font-family: var(--font-display);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.vtf-llm-card .sub {
+    font-family: var(--font-num);
+    font-size: 10.5px;
+    color: var(--text-3);
+}
+
+.vtf-llm-x {
+    width: var(--touch);
+    height: var(--touch);
+    min-width: var(--touch);
+    border-radius: var(--r-sm);
+    border: 1px solid var(--rule);
+    background: transparent;
+    color: var(--text-2);
+    font-size: 16px;
+}
+
+.vtf-llm-status {
+    flex: none;
+    border-bottom: 1px solid var(--rule);
+    background: var(--sunken);
+}
+
+.vtf-llm-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: var(--s3) var(--s4) var(--s6);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s4);
+}
+
+/* Baris pengaturan: label kiri, kontrol kanan — satu grid, tidak bertumpuk. */
+.vtf-llm-body > * {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.vtf-llm-sec {
+    border: 1px solid var(--rule);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    padding: var(--s3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s3);
+}
+
+.vtf-llm-sec > h4,
+.vtf-llm-sec > .h4 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .1em;
+    color: var(--text-3);
+    text-transform: uppercase;
+}
+
+.vtf-chip,
+.tag {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    font-family: var(--font-num);
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: var(--r-xs);
+    border: 1px solid var(--rule);
+    background: var(--sunken);
+    color: var(--text-2);
+}
+
+.vtf-seg {
+    display: inline-flex;
+    border: 1px solid var(--rule);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    overflow: hidden;
+}
+
+.vtf-seg-b {
+    min-height: 34px;
+    padding: 4px 10px;
+    border: 0;
+    border-right: 1px solid var(--rule);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 11.5px;
+}
+
+.vtf-seg-b:last-child { border-right: 0; }
+
+.vtf-seg-b.on {
+    background: var(--raised-2);
+    color: var(--text);
+}
+
+/* Switch: kotak, bukan pil. */
+.vtf-switch .track {
+    width: 40px;
+    height: 22px;
+    border-radius: var(--r-xs);
+    background: var(--sunken);
+    border: 1px solid var(--rule);
+}
+
+.vtf-switch .track i {
+    width: 16px;
+    height: 16px;
+    border-radius: 2px;
+    background: var(--text-3);
+    top: 2px;
+    left: 2px;
+}
+
+.vtf-switch input:checked + .track {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+}
+
+.vtf-switch input:checked + .track i {
+    background: var(--accent);
+    transform: translateX(18px);
+}
+
+.vtf-llm-out {
+    font-family: var(--font-num);
+    font-size: 11px;
+    background: var(--sunken);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-sm);
+    padding: var(--s2);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 240px;
+    overflow-y: auto;
+}
+
+.vtf-probe-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s2);
+    padding: var(--s2) 0;
+    border-bottom: 1px solid var(--rule);
+    font-size: 11.5px;
+}
+
+/* ===== 12. CHAT =========================================================== */
+
+#vtfChat {
+    left: var(--s2);
+    right: var(--s2);
+    bottom: calc(var(--dock-h) + var(--s2) + var(--safe-b));
+    width: auto;
+    max-width: 560px;
+    height: min(62vh, 520px);
+    margin: 0 auto;
+    background: var(--panel);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-xl);
+    box-shadow: none;
+    z-index: 78;
+    animation: none;
+}
+
+.vtf-chat-head {
+    gap: var(--s2);
+    padding: var(--s2) var(--s2) var(--s2) var(--s3);
+    min-height: var(--touch);
+    background: transparent;
+    border-bottom: 1px solid var(--rule);
+}
+
+.vtf-chat-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--r-sm);
+    background: var(--raised-2);
+    border: 1px solid var(--rule);
+    font-family: var(--font-num);
+    font-size: 10px;
+    color: var(--text-2);
+    box-shadow: none;
+}
+
+.vtf-chat-title b {
+    font-family: var(--font-display);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.vtf-chat-title small {
+    font-family: var(--font-num);
+    font-size: 9.5px;
+    color: var(--text-3);
+}
+
+.vtf-chat-btn {
+    width: var(--touch);
+    height: var(--touch);
+    border-radius: var(--r-sm);
+    background: transparent;
+    border: 1px solid var(--rule);
+    color: var(--text-2);
+}
+
+.vtf-chat-log {
+    padding: var(--s3);
+    gap: var(--s2);
+    min-height: 0;
+}
+
+.vtf-msg {
+    max-width: 92%;
+    padding: var(--s2) var(--s3);
+    border-radius: var(--r-md);
+    font-size: 12.5px;
+    background: var(--raised);
+    border: 1px solid var(--rule);
+    animation: none;
+}
+
+.vtf-msg.user {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+}
+
+/* Blok berpikir (<think>) — collapsible, default tertutup. */
+.vtf-think {
+    border: 1px solid var(--rule);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    margin: var(--s1) 0;
+    font-size: 11.5px;
+}
+
+.vtf-think > summary {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: 36px;
+    padding: 0 var(--s2);
+    font-family: var(--font-num);
+    font-size: 10.5px;
+    color: var(--text-3);
+    cursor: pointer;
+    list-style: none;
+}
+
+.vtf-think > summary::-webkit-details-marker { display: none; }
+
+.vtf-think > summary::after {
+    content: "+";
+    margin-left: auto;
+    color: var(--text-3);
+}
+
+.vtf-think[open] > summary::after { content: "−"; }
+
+.vtf-think-body {
+    padding: var(--s2);
+    border-top: 1px solid var(--rule);
+    color: var(--text-2);
+    font-size: 11.5px;
+    line-height: 1.5;
+    max-height: 180px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* ===== 13. PALETTE / TOAST / SHEET UMUM ================================== */
+
+#vtfPalette,
+.vtf-palette {
+    background: var(--panel);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-lg);
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.vtf-toast {
+    background: var(--raised-2);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-sm);
+    color: var(--text);
+    font-size: 12px;
+    padding: var(--s2) var(--s3);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
+    animation: none;
+}
+
+.vtf-flyout,
+.vtf-flyout-overlay {
+    background: var(--panel);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-lg);
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/* ===== 14. KOMPONEN BARU ================================================= */
+
+/* Baris fitur (dipakai panel Menu & Inspector tambahan) */
+.frow {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: var(--touch);
+    padding: var(--s1) 0;
+    border-bottom: 1px solid var(--rule);
+}
+
+.frow:last-child { border-bottom: 0; }
+
+.frow .fl {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.frow .fl b {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.frow .fl small {
+    display: block;
+    font-size: 10.5px;
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.frow button {
+    flex: none;
+    min-height: 36px;
+    min-width: 44px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+}
+
+.frow button.soon {
+    color: var(--text-3);
+    border-style: dashed;
+}
+
+.frow .val {
+    font-family: var(--font-num);
+    font-size: 11px;
+    color: var(--text-2);
+    text-align: right;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* Blok angka inspector */
+.inum {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s2);
+}
+
+.inum label {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 10px;
+    color: var(--text-3);
+    min-width: 0;
+}
+
+.inum input {
+    font-family: var(--font-num);
+    font-size: 11.5px;
+    width: 100%;
+    min-width: 0;
+    min-height: 34px;
+}
+
+.sec-body {
+    padding: 0 0 var(--s3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+}
+
+.sec-body .grid2,
+.sec-body .grid3 {
+    display: grid;
+    gap: var(--s2);
+}
+
+.sec-body .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sec-body .grid3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* ===== 15. RESPONSIF ===================================================== */
+
+@media (max-width: 419px) {
+    /* Enam tombol toolbar + label butuh ruang; teks merek disembunyikan dulu,
+       logo tetap ada supaya identitas tidak hilang. */
+    .brand-text { display: none; }
+    .tb { width: 44px; min-width: 44px; }
+}
+
+@media (min-width: 720px) {
+    .panel {
+        right: auto;
+        left: var(--s4);
+        width: 360px;
+        margin: 0;
+        max-height: min(78vh, 720px);
+    }
+    .panel.right {
+        left: auto;
+        right: var(--s4);
+    }
+    .dock {
+        left: 50%;
+        right: auto;
+        transform: translateX(-50%);
+        width: auto;
+        min-width: 420px;
+    }
+    .dock-item { min-width: 74px; }
+    #vtfChat {
+        left: auto;
+        right: var(--s4);
+        margin: 0;
+        width: 380px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: .001ms !important;
+        transition-duration: .001ms !important;
+    }
+}
+
+/* ===== 16. PENJAGA NORMATIF ==============================================
+   Aturan lama di style.css/ai.css memakai gradient, glow, dan radius besar
+   dengan spesifisitas tinggi (beberapa memakai !important). Blok ini yang
+   menahan bahasa visual lama supaya tidak hidup kembali — satu tempat untuk
+   seluruh aplikasi, bukan tambalan per komponen. */
+
+/* 16.1 Slider: track rata 2px, thumb persegi, tanpa glow. */
+input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    height: 28px;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+    height: 2px;
+    border-radius: 1px !important;
+    background: var(--rule-strong) !important;
+    box-shadow: none !important;
+}
+input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: -7px;
+    border-radius: 3px !important;
+    background: var(--text-2) !important;
+    border: 1px solid var(--rule-strong) !important;
+    box-shadow: none !important;
+}
+input[type="range"]:active::-webkit-slider-thumb {
+    background: var(--accent) !important;
+    box-shadow: none !important;
+}
+
+/* 16.2 Judul section: bukan KAPITAL ber-tracking. */
+.panel .sec-title,
+.panel .sec > summary {
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    font-family: var(--font-display) !important;
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+    color: var(--text) !important;
+    background: transparent !important;
+    border: 0 !important;
+    padding: var(--s2) 0 !important;
+    margin: 0 !important;
+    min-height: var(--touch);
+}
+
+.panel .sec,
+.panel .sec[open] {
+    background: transparent !important;
+    border: 0 !important;
+    border-top: 1px solid var(--rule) !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    overflow: visible !important;
+}
+
+/* 16.3 Tombol di panel: tidak ada gradient, tidak ada glow, radius kecil. */
+.panel button,
+.panel .btn,
+.dock-item,
+.tb,
+.vtf-seg-b,
+.vtf-chip,
+.tag,
+.wc-btn {
+    border-radius: var(--r-sm) !important;
+    box-shadow: none !important;
+}
+
+.panel button,
+.panel .btn {
+    background-image: none !important;
+    background-color: var(--raised) !important;
+    border: 1px solid var(--rule) !important;
+    color: var(--text) !important;
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    font-weight: 500 !important;
+}
+
+.panel button.on,
+.panel button[aria-pressed="true"],
+.panel button.active,
+.panel [data-mode].on,
+.vtf-seg-b.on {
+    background-color: var(--accent-soft) !important;
+    background-image: none !important;
+    border-color: var(--accent) !important;
+    color: var(--text) !important;
+    box-shadow: none !important;
+}
+
+.panel button:disabled {
+    background-color: transparent !important;
+    color: var(--text-3) !important;
+    border-style: dashed !important;
+}
+
+/* 16.4 Input angka: satu bahasa, monospasi untuk nilai numerik. */
+.panel input[type="number"],
+.panel input[type="text"],
+.panel select {
+    background-color: var(--sunken) !important;
+    border: 1px solid var(--rule) !important;
+    border-radius: var(--r-sm) !important;
+    box-shadow: none !important;
+    min-height: 38px;
+    color: var(--text) !important;
+}
+
+.panel input[type="number"] {
+    font-family: var(--font-num);
+}
+
+/* 16.5 Dock/panel header/toolbar: satu permukaan datar. */
+.dock,
+.panel,
+#vtfChat,
+.vtf-llm-card,
+.vtf-llm-sheet,
+.welcome-card,
+.vtf-flyout,
+.vtf-flyout-overlay,
+#vtfPalette,
+.vtf-palette {
+    background-image: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+.dock,
+.panel,
+#vtfChat,
+.vtf-llm-card {
+    box-shadow: none !important;
+}
+
+.panel-title {
+    text-transform: none !important;
+    letter-spacing: .04em !important;
+    font-size: 11px !important;
+    color: var(--text-3) !important;
+}
+
+/* 16.6 Chip readout: angka monospasi, tanpa latar berwarna. */
+.vtf-readout,
+.trow > span,
+.slider b {
+    background: transparent !important;
+    border: 0 !important;
+    color: var(--text-3) !important;
+    border-radius: var(--r-xs) !important;
+    font-family: var(--font-num) !important;
+    font-size: 11px !important;
+}
+
+/* 16.7 Toast: dari bawah ke atas, menumpuk ke bawah dari header. Tidak ada lagi
+   tabrakan dengan dock/panel karena keduanya hidup di paruh bawah layar. */
+#vtfToastHost {
+    top: calc(var(--top-h) + var(--safe-t) + 34px);
+    bottom: auto;
+    gap: var(--s2);
+    width: min(92vw, 420px);
+}
+.vtf-toast {
+    max-width: calc(100vw - 32px);
+    background: var(--raised-2);
+    border-radius: var(--r-sm) !important;
+    animation: none !important;
+}
+
+/* 16.8 Radius maksimum 12px untuk seluruh komponen kaca/panel. */
+.panel,
+.vtf-llm-card,
+#vtfChat,
+#vtfPalette,
+.welcome-card,
+.vtf-flyout,
+.dock {
+    border-radius: var(--r-xl) !important;
+}
+.vtf-flyout-overlay { border-radius: var(--r-xl) !important; }
+
+/* 16.9 Panel AI: tombol dan label memakai bahasa yang sama dengan panel lain.
+   `style.css` menata `.vtf-llm-card button` dengan gradient ungu dan !important,
+   jadi aturan penawar harus sama-sama !important. */
+.vtf-llm-card button,
+.vtf-llm-card .btns button,
+.vtf-llm-body button {
+    background-image: none !important;
+    background-color: var(--raised) !important;
+    border: 1px solid var(--rule) !important;
+    border-radius: var(--r-sm) !important;
+    color: var(--text) !important;
+    box-shadow: none !important;
+    font-weight: 500 !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
+    padding: 0 var(--s3) !important;
+}
+
+.vtf-llm-card button:hover { background-color: var(--raised-2) !important; }
+
+.vtf-llm-card button.primary,
+.vtf-llm-body button.primary {
+    background-color: var(--accent) !important;
+    border-color: var(--accent) !important;
+    color: var(--accent-ink) !important;
+    font-weight: 600 !important;
+}
+
+.vtf-llm-card button.ghost,
+.vtf-llm-body button.ghost {
+    background-color: transparent !important;
+    color: var(--text-2) !important;
+}
+
+.vtf-llm-sec h4,
+.vtf-llm-body h4 {
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    font-family: var(--font-display) !important;
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+    color: var(--text-2) !important;
+}
+
+.vtf-llm-status .dot,
+.vtf-probe-row .dot {
+    width: 6px !important;
+    height: 6px !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+}
+
+/* Emoji di judul panel AI diganti penanda teks (lihat ai_models_ui.js). */
+.vtf-llm-sec .h-ico {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: var(--s2);
+    background: var(--accent);
+    vertical-align: middle;
+}
+
+/* 16.10 Bagian di dalam panel AI: garis pemisah, bukan kartu di dalam kartu. */
+.vtf-llm-sec {
+    background: transparent !important;
+    border: 0 !important;
+    border-top: 1px solid var(--rule) !important;
+    border-radius: 0 !important;
+    padding: var(--s3) 0 !important;
+    gap: var(--s3);
+}
+
+.vtf-llm-sec:first-child { border-top: 0 !important; padding-top: 0 !important; }
+
+.vtf-llm-body .hd {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    justify-content: space-between;
+}
+
+.vtf-llm-body .hd h4 { margin: 0; }
+
+.vtf-switch .track,
+.vtf-switch input:checked + .track {
+    border-radius: var(--r-xs) !important;
+}
+
+/* 16.11 Chat: ikon garis, input & kirim satu bahasa. */
+.vtf-chat-btn svg,
+.vtf-chat-send svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.vtf-chat-send {
+    background-image: none !important;
+    background-color: var(--accent) !important;
+    border: 1px solid var(--accent) !important;
+    border-radius: var(--r-sm) !important;
+    color: var(--accent-ink) !important;
+    width: 44px !important;
+    height: 44px !important;
+    min-width: 44px !important;
+    box-shadow: none !important;
+}
+
+.vtf-chat-send:disabled {
+    background-color: var(--raised) !important;
+    border-color: var(--rule) !important;
+    color: var(--text-3) !important;
+}
+
+.vtf-chat-foot {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--s2);
+    padding: var(--s2) var(--s3) var(--s3);
+    border-top: 1px solid var(--rule);
+}
+
+.vtf-chat-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    min-height: 44px;
+    max-height: 96px;
+    padding: var(--s2) var(--s3);
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    color: var(--text);
+    background: var(--sunken);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-sm);
+    resize: none;
+}
+
+.vtf-chat-input:focus {
+    border-color: var(--accent);
+    outline: none;
+}
+
+.vtf-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1);
+    padding: 0 var(--s3) var(--s2);
+}
+
+.vtf-chip {
+    background: transparent !important;
+    border: 1px solid var(--rule) !important;
+    color: var(--text-2) !important;
+    font-family: var(--font-ui) !important;
+    font-size: 11px !important;
+    min-height: 32px !important;
+    padding: 0 var(--s2) !important;
+}
+
+.vtf-chip:active {
+    border-color: var(--accent) !important;
+    color: var(--text) !important;
+}
+
+.vtf-chat-avatar {
+    font-family: var(--font-num);
+}
+
+/* 16.12 Tombol mode berpikir di header chat. */
+.vtf-think-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 var(--s2) !important;
+    border: 1px solid var(--rule) !important;
+    border-radius: var(--r-sm) !important;
+    background: transparent !important;
+    color: var(--text-2) !important;
+    font-family: var(--font-num) !important;
+    font-size: 10px !important;
+    line-height: 1.1;
+    flex-direction: column;
+    justify-content: center;
+}
+
+.vtf-think-btn .k {
+    color: var(--text-3);
+    font-size: 9px;
+}
+
+.vtf-think-btn .v {
+    color: var(--text);
+    font-size: 10.5px;
+}
+
+.vtf-think-btn.on {
+    border-color: var(--accent) !important;
+    color: var(--accent) !important;
+}
+
+.vtf-think-btn.on .v { color: var(--accent); }
+
+.vtf-chat-head {
+    gap: var(--s1);
+}
+
+.vtf-think > summary .t {
+    font-family: var(--font-num);
+    font-size: 10px;
+    color: var(--text-3);
+    margin-left: var(--s1);
+}
+
+/* 16.13 Chip & pesan sistem chat: satu radius, satu warna. */
+.vtf-chips { align-items: center; }
+
+.vtf-chip,
+.vtf-chips button {
+    border-radius: var(--r-sm) !important;
+    background: transparent !important;
+    border: 1px solid var(--rule) !important;
+    color: var(--text-2) !important;
+    font-weight: 500 !important;
+}
+
+.vtf-msg.sys,
+.vtf-msg.system {
+    max-width: 100%;
+    background: transparent !important;
+    border: 0 !important;
+    border-left: 2px solid var(--rule-strong);
+    border-radius: 0 !important;
+    color: var(--text-3) !important;
+    font-family: var(--font-num);
+    font-size: 10.5px;
+    padding: 2px var(--s2);
+    align-self: flex-start;
+}
+
+.vtf-chat-title small {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+}
+
+/* ===== 17. <details> YANG BENAR-BENAR TERTUTUP =============================
+   Chromium menyembunyikan isi <details> lewat slot internal. Begitu isi itu
+   diberi `display` sendiri (flex/grid/block) oleh stylesheet kita, aturan itu
+   kalah dan isi tetap terlukis walau atribut `open` tidak ada — kotak pikir
+   "tertutup" tetap setinggi 50px dan section panel terlihat kosong-menggantung.
+   Aturan eksplisit di bawah mengembalikan perilaku collapse. */
+details:not([open]) > *:not(summary) {
+    display: none !important;
+}
+
+details > summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+    display: none;
+}
