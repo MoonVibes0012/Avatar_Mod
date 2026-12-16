@@ -76,10 +76,14 @@
         root.innerHTML = [
             '<div class="vtf-chat-head" data-drag="1">',
             '  <div class="vtf-chat-avatar">AI</div>',
-            '  <div class="vtf-chat-title"><b>Forge AI</b><small id="vtfAiEngine">lokal · offline</small></div>',
-            '  <button type="button" class="vtf-chat-btn" data-act="min" title="Perkecil">–</button>',
-            '  <button type="button" class="vtf-chat-btn" data-act="clear" title="Bersihkan">⌫</button>',
-            '  <button type="button" class="vtf-chat-btn" data-act="close" title="Tutup">✕</button>',
+            '  <div class="vtf-chat-title"><b>Forge AI</b><small id="vtfAiEngine">lokal, offline</small></div>',
+            '  <button type="button" class="vtf-think-btn" id="vtfThinkBtn" data-tip="Mode berpikir: Off, Auto, Always" aria-label="Mode berpikir"><span class="k">Think</span><span class="v" id="vtfThinkVal">Auto</span></button>',
+            '  <button type="button" class="vtf-chat-btn" data-act="min" data-tip="Perkecil jendela chat" aria-label="Perkecil">' +
+            '    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>',
+            '  <button type="button" class="vtf-chat-btn" data-act="clear" data-tip="Bersihkan riwayat chat" aria-label="Bersihkan">' +
+            '    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7v13h12V7"/></svg></button>',
+            '  <button type="button" class="vtf-chat-btn" data-act="close" data-tip="Tutup chat" aria-label="Tutup">' +
+            '    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>',
             '</div>',
             '<div class="vtf-chat-log" id="vtfChatLog"></div>',
             '<div class="vtf-chips" id="vtfChatChips">',
@@ -91,9 +95,10 @@
             '</div>',
             '<div class="vtf-chat-foot">',
             '  <textarea class="vtf-chat-input" id="vtfChatInput" rows="1" placeholder="Perintah… mis. buat 3 box biru"></textarea>',
-            '  <button type="button" class="vtf-chat-send" id="vtfChatSend" title="Kirim">➤</button>',
+            '  <button type="button" class="vtf-chat-send" id="vtfChatSend" data-tip="Kirim perintah" aria-label="Kirim">' +
+            '    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></button>',
             '</div>',
-            '<div class="vtf-resize" data-resize="1" title="Ubah ukuran"></div>'
+            '<div class="vtf-resize" data-resize="1" aria-hidden="true"></div>'
         ].join('');
 
         document.body.appendChild(root);
@@ -103,7 +108,10 @@
         headEl = root.querySelector('.vtf-chat-head');
 
         var engineEl = document.getElementById('vtfAiEngine');
-        if (engineEl && window.VtfLocalAi) engineEl.textContent = 'lokal · ' + window.VtfLocalAi.providerLabel();
+        if (engineEl && window.VtfLocalAi) {
+            var lbl = String(window.VtfLocalAi.providerLabel() || 'NLU');
+            engineEl.textContent = lbl;
+        }
 
         bindHeader();
         bindResize();
@@ -111,12 +119,18 @@
         bindChips();
         loadGeom();
         applyGeom();
+        bindThinking();
+        applyLanguage();
         seed();
     }
 
     function seed() {
-        addBot('Halo! Saya Forge AI, berjalan penuh di perangkat ini — tanpa server dan tanpa internet.\n\nSaya bisa membuat objek, mengatur warna dan transformasi, memindai morph, mengubah ekspresi, sampai mengekspor berkas.');
-        addSys('Transport: MCP in-process · Engine: ' + (window.VtfLocalAi ? window.VtfLocalAi.providerLabel() : 'NLU'));
+        var en = currentLang() === 'en';
+        addBot(en
+            ? 'Hello. I am Forge AI, running fully on this device, no server and no internet.\n\nI can create objects, set colour and transform, scan morphs, change expressions, and export files.'
+            : 'Halo. Saya Forge AI, berjalan penuh di perangkat ini, tanpa server dan tanpa internet.\n\nSaya bisa membuat objek, mengatur warna dan transformasi, memindai morph, mengubah ekspresi, sampai mengekspor berkas.');
+        addSys((en ? 'Transport MCP in-process. Engine ' : 'Transport MCP in-process. Engine ') +
+            (window.VtfLocalAi ? window.VtfLocalAi.providerLabel() : 'NLU') + '.');
     }
 
     // ------------------------------------------------------------- messages
@@ -145,14 +159,19 @@
         if (!text || !String(text).trim()) return null;
         var d = document.createElement('details');
         d.className = 'vtf-think';
+        // Default TERTUTUP: jawaban utama harus tetap fokus. Token dihitung
+        // kasar (4 karakter ~ 1 token) karena UI tidak menerima angka dari
+        // backend saat streaming.
+        var body = String(text).trim();
+        var approx = meta && meta.tokens ? meta.tokens : Math.max(1, Math.round(body.length / 4));
         var tags = [];
         if (meta && meta.mode) tags.push(meta.mode === 'always' ? 'dipaksa' : 'otomatis');
-        if (meta && meta.tokens) tags.push(meta.tokens + ' token');
-        if (meta && meta.retried) tags.push('percobaan ke-' + meta.retried);
+        tags.push(approx + ' token');
+        if (meta && meta.retried) tags.push('percobaan ' + meta.retried);
         var esc = window.escapeHtml || function (s) { return String(s); };
-        d.innerHTML = '<summary>🧠 Proses Berpikir' +
-            (tags.length ? ' <span class="t">' + esc(tags.join(' · ')) + '</span>' : '') +
-            '</summary><pre>' + esc(String(text).trim()) + '</pre>';
+        d.innerHTML = '<summary>Proses berpikir' +
+            (tags.length ? ' <span class="t">' + esc(tags.join(', ')) + '</span>' : '') +
+            '</summary><div class="vtf-think-body">' + esc(body) + '</div>';
         logEl.appendChild(d);
         scrollDown();
         return d;
@@ -180,6 +199,87 @@
             typingEl.remove();
             typingEl = null;
         }
+    }
+
+
+    // ---------------------------------------------------------- thinking UI
+    // Tombol "Think Auto" di header adalah saklar cepat untuk mode berpikir.
+    // Nilainya disimpan oleh ai_models_ui (localStorage) supaya panel Pengaturan
+    // dan chat tidak pernah berbeda pendapat.
+    var THINK_MODES = ['off', 'auto', 'always'];
+    var THINK_LABEL = { off: 'Off', auto: 'Auto', always: 'Always' };
+
+    function currentThinkMode() {
+        if (window.VtfAiModels && typeof window.VtfAiModels.guard === 'function') {
+            var g = window.VtfAiModels.guard();
+            if (g && THINK_MODES.indexOf(g.thinking) >= 0) return g.thinking;
+        }
+        return 'auto';
+    }
+
+    function paintThink(mode) {
+        var v = document.getElementById('vtfThinkVal');
+        var btn = document.getElementById('vtfThinkBtn');
+        if (v) v.textContent = THINK_LABEL[mode] || 'Auto';
+        if (btn) {
+            btn.classList.toggle('on', mode === 'always');
+            btn.setAttribute('aria-pressed', mode === 'always' ? 'true' : 'false');
+            btn.setAttribute('data-tip', 'Mode berpikir: ' + (THINK_LABEL[mode] || 'Auto') +
+                '. Ketuk untuk ganti Off / Auto / Always.');
+        }
+    }
+
+    function bindThinking() {
+        var btn = document.getElementById('vtfThinkBtn');
+        paintThink(currentThinkMode());
+        if (!btn) return;
+        btn.addEventListener('click', function () {
+            var now = currentThinkMode();
+            var next = THINK_MODES[(THINK_MODES.indexOf(now) + 1) % THINK_MODES.length];
+            if (window.VtfAiModels && typeof window.VtfAiModels.setGuard === 'function') {
+                window.VtfAiModels.setGuard('thinking', next);
+            }
+            paintThink(next);
+            addSys('Mode berpikir: ' + THINK_LABEL[next] + '.');
+        });
+        document.addEventListener('vtf:thinking', function (e) {
+            var m = e && e.detail && e.detail.mode;
+            if (THINK_MODES.indexOf(m) >= 0) paintThink(m);
+        });
+    }
+
+    // ---------------------------------------------------------- language UI
+    function currentLang() {
+        if (window.VtfAiModels && typeof window.VtfAiModels.guard === 'function') {
+            var g = window.VtfAiModels.guard();
+            if (g && g.lang) return g.lang === 'en' ? 'en' : 'id';
+        }
+        return 'id';
+    }
+
+    function applyLanguage(lang) {
+        var l = lang || currentLang();
+        if (l !== 'en' && l !== 'id') l = 'id';
+        var input = document.getElementById('vtfChatInput');
+        if (input) {
+            input.setAttribute('placeholder', l === 'en'
+                ? 'Command, e.g. add three blue boxes'
+                : 'Perintah, mis. buat 3 box biru');
+        }
+        var chips = root ? root.querySelectorAll('[data-q]') : [];
+        var labels = l === 'en'
+            ? ['Avatar', 'Red box', 'Expression', 'Check project', 'Export']
+            : ['Avatar', 'Box merah', 'Ekspresi', 'Cek proyek', 'Ekspor'];
+        chips.forEach(function (b, i) { if (labels[i]) b.textContent = labels[i]; });
+        if (root) root.setAttribute('data-lang', l);
+        return l;
+    }
+
+    function setLanguage(lang) {
+        if (window.VtfAiModels && typeof window.VtfAiModels.setGuard === 'function') {
+            window.VtfAiModels.setGuard('lang', lang === 'en' ? 'en' : 'id');
+        }
+        applyLanguage(lang);
     }
 
     // --------------------------------------------------------------- actions
@@ -355,7 +455,14 @@
         if (!root || root.classList.contains('vtf-hidden')) open(); else close();
     }
 
-    window.VtfChat = { open: open, close: close, toggle: toggle, send: send, isOpen: function () { return !!root && !root.classList.contains('vtf-hidden'); } };
+    window.VtfChat = {
+        open: open, close: close, toggle: toggle, send: send,
+        isOpen: function () { return !!root && !root.classList.contains('vtf-hidden'); },
+        applyLanguage: applyLanguage, setLanguage: setLanguage,
+        language: currentLang, thinkMode: currentThinkMode,
+        // Dipakai local_ai saat model mengirim blok <think>, dan oleh test UI.
+        renderThink: addThink
+    };
 
     window.addEventListener('resize', function () { if (root && !root.classList.contains('vtf-hidden')) applyGeom(); });
     // Keyboard Android / URL bar: visualViewport berubah tanpa event resize.

@@ -291,6 +291,18 @@
     // Prompt untuk provider LLM: minta keluaran JSON tool-call (format MCP).
     // Sejak 2.1.1 prompt ini hanya dipakai sebagai cadangan; jalur utama
     // memakai ToolCallEngine yang menyuntikkan skema + GBNF grammar.
+    /** Bahasa jawaban dari preferensi AI (id | en). Default Indonesia. */
+    function answerLanguage() {
+        var prefs = guardPrefs();
+        return prefs && prefs.lang === 'en' ? 'en' : 'id';
+    }
+
+    function languageRule() {
+        return answerLanguage() === 'en'
+            ? ' Reply in English, short and direct; keep tool names unchanged.'
+            : ' Bahasa balasan: Indonesia singkat.';
+    }
+
     function systemPrompt() {
         var names = (window.VtfMcp ? window.VtfMcp.listTools() : []).map(function (t) { return t.name; }).join(', ');
         var skillBlock = (window.VtfSkills && window.VtfSkills.promptBlock)
@@ -298,7 +310,7 @@
             : '';
         return 'Kamu asisten editor avatar offline. Balas HANYA JSON: {"reply":"...","calls":[{"name":"tool","args":{}}]}. ' +
             'Tool yang tersedia: ' + names + '.' + skillBlock +
-            ' Jangan mengarang tool. Bahasa balasan: Indonesia singkat.';
+            ' Jangan mengarang tool.' + languageRule();
     }
 
     // ------------------------------------------------------------ guardrails
@@ -524,6 +536,7 @@
         },
         resetBreaker: function () { if (breaker) breaker.reset(); },
         askLlm: askLlm,
+        answerLanguage: answerLanguage,
         clear: function () { history = []; }
     };
 
