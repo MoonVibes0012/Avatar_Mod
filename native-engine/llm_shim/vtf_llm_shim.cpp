@@ -677,14 +677,23 @@ static struct llama_sampler *make_sampler_inner(vtf_llm *h, const vtf_sampler_cf
     // punya peluang dipilih. Urutan ini penting — kalau penalty/top-k berjalan
     // lebih dulu, token "haram" bisa lolos lewat kandidat yang sempit.
     if (c->grammar && *c->grammar) {
-        if (getenv("VTF_NATIVE_GRAMMAR")) {
-            struct llama_sampler *g = llama_sampler_init_grammar(h->vocab, c->grammar, "root");
-            if (g) llama_sampler_chain_add(smpl, g);
+        // Grammar dari pemanggil WAJIB dipakai apa adanya. Sebelumnya shim
+        // diam-diam menggantinya dengan penjaga JSON bergaya `{"name":` kecuali
+        // env VTF_NATIVE_GRAMMAR diset — akibatnya grammar sah seperti
+        // `root ::= "atas" | "bawah"` tidak pernah berlaku dan audit GBNF
+        // melaporkan "tidak dipatuhi" padahal penyebabnya shim.
+        // Penjaga JSON kini hanya cadangan bila grammar gagal diinisialisasi.
+        struct llama_sampler *g = NULL;
+        if (!getenv("VTF_JSON_GUARD")) {
+            g = llama_sampler_init_grammar(h->vocab, c->grammar, "root");
+        }
+        if (g) {
+            llama_sampler_chain_add(smpl, g);
         } else {
             build_piece_table(h);
             if (h->piece_table) {
-                struct llama_sampler *g = make_json_guard(h->vocab, h->piece_table, "{\"name\":");
-                if (g) llama_sampler_chain_add(smpl, g);
+                struct llama_sampler *jg = make_json_guard(h->vocab, h->piece_table, "{\"name\":");
+                if (jg) llama_sampler_chain_add(smpl, jg);
             }
         }
     }
