@@ -1,0 +1,422 @@
+//! ============================================================================
+//! STREAMING — opsi generasi, pembatalan, stop sequence, pemisah <think>
+//! ============================================================================
+//! Semua tipe di sini murni (tanpa FFI) supaya bisa diuji di mesin tanpa
+//! llama.cpp. `context.rs` yang memanggil shim C, `streaming` yang menentukan
+//! *apa* yang dikirim ke pemanggil.
+
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
+use super::metrics::Metrics;
+use super::sampling::SamplerConfig;
+
+/// Batas aman: stop sequence lebih panjang dari ini tidak pernah cocok karena
+/// tokenizer memecah teks jauh lebih halus.
+pub const MAX_STOP_LEN: usize = 64;
+
+/// Flag pembatalan lintas-thread.
+///
+/// Dipegang `Arc<AtomicI32>` karena shim C membaca pointer `int32_t` biasa
+/// setiap token (tanpa memanggil balik ke Rust). Karena itu nilainya i32, bukan
+/// AtomicBool: layout-nya dijamin sama dengan `int32_t` di C.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken {
+    flag: Arc<AtomicI32>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self { flag: Arc::new(AtomicI32::new(0)) }
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(1, Ordering::SeqCst);
+    }
+
+    pub fn reset(&self) {
+        self.flag.store(0, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst) != 0
+    }
+
+    /// Pointer yang diteruskan ke C. Hidup selama `self` (dan clone `Arc`)
+    /// masih ada — pemanggil wajib menjamin itu, dan `Session::generate`
+    /// memang memegang `&self`.
+    pub fn as_ptr(&self) -> *const i32 {
+        self.flag.as_ptr() as *const i32
+    }
+}
+
+/// Opsi satu panggilan generasi (di luar konfigurasi model).
+#[derive(Debug, Clone)]
+pub struct GenOptions {
+    pub max_tokens: u32,
+    pub sampler: SamplerConfig,
+    /// GBNF; `None` = tanpa batasan.
+    pub grammar: Option<String>,
+    pub stops: Vec<String>,
+    /// Lanjutkan KV cache dari panggilan sebelumnya bila prefix sama.
+    pub reuse_kv: bool,
+    /// Batas keras keluaran (byte) supaya UI tidak kebanjiran teks.
+    pub max_output_bytes: usize,
+}
+
+impl Default for GenOptions {
+    fn default() -> Self {
+        Self {
+            max_tokens: 256,
+            sampler: SamplerConfig::default(),
+            grammar: None,
+            stops: Vec::new(),
+            reuse_kv: true,
+            max_output_bytes: 32 * 1024,
+        }
+    }
+}
+
+impl GenOptions {
+    pub fn validate(&mut self) -> Result<(), String> {
+        self.max_tokens = self.max_tokens.clamp(1, 2048);
+        self.max_output_bytes = if self.max_output_bytes == 0 { 8 * 1024 } else { self.max_output_bytes.min(256 * 1024) };
+        self.sampler.validate();
+        if self.stops.len() > 16 {
+            self.stops.truncate(16);
+        }
+        // Buang stop kosong / kebesaran: tidak akan pernah cocok dan hanya
+        // memperlambat pencarian di shim.
+        self.stops.retain(|s| !s.is_empty() && s.len() <= MAX_STOP_LEN);
+        if let Some(g) = &self.grammar {
+            let clean = super::grammar::sanitize(g);
+            match super::grammar::validate(&clean) {
+                Ok(()) => self.grammar = Some(clean),
+                // Grammar rusak lebih berbahaya daripada tanpa grammar:
+                // model akan dinilai "gagal format" padahal penyebabnya kita.
+                Err(_) => self.grammar = None,
+            }
+        }
+        Ok(())
+    }
+
+    /// Stop sequence dipadatkan jadi `a|b|c` (pemisah `|` dipilih karena
+    /// newline tidak aman melewati FFI). `|` di dalam pola dibuang.
+    pub fn stops_packed(&self) -> Option<String> {
+        if self.stops.is_empty() {
+            return None;
+        }
+        let joined = self
+            .stops
+            .iter()
+            .map(|s| s.replace('|', ""))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("|");
+        if joined.is_empty() {
+            None
+        } else {
+            Some(joined)
+        }
+    }
+}
+
+/// Hasil satu panggilan generasi.
+#[derive(Debug, Clone, Default)]
+pub struct GenOutcome {
+    pub text: String,
+    pub thought: String,
+    pub metrics: Metrics,
+    pub cancelled: bool,
+    pub finish: FinishReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FinishReason {
+    #[default]
+    Stop,
+    Length,
+    Cancelled,
+    Filter,
+}
+
+impl FinishReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FinishReason::Stop => "stop",
+            FinishReason::Length => "length",
+            FinishReason::Cancelled => "cancelled",
+            FinishReason::Filter => "filter",
+        }
+    }
+}
+
+/// Potongan teks untuk UI: jawaban atau blok pikir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Segment {
+    Thought(String),
+    Answer(String),
+}
+
+impl Segment {
+    pub fn text(&self) -> &str {
+        match self {
+            Segment::Thought(s) | Segment::Answer(s) => s,
+        }
+    }
+
+    pub fn is_thought(&self) -> bool {
+        matches!(self, Segment::Thought(_))
+    }
+}
+
+/// Pemisah `<think>…</think>` yang tahan potongan token.
+///
+/// Model "reasoning" (dan instruksi Forced Thinking) menulis blok pikir di
+/// awal. Blok itu harus tampil di panel "Proses Berpikir", bukan di jawaban.
+/// Tantangannya: tag bisa terbelah antar potongan (`<thi` + `nk>`), jadi teks
+/// ditahan di buffer sampai tag dipastikan ada atau tidak.
+#[derive(Debug, Default)]
+pub struct ThinkSplitter {
+    mode: ThinkMode,
+    buf: String,
+    pub thought: String,
+    pub answer: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ThinkMode {
+    /// Belum tahu: menahan teks sampai `<think>` muncul atau teks lain pasti.
+    #[default]
+    Undecided,
+    Inside,
+    Outside,
+}
+
+const OPEN: &str = "<think>";
+const CLOSE: &str = "</think>";
+
+impl ThinkSplitter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Beri potongan token; kembalikan teks yang sudah pasti kategorinya.
+    pub fn push(&mut self, piece: &str) -> Vec<Segment> {
+        self.buf.push_str(piece);
+        let mut out = Vec::new();
+        loop {
+            match self.mode {
+                ThinkMode::Undecided => {
+                    let trimmed_start = self.buf.len() - self.buf.trim_start().len();
+                    if trimmed_start > 0 {
+                        let ws: String = self.buf.drain(..trimmed_start).collect();
+                        self.answer.push_str(&ws);
+                        out.push(Segment::Answer(ws));
+                        continue;
+                    }
+                    if self.buf.starts_with(OPEN) {
+                        self.buf.drain(..OPEN.len());
+                        self.mode = ThinkMode::Inside;
+                        continue;
+                    }
+                    if self.buf.len() < OPEN.len() && OPEN.starts_with(&self.buf) {
+                        break; // mungkin tag, tunggu potongan berikutnya
+                    }
+                    self.mode = ThinkMode::Outside;
+                }
+                ThinkMode::Inside => {
+                    if let Some(i) = self.buf.find(CLOSE) {
+                        let inner: String = self.buf.drain(..i + CLOSE.len()).collect();
+                        let text = inner[..inner.len() - CLOSE.len()].to_string();
+                        if !text.is_empty() {
+                            self.thought.push_str(&text);
+                            out.push(Segment::Thought(text));
+                        }
+                        self.mode = ThinkMode::Outside;
+                        continue;
+                    }
+                    // Tahan ekor sepanjang CLOSE-1 karakter (bisa jadi awal tag).
+                    let keep = CLOSE.len().saturating_sub(1);
+                    if self.buf.len() > keep {
+                        let cut = self.buf.len() - keep;
+                        let cut = floor_char_boundary(&self.buf, cut);
+                        let text: String = self.buf.drain(..cut).collect();
+                        if !text.is_empty() {
+                            self.thought.push_str(&text);
+                            out.push(Segment::Thought(text));
+                        }
+                    }
+                    break;
+                }
+                ThinkMode::Outside => {
+                    if self.buf.is_empty() {
+                        break;
+                    }
+                    let text = std::mem::take(&mut self.buf);
+                    self.answer.push_str(&text);
+                    out.push(Segment::Answer(text));
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Akhir generasi: keluarkan sisa buffer sesuai mode saat ini.
+    pub fn flush(&mut self) -> Vec<Segment> {
+        if self.buf.is_empty() {
+            return Vec::new();
+        }
+        let text = std::mem::take(&mut self.buf);
+        match self.mode {
+            ThinkMode::Inside => {
+                self.thought.push_str(&text);
+                vec![Segment::Thought(text)]
+            }
+            // Tag pembuka yang tidak pernah selesai bukan blok pikir: jangan
+            // menelan jawaban pengguna.
+            ThinkMode::Undecided | ThinkMode::Outside => {
+                self.answer.push_str(&text);
+                vec![Segment::Answer(text)]
+            }
+        }
+    }
+
+    pub fn is_inside_thought(&self) -> bool {
+        self.mode == ThinkMode::Inside
+    }
+}
+
+/// Turunkan indeks ke batas karakter UTF-8 terdekat (ke belakang).
+fn floor_char_boundary(s: &str, mut i: usize) -> usize {
+    if i >= s.len() {
+        return s.len();
+    }
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Potong teks di stop sequence pertama (dipakai bila shim mengembalikan teks
+/// penuh — mis. pada jalur non-streaming).
+pub fn cut_at_stop(text: &str, stops: &[String]) -> (String, bool) {
+    let mut best: Option<usize> = None;
+    for s in stops {
+        if s.is_empty() {
+            continue;
+        }
+        if let Some(i) = text.find(s.as_str()) {
+            if best.map_or(true, |b| i < b) {
+                best = Some(i);
+            }
+        }
+    }
+    match best {
+        Some(i) => (text[..i].to_string(), true),
+        None => (text.to_string(), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn think_block_is_separated_from_answer() {
+        let mut sp = ThinkSplitter::new();
+        let mut segs = Vec::new();
+        for piece in ["<thi", "nk>", "hmm ", "cari data", "</thi", "nk>", "Halo!"] {
+            segs.extend(sp.push(piece));
+        }
+        segs.extend(sp.flush());
+        assert_eq!(sp.thought, "hmm cari data");
+        assert_eq!(sp.answer, "Halo!");
+        assert!(segs.iter().any(|s| s.is_thought()));
+        assert!(segs.iter().any(|s| !s.is_thought()));
+    }
+
+    #[test]
+    fn answer_without_think_streams_immediately() {
+        let mut sp = ThinkSplitter::new();
+        let segs = sp.push("Halo, apa kabar?");
+        assert_eq!(segs, vec![Segment::Answer("Halo, apa kabar?".into())]);
+        assert!(sp.flush().is_empty());
+    }
+
+    #[test]
+    fn leading_fake_tag_is_not_swallowed() {
+        let mut sp = ThinkSplitter::new();
+        // "<thin" bukan tag yang dikenal → harus jadi jawaban biasa.
+        let mut segs = sp.push("<thinking aloud");
+        segs.extend(sp.flush());
+        let joined: String = segs.iter().map(|s| s.text()).collect();
+        assert!(joined.contains("<thinking"), "{}", joined);
+        assert!(sp.thought.is_empty());
+    }
+
+    #[test]
+    fn unclosed_think_still_flushes_as_thought() {
+        let mut sp = ThinkSplitter::new();
+        sp.push("<think>masih mikir");
+        let segs = sp.flush();
+        assert!(segs[0].is_thought());
+        assert!(sp.thought.contains("masih mikir"));
+    }
+
+    #[test]
+    fn utf8_boundary_is_respected() {
+        let mut sp = ThinkSplitter::new();
+        sp.push("<think>");
+        // "é" 2 byte: pemotongan ekor tidak boleh membelahnya.
+        for _ in 0..20 {
+            sp.push("é");
+        }
+        assert!(sp.thought.chars().all(|c| c == 'é' || c == '\u{0}'));
+        let _ = sp.flush();
+    }
+
+    #[test]
+    fn stops_are_packed_without_pipes() {
+        let mut o = GenOptions {
+            stops: vec!["</think>".into(), "a|b".into(), "".into()],
+            ..Default::default()
+        };
+        o.validate().unwrap();
+        assert_eq!(o.stops.len(), 2, "stop kosong harus dibuang");
+        assert_eq!(o.stops_packed().unwrap(), "</think>|ab");
+    }
+
+    #[test]
+    fn invalid_grammar_is_dropped_not_fatal() {
+        let mut o = GenOptions { grammar: Some("bukan ::= grammar".into()), ..Default::default() };
+        o.validate().unwrap();
+        assert!(o.grammar.is_none(), "grammar rusak harus diabaikan");
+    }
+
+    #[test]
+    fn valid_grammar_is_kept() {
+        let mut o = GenOptions { grammar: Some(super::super::grammar::json_object_grammar().into()), ..Default::default() };
+        o.validate().unwrap();
+        assert!(o.grammar.is_some());
+    }
+
+    #[test]
+    fn cut_at_stop_picks_the_earliest() {
+        let (t, hit) = cut_at_stop("halo<|im_end|>dunia</s>", &["</s>".into(), "<|im_end|>".into()]);
+        assert!(hit);
+        assert_eq!(t, "halo");
+    }
+
+    #[test]
+    fn cancel_token_roundtrip() {
+        let c = CancelToken::new();
+        assert!(!c.is_cancelled());
+        c.cancel();
+        assert!(c.is_cancelled());
+        assert_eq!(unsafe { *c.as_ptr() }, 1);
+        c.reset();
+        assert!(!c.is_cancelled());
+    }
+}
