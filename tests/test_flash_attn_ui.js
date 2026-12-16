@@ -28,9 +28,13 @@ console.log('flash attention UI');
 
 const ui = read('app/src/main/assets/js/ui/ai_models_ui.js');
 const localAi = read('app/src/main/assets/js/ai/local_ai.js');
-const shim = read('native-engine/llm_shim/vtf_llm_shim.c');
+const shim = read('native-engine/llm_shim/vtf_llm_shim.cpp');
 const core = read('native-engine/src/llm/core.rs');
 const backend = read('native-engine/src/llm/llama_backend.rs');
+// Sejak 2.2 lapisan FFI pindah ke submodul `llama/`; kontraknya tetap sama,
+// jadi uji ini membaca berkas baru alih-alih berkas adaptor.
+const ctx = read('native-engine/src/llm/llama/context.rs');
+const streaming = read('native-engine/src/llm/llama/streaming.rs');
 const jni = read('native-engine/src/llm/jni_bridge.rs');
 const html = fs.readFileSync(path.join(ASSETS, 'app.html'), 'utf8');
 
@@ -145,11 +149,15 @@ test('Rust core: enum KvType + clamp V saat flash attn mati', () => {
     assert.ok(core.includes('pub stops: Vec<String>'));
 });
 
-test('FFI Rust memanggil vtf_llm_create_ex dengan 7 parameter konfigurasi', () => {
-    assert.ok(backend.includes('fn vtf_llm_create_ex'));
-    assert.ok(/if cfg\.flash_attn \{ 1 \} else \{ 0 \}/.test(backend));
-    assert.ok(backend.includes('cfg.kv_k.code()'));
-    assert.ok(backend.includes('fn stops_to_c'));
+test('FFI Rust memanggil vtf_llm_create_full dengan konfigurasi lengkap', () => {
+    assert.ok(ctx.includes('fn vtf_llm_create_full'), 'deklarasi FFI hilang');
+    assert.ok(ctx.includes('i32::from(cfg.flash_attn)'), 'flash_attn tidak diteruskan');
+    assert.ok(ctx.includes('cfg.kv_k.code()'), 'tipe K tidak diteruskan');
+    assert.ok(ctx.includes('cfg.kv_v.code()'), 'tipe V tidak diteruskan');
+    assert.ok(ctx.includes('cfg.n_ubatch as i32'), 'n_ubatch tidak diteruskan');
+    // Stop sequence: dikemas di streaming.rs, dikirim sebagai char* di session.rs.
+    assert.ok(streaming.includes('fn stops_packed'), 'pengemasan stop hilang');
+    assert.ok(backend.includes('GenOptions'), 'adaptor memakai GenOptions baru');
 });
 
 test('JNI membaca type_k/type_v/grammar/stop & menuning thread', () => {
