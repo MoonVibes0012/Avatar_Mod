@@ -105,6 +105,7 @@
                 '    <input type="file" id="mlFile" accept=".json,application/json" style="display:none;">',
                 '  </div>',
                 '</details>',
+                '<div id="menuFeatureHost"></div>',
                 '<details class="sec" open>',
                 '  <summary class="sec-title">Hierarki Scene</summary>',
                 '  <div id="tree" class="tree-box">Kosong</div>',
@@ -195,6 +196,7 @@
                 '  </div>',
                 '</details>',
                 '<div class="sec" id="anatomyHostSection"></div>',
+                '<div id="inspectExtraHost"></div>',
                 '<details class="sec" open>',
                 '  <summary class="sec-title">Aksi Objek</summary>',
                 '  <div class="grid2">',
@@ -221,6 +223,18 @@
             if (rightBody) renderRightPanel(rightBody);
             if (typeof window.bindModeButtons === 'function') window.bindModeButtons();
             if (typeof window.bindSaveLogButton === 'function') window.bindSaveLogButton();
+
+            // Pasang UI nyata untuk fitur Menu (18) & Inspector (15).
+            // Tanpa langkah ini keduanya hanya API tanpa wajah di layar —
+            // itu bug yang dilaporkan pengguna (BH-47).
+            var menuHost = document.getElementById('menuFeatureHost');
+            if (menuHost && window.VtfMenu && typeof window.VtfMenu.mount === 'function') {
+                window.VtfMenu.mount(menuHost);
+            }
+            var iexHost = document.getElementById('inspectExtraHost');
+            if (iexHost && window.VtfInspector && typeof window.VtfInspector.mount === 'function') {
+                window.VtfInspector.mount(iexHost);
+            }
         } catch (err) {
             console.error('Gagal menjalankan renderPanelsTemplates:', err);
         }

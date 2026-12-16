@@ -749,6 +749,243 @@
 
     // --------------------------------------------------------------- ekspor
 
+
+    // ============================================================ MOUNT UI
+    // Panel Menu hanya "menitipkan" form ke DOM; semua aksi tetap lewat api di
+    // bawah. Tidak ada state scene yang disimpan di sini (aturan #1 AGENTS_GUIDE).
+
+    var hostEl = null;
+    var outEl = null;
+
+    function escHtml(s) {
+        return String(s === undefined || s === null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function say(msg, kind) {
+        var text = String(msg || '');
+        if (outEl) {
+            outEl.textContent = text;
+            outEl.setAttribute('data-kind', kind || 'info');
+        }
+        if (typeof g.vtfNotify === 'function') g.vtfNotify(text, kind === 'error' ? 'error' : undefined);
+        else notify(text);
+    }
+
+    function row(label, desc, control) {
+        return '<div class="frow"><div class="fl"><b>' + escHtml(label) + '</b>' +
+            (desc ? '<small>' + escHtml(desc) + '</small>' : '') + '</div>' + control + '</div>';
+    }
+
+    function optList(items, valueKey, labelKey) {
+        return items.map(function (it) {
+            var v = valueKey ? it[valueKey] : it;
+            var l = labelKey ? it[labelKey] : it;
+            return '<option value="' + escHtml(v) + '">' + escHtml(l) + '</option>';
+        }).join('');
+    }
+
+    function refreshOptions() {
+        if (!hostEl) return;
+        var proj = hostEl.querySelector('#mfProj');
+        if (proj) {
+            var list = readArr(LS.projects);
+            proj.innerHTML = list.length
+                ? optList(list, 'id', 'name')
+                : '<option value="">(belum ada proyek)</option>';
+        }
+        var pres = hostEl.querySelector('#mfPreset');
+        if (pres) {
+            var pl = readArr(LS.presets);
+            pres.innerHTML = pl.length
+                ? optList(pl, 'name', 'name')
+                : '<option value="">(belum ada preset)</option>';
+        }
+        var ver = hostEl.querySelector('#mfVersion');
+        if (ver) {
+            var av = autosaveVersions();
+            var rows = (av.data && av.data.versions) || [];
+            ver.innerHTML = rows.length
+                ? rows.map(function (r, i) { return '<option value="' + i + '">versi ' + (i + 1) + '</option>'; }).join('')
+                : '<option value="">(belum ada)</option>';
+        }
+    }
+
+    function template() {
+        var themes = themeList();
+        var tpl = templatesList();
+        var assets = assetList();
+        var themeRows = (themes.data && themes.data.themes) || [];
+        var tplRows = (tpl.data && tpl.data.templates) || [];
+        var assetRows = (assets.data && assets.data.assets) || [];
+
+        return '' +
+            '<details class="sec" id="menuFeatures">' +
+            '  <summary class="sec-title">Alat &amp; Proyek</summary>' +
+            '  <div class="sec-body">' +
+            row('Simpan proyek', 'Scene saat ini ke penyimpanan lokal', '<button type="button" data-act="projectSave">Simpan</button>') +
+            row('Proyek tersimpan', 'Muat, hapus, atau ekspor', '<select id="mfProj" aria-label="Proyek tersimpan"></select>') +
+            '    <div class="grid3">' +
+            '      <button type="button" data-act="projectLoad">Muat</button>' +
+            '      <button type="button" data-act="projectDelete">Hapus</button>' +
+            '      <button type="button" data-act="projectExport">Ekspor</button>' +
+            '    </div>' +
+            row('Preset objek', 'Posisi, skala, warna material terpilih', '<input id="mfPresetName" type="text" placeholder="nama preset" aria-label="Nama preset">') +
+            '    <div class="grid3">' +
+            '      <button type="button" data-act="presetSave">Simpan</button>' +
+            '      <select id="mfPreset" aria-label="Preset tersimpan"></select>' +
+            '      <button type="button" data-act="presetApply">Terapkan</button>' +
+            '    </div>' +
+            row('Template scene', 'Panggung bawaan', '<select id="mfTemplate" aria-label="Template">' + optList(tplRows, 'id', 'desc') + '</select>') +
+            '    <div class="grid2"><button type="button" data-act="templateApply">Terapkan template</button>' +
+            '    <button type="button" data-act="assetInsert">Sisipkan aset</button></div>' +
+            row('Aset bawaan', 'Primitif & material siap pakai', '<select id="mfAsset" aria-label="Aset">' + optList(assetRows, 'id', 'name') + '</select>') +
+            '  </div>' +
+            '</details>' +
+            '<details class="sec">' +
+            '  <summary class="sec-title">Riwayat &amp; Autosave</summary>' +
+            '  <div class="sec-body">' +
+            row('Linimasa', 'Tandai langkah, mundur satu langkah', '<button type="button" data-act="timelinePush">Tandai</button>') +
+            '    <div class="grid2"><button type="button" data-act="timelineUndo">Mundur 1</button>' +
+            '    <button type="button" data-act="timelineList">Lihat daftar</button></div>' +
+            row('Autosave', 'Simpan otomatis berkala', '<button type="button" data-act="autosaveToggle" id="mfAuto">Mulai</button>') +
+            row('Versi autosave', 'Pulihkan versi lama', '<select id="mfVersion" aria-label="Versi autosave"></select>') +
+            '    <div class="grid2"><button type="button" data-act="autosaveNow">Simpan sekarang</button>' +
+            '    <button type="button" data-act="autosaveRestore">Pulihkan versi</button></div>' +
+            '  </div>' +
+            '</details>' +
+            '<details class="sec">' +
+            '  <summary class="sec-title">Ekspor, Impor, Cadangan</summary>' +
+            '  <div class="sec-body">' +
+            row('Ekspor wizard', 'JSON scene atau OBJ', '<select id="mfFormat" aria-label="Format ekspor"><option value="json">JSON</option><option value="obj">OBJ</option></select>') +
+            '    <div class="grid2"><button type="button" data-act="exportWizard">Ekspor</button>' +
+            '    <button type="button" data-act="importPick">Impor JSON</button></div>' +
+            row('Cadangan', 'Semua proyek, preset, tema, scene', '<button type="button" data-act="backupCreate">Buat</button>') +
+            '    <div class="grid2"><button type="button" data-act="backupPick">Pulihkan</button>' +
+            '    <button type="button" data-act="shortcutsList">Pintasan</button></div>' +
+            '  </div>' +
+            '</details>' +
+            '<details class="sec">' +
+            '  <summary class="sec-title">Diagnostik</summary>' +
+            '  <div class="sec-body">' +
+            row('Performa', 'FPS, objek, draw call', '<button type="button" data-act="perf">Ukur</button>') +
+            row('Kesehatan sistem', 'Versi, memori, konteks GPU', '<button type="button" data-act="diagnostics">Periksa</button>') +
+            '    <div class="grid2"><button type="button" data-act="diagnosticsExport">Ekspor</button>' +
+            '    <button type="button" data-act="helpTopics">Bantuan</button></div>' +
+            row('Rekam layar', 'Belum tersedia di WebView', '<button type="button" class="soon" disabled aria-disabled="true">Segera hadir</button>') +
+            '  </div>' +
+            '</details>' +
+            '<details class="sec">' +
+            '  <summary class="sec-title">Tampilan</summary>' +
+            '  <div class="sec-body">' +
+            row('Tema', 'Aksen & permukaan panel', '<select id="mfTheme" aria-label="Tema">' + themeRows.map(function (t) { return '<option value="' + escHtml(t) + '">' + escHtml(t) + '</option>'; }).join('') + '</select>') +
+            '    <button type="button" data-act="themeApply">Terapkan tema</button>' +
+            '    <button type="button" data-act="about">Tentang aplikasi</button>' +
+            '  </div>' +
+            '</details>' +
+            '<div class="note" data-role="mfOut" aria-live="polite">Pilih salah satu alat di atas.</div>';
+    }
+
+    function bind() {
+        if (!hostEl || hostEl.dataset.bound === '1') return;
+        hostEl.dataset.bound = '1';
+        hostEl.addEventListener('click', function (e) {
+            var b = e.target.closest && e.target.closest('[data-act]');
+            if (!b) return;
+            var act = b.getAttribute('data-act');
+            var res = null;
+            try {
+                switch (act) {
+                    case 'projectSave': res = projectSave(''); break;
+                    case 'projectLoad': res = projectLoad(val('#mfProj')); break;
+                    case 'projectDelete': res = projectDelete(val('#mfProj')); break;
+                    case 'projectExport': res = projectExport(val('#mfProj')); break;
+                    case 'presetSave': res = presetSave(val('#mfPresetName') || 'Preset ' + Date.now().toString(36), 'object'); break;
+                    case 'presetApply': res = presetApply(val('#mfPreset')); break;
+                    case 'templateApply': res = templateApply(val('#mfTemplate')); break;
+                    case 'assetInsert': res = assetInsert(val('#mfAsset')); break;
+                    case 'timelinePush': res = timelinePush('manual'); break;
+                    case 'timelineUndo': res = timelineRewind(1); break;
+                    case 'timelineList': res = timelineList(); break;
+                    case 'autosaveToggle': res = toggleAutosave(b); break;
+                    case 'autosaveNow': res = autosaveNow(); break;
+                    case 'autosaveRestore': res = autosaveRestore(Number(val('#mfVersion')) || 0); break;
+                    case 'exportWizard': res = exportWizard(val('#mfFormat')); break;
+                    case 'importPick': pickFile('.json,.vtfproj,.json', importWizard); return;
+                    case 'backupCreate': res = backupCreate(); break;
+                    case 'backupPick': pickFile('.json', backupRestore); return;
+                    case 'shortcutsList': res = shortcutsList(); break;
+                    case 'perf': res = perfSnapshot(); break;
+                    case 'diagnostics': res = diagnostics(); break;
+                    case 'diagnosticsExport': res = diagnosticsExport(); break;
+                    case 'helpTopics': res = helpShow('mulai'); break;
+                    case 'themeApply': res = themeApply(val('#mfTheme')); break;
+                    case 'about': res = about(); break;
+                    default: return;
+                }
+            } catch (err) {
+                res = { ok: false, message: 'Aksi gagal: ' + err.message };
+            }
+            if (res) say(res.message, res.ok ? 'ok' : 'error');
+            refreshOptions();
+        });
+        refreshOptions();
+    }
+
+    function val(sel) {
+        var el = hostEl && hostEl.querySelector(sel);
+        return el ? el.value : '';
+    }
+
+    var autosaveTimer = null;
+
+    function toggleAutosave(btn) {
+        if (autosaveTimer) {
+            clearInterval(autosaveTimer);
+            autosaveTimer = null;
+            if (btn) btn.textContent = 'Mulai';
+            autosaveStop();
+            return ok('Autosave dihentikan.');
+        }
+        autosaveStart(60);
+        autosaveTimer = setInterval(function () { try { autosaveNow(); refreshOptions(); } catch (e) {} }, 60000);
+        if (btn) btn.textContent = 'Stop';
+        return ok('Autosave aktif tiap 60 detik.');
+    }
+
+    function pickFile(accept, handler) {
+        var input = g.document.createElement('input');
+        input.type = 'file';
+        input.accept = accept;
+        input.addEventListener('change', function () {
+            var f = input.files && input.files[0];
+            if (!f || !f.text) return;
+            f.text().then(function (txt) {
+                var res = handler(txt);
+                if (res) say(res.message, res.ok ? 'ok' : 'error');
+                refreshOptions();
+            });
+        });
+        input.click();
+    }
+
+    function mount(host) {
+        if (!host) return false;
+        hostEl = host;
+        host.innerHTML = template();
+        outEl = host.querySelector('[data-role="mfOut"]');
+        bind();
+        return true;
+    }
+
+    function unmount() {
+        if (autosaveTimer) clearInterval(autosaveTimer);
+        autosaveTimer = null;
+        hostEl = null;
+        outEl = null;
+    }
+
     var api = {
         version: VERSION,
         STORE_KEYS: LS,
@@ -782,6 +1019,8 @@
         backupCreate: backupCreate, backupRestore: backupRestore,
         diagnostics: diagnostics, diagnosticsExport: diagnosticsExport,
         logPush: logPush,
+        // mount ke DOM (dipanggil panels_template.js)
+        mount: mount, unmount: unmount, refreshOptions: refreshOptions,
         // util (dipakai test)
         safeName: safeName,
         captureScene: captureScene

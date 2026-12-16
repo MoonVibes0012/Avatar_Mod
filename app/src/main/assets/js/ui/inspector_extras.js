@@ -341,7 +341,8 @@
                 info.clips = Object.keys(e.anim.assets || {});
                 info.playing = e.anim.curr || [];
             }
-            if (g.VtfAnim && typeof g.VtfAnim.describe === 'function') info.mixer = g.VtfAnim.describe();
+            var anim = g.VtfAnimation || g.VtfAnim;
+            if (anim && typeof anim.describe === 'function') info.mixer = anim.describe();
         } catch (err) { return bad('Gagal membaca animasi: ' + err.message); }
         return ok((info.clips.length + info.playing.length) + ' klip animasi', info);
     }
@@ -629,6 +630,350 @@
         return ok(msg, { issues: issues, fixed: fixed });
     }
 
+
+    // ============================================================ MOUNT UI
+    // Panel kanan menitipkan 15 section tambahan ke DOM. Semua nilai dibaca
+    // ulang dari API di atas setiap kali `refresh()` dipanggil (ganti objek,
+    // selesai aksi), supaya angka di layar tidak pernah "basi".
+
+    var hostEl = null;
+    var lastSig = '';
+
+    function esc(s) {
+        return String(s === undefined || s === null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function sec(id, title, body, open) {
+        return '<details class="sec" id="iex-' + id + '" data-iex="' + id + '"' + (open ? ' open' : '') + '>' +
+            '<summary class="sec-title">' + title + '</summary>' +
+            '<div class="sec-body">' + body + '</div></details>';
+    }
+
+    function rowHtml(label, value) {
+        return '<div class="frow"><div class="fl"><b>' + esc(label) + '</b></div>' +
+            '<span class="val">' + esc(value) + '</span></div>';
+    }
+
+    function note(text) {
+        return '<div class="note">' + esc(text) + '</div>';
+    }
+
+    function numInput(id, label, value, step) {
+        return '<label>' + esc(label) + '<input type="number" id="' + id + '" value="' +
+            esc(Number(value || 0).toFixed(3)) + '" step="' + (step || '0.1') + '"></label>';
+    }
+
+    function buildBody() {
+        var e = selected();
+        var out = [];
+        var noSel = !e;
+
+        // 1. Mesh info -----------------------------------------------------
+        var mi = e ? meshInfo(e) : null;
+        var miData = (mi && mi.data) || {};
+        out.push(sec('mesh', 'Mesh Info',
+            noSel ? note('Pilih objek untuk melihat statistik mesh.') :
+            rowHtml('Vertex', miData.vertices || 0) +
+            rowHtml('Segitiga', miData.triangles || 0) +
+            rowHtml('Skinned', miData.skinned ? 'ya' : 'tidak') +
+            rowHtml('AABB', miData.aabb ? (miData.aabb.max.x - miData.aabb.min.x).toFixed(2) + ' unit' : '—') +
+            '<button type="button" data-iex-act="mesh">Segarkan</button>'));
+
+        // 2. Modifier ------------------------------------------------------
+        var st = e ? stackGet(e) : null;
+        var stack = (st && st.data && st.data.stack) || [];
+        out.push(sec('modifier', 'Modifier',
+            noSel ? note('Pilih objek untuk menambah modifier.') :
+            (stack.length
+                ? stack.map(function (m, i) {
+                    return '<div class="frow"><div class="fl"><b>' + esc(m.kind) + '</b>' +
+                        '<small>#' + (i + 1) + '</small></div>' +
+                        '<button type="button" data-iex-act="modRemove" data-i="' + i + '">Hapus</button></div>';
+                }).join('')
+                : note('Belum ada modifier.')) +
+            '<div class="grid2">' +
+            '<select id="iexModKind" aria-label="Jenis modifier">' +
+            MODIFIER_KINDS.map(function (k) { return '<option value="' + k + '">' + k + '</option>'; }).join('') +
+            '</select>' +
+            '<button type="button" data-iex-act="modAdd">Tambah</button></div>'));
+
+        // 3. Bone ----------------------------------------------------------
+        var bn = e ? bones(e) : null;
+        var boneList = (bn && bn.data && bn.data.bones) || [];
+        out.push(sec('bone', 'Bone',
+            noSel ? note('Pilih objek skin untuk melihat bone.') :
+            (boneList.length
+                ? boneList.slice(0, 10).map(function (b) { return rowHtml(b.name, '#' + b.index); }).join('') +
+                  (boneList.length > 10 ? note('… ' + (boneList.length - 10) + ' bone lain') : '')
+                : note('Objek ini bukan skinned mesh.')) +
+            (boneList.length
+                ? '<button type="button" data-iex-act="boneMode">Buka mode Bone</button>'
+                : '')));
+
+        // 4. Morph ---------------------------------------------------------
+        var mp = e ? morphGet(e) : null;
+        var targets = (mp && mp.data && mp.data.targets) || [];
+        out.push(sec('morph', 'Morph',
+            noSel ? note('Pilih objek untuk mengatur morph.') :
+            (targets.length
+                ? targets.slice(0, 8).map(function (t) {
+                    return '<div class="frow"><div class="fl"><b>' + esc(t.name) + '</b>' +
+                        '<input type="range" min="0" max="1" step="0.01" value="' + esc(t.value) +
+                        '" data-iex-morph="' + esc(t.name) + '" aria-label="Morph ' + esc(t.name) + '"></div></div>';
+                }).join('')
+                : note('Belum ada morph target. Pakai Morph Lab di panel Menu untuk membuat shape wajah.')) +
+            '<button type="button" data-iex-act="morphReset">Reset semua</button>'));
+
+        // 5. Animation -----------------------------------------------------
+        var an = e ? animInfo(e) : null;
+        var anData = (an && an.data) || {};
+        var clips = anData.clips || [];
+        out.push(sec('animation', 'Animation',
+            noSel ? note('Pilih objek untuk melihat animasi.') :
+            rowHtml('Klip', clips.length ? clips.join(', ') : 'tidak ada') +
+            rowHtml('Diputar', (anData.playing && anData.playing.length) ? anData.playing.join(', ') : '—') +
+            (clips.length
+                ? '<button type="button" data-iex-act="animPlay">Putar klip pertama</button>'
+                : note('Impor animasi VRMA/GLB untuk memakai bagian ini.'))));
+
+        // 6. Physics -------------------------------------------------------
+        var ph = e ? physicsGet(e) : null;
+        var phData = (ph && ph.data) || {};
+        out.push(sec('physics', 'Physics',
+            noSel ? note('Pilih objek untuk mengatur spring bone.') :
+            '<div class="inum">' +
+            numInput('iexPhysStiff', 'stiff', phData.stiffness, '0.05') +
+            numInput('iexPhysDamp', 'damp', phData.damping, '0.05') +
+            numInput('iexPhysGrav', 'grav', phData.gravity, '0.1') +
+            '</div><button type="button" data-iex-act="physSave">Simpan</button>'));
+
+        // 7. Tag -----------------------------------------------------------
+        var tg = e ? tagsGet(e) : null;
+        var tgData = (tg && tg.data) || {};
+        out.push(sec('tag', 'Tag',
+            noSel ? note('Pilih objek untuk memberi tag.') :
+            '<input type="text" id="iexTags" value="' + esc((tgData.tags || []).join(', ')) + '" placeholder="tag1, tag2" aria-label="Tag">' +
+            '<div class="grid2">' +
+            '<input type="number" id="iexLayer" value="' + esc(tgData.layer || 0) + '" step="1" aria-label="Layer">' +
+            '<button type="button" data-iex-act="tagSave">Simpan</button></div>'));
+
+        // 8. Metadata ------------------------------------------------------
+        var mt = e ? metaGet(e) : null;
+        var meta = (mt && mt.data && mt.data.meta) || {};
+        out.push(sec('meta', 'Metadata',
+            noSel ? note('Pilih objek untuk metadata.') :
+            (Object.keys(meta).length
+                ? Object.keys(meta).map(function (k) { return rowHtml(k, meta[k]); }).join('')
+                : note('Belum ada metadata.')) +
+            '<div class="grid2"><input type="text" id="iexMetaK" placeholder="key" aria-label="Key metadata">' +
+            '<input type="text" id="iexMetaV" placeholder="value" aria-label="Value metadata"></div>' +
+            '<button type="button" data-iex-act="metaSave">Simpan field</button>'));
+
+        // 9. Batch ---------------------------------------------------------
+        out.push(sec('batch', 'Batch',
+            noSel ? note('Pilih objek untuk statistik batch.') :
+            (function () {
+                var b = batchInfo();
+                return rowHtml('Objek di scene', (b.data && b.data.objects ? b.data.objects.length : 0)) +
+                    rowHtml('Total vertex', (b.data && b.data.totalVertices) || 0);
+            })() +
+            '<button type="button" data-iex-act="batch">Hitung ulang</button>'));
+
+        // 10. Measure ------------------------------------------------------
+        out.push(sec('measure', 'Measure',
+            noSel ? note('Pilih objek pertama, lalu isi nama objek kedua.') :
+            '<input type="text" id="iexMeasureB" placeholder="nama objek kedua" aria-label="Objek kedua">' +
+            '<button type="button" data-iex-act="measure">Ukur jarak</button>'));
+
+        // 11. LOD ----------------------------------------------------------
+        var lod = e ? lodGet(e) : null;
+        var lv = (lod && lod.data && lod.data.levels) || [];
+        out.push(sec('lod', 'LOD',
+            noSel ? note('Pilih objek untuk LOD.') :
+            (lv.length ? lv.map(function (l) { return rowHtml(l.name, l.distance + ' unit'); }).join('') : note('Belum ada level LOD.')) +
+            '<div class="grid2"><button type="button" data-iex-act="lodAdd">Tambah level</button>' +
+            '<button type="button" data-iex-act="lodClear">Kosongkan</button></div>'));
+
+        // 12. Collision ----------------------------------------------------
+        var hb = e ? hitboxGet(e) : null;
+        var hbData = (hb && hb.data) || {};
+        out.push(sec('collision', 'Collision',
+            noSel ? note('Pilih objek untuk hitbox.') :
+            note(hb ? hb.message : '—') +
+            '<div class="inum">' +
+            numInput('iexHbX', 'x', 1, '0.1') +
+            numInput('iexHbY', 'y', 1, '0.1') +
+            numInput('iexHbZ', 'z', 1, '0.1') +
+            '</div><button type="button" data-iex-act="hitbox">Simpan hitbox</button>'));
+
+        // 13. Light --------------------------------------------------------
+        var lt = e ? lightGet(e) : null;
+        var ltData = (lt && lt.data) || {};
+        out.push(sec('light', 'Light',
+            noSel || !(lt && lt.ok) ? note('Pilih objek lampu untuk mengatur cahaya.') :
+            '<div class="grid2"><input type="color" id="iexLightColor" value="' + esc(ltData.color || '#ffffff') + '" aria-label="Warna lampu">' +
+            '<input type="number" id="iexLightInt" value="' + esc(ltData.intensity || 1) + '" step="0.1" aria-label="Intensitas"></div>' +
+            '<button type="button" data-iex-act="lightSave">Simpan lampu</button>'));
+
+        // 14. Camera -------------------------------------------------------
+        var cm = cameraGet();
+        var cmData = (cm && cm.data) || {};
+        out.push(sec('camera', 'Camera',
+            (cm && cm.ok ? rowHtml('Posisi', [cmData.position.x, cmData.position.y, cmData.position.z].map(function (v) { return Number(v).toFixed(2); }).join(', ')) : note(cm ? cm.message : '—')) +
+            '<div class="inum">' +
+            numInput('iexCamFov', 'fov', cmData.fov || 45, '1') +
+            numInput('iexCamNear', 'near', cmData.nearClip || 0.1, '0.05') +
+            numInput('iexCamFar', 'far', cmData.farClip || 1000, '10') +
+            '</div><button type="button" data-iex-act="camSave">Simpan kamera</button>'));
+
+        // 15. Validator ----------------------------------------------------
+        out.push(sec('validator', 'Validator',
+            note('Memeriksa nama duplikat, skala nol/NaN, material hilang, layer negatif.') +
+            '<div class="grid2"><button type="button" data-iex-act="validate">Periksa</button>' +
+            '<button type="button" data-iex-act="validateFix">Perbaiki</button></div>'));
+
+        return out.join('');
+    }
+
+    function render() {
+        if (!hostEl) return;
+        var e = selected();
+        var sig = (e ? e.name : '-') + '|' + ((g.S && g.S.objects) ? g.S.objects.length : 0);
+        if (sig === lastSig && hostEl.dataset.built === '1') return;
+        lastSig = sig;
+        hostEl.innerHTML = buildBody();
+        hostEl.dataset.built = '1';
+    }
+
+    function say(res) {
+        if (!res) return;
+        if (typeof g.vtfNotify === 'function') g.vtfNotify(res.message, res.ok === false ? 'error' : undefined);
+    }
+
+    function value(id) {
+        var el = hostEl && hostEl.querySelector('#' + id);
+        return el ? el.value : '';
+    }
+
+    function bind() {
+        if (!hostEl || hostEl.dataset.bound === '1') return;
+        hostEl.dataset.bound = '1';
+        // Catatan: penanda dipasang SETELAH pemeriksaan. Versi pertama
+        // memasangnya lebih dulu, sehingga bind() selalu keluar lebih awal dan
+        // semua tombol section tambahan tidak pernah mendapat listener.
+
+
+        hostEl.addEventListener('click', function (ev) {
+            var b = ev.target.closest && ev.target.closest('[data-iex-act]');
+            if (!b || b.disabled) return;
+            var act = b.getAttribute('data-iex-act');
+            var e = selected();
+            var res = null;
+            try {
+                switch (act) {
+                    case 'mesh': lastSig = ''; render(); return;
+                    case 'modAdd': res = stackAdd(e, value('iexModKind')); break;
+                    case 'modRemove': res = stackRemove(e, Number(b.getAttribute('data-i'))); break;
+                    case 'boneMode':
+                        if (g.S) { g.S.mode = 'bone'; }
+                        if (typeof g.setMode === 'function') g.setMode('bone');
+                        res = { ok: true, message: 'Mode Bone aktif — pilih bone di viewport.' };
+                        break;
+                    case 'morphReset':
+                        ((e && e.__vtfMorphs) ? Object.keys(e.__vtfMorphs) : []).forEach(function (k) { morphSet(e, k, 0); });
+                        res = { ok: true, message: 'Semua morph direset.' };
+                        break;
+                    case 'animPlay': {
+                        var clip = (e && e.anim && Object.keys(e.anim.assets || {}))[0];
+                        if (!clip) { res = { ok: false, message: 'Tidak ada klip animasi.' }; break; }
+                        e.anim.play(clip);
+                        res = { ok: true, message: 'Memutar klip ' + clip };
+                        break;
+                    }
+                    case 'physSave':
+                        res = physicsSet(e, {
+                            stiffness: Number(value('iexPhysStiff')),
+                            damping: Number(value('iexPhysDamp')),
+                            gravity: Number(value('iexPhysGrav'))
+                        });
+                        break;
+                    case 'tagSave':
+                        res = tagsSet(e, value('iexTags'), Number(value('iexLayer')));
+                        break;
+                    case 'metaSave':
+                        res = metaSet(e, value('iexMetaK'), value('iexMetaV'));
+                        break;
+                    case 'batch': lastSig = ''; render(); return;
+                    case 'measure': res = measure(null, value('iexMeasureB')); break;
+                    case 'lodAdd': {
+                        var cur = (e && e.__vtfLod) ? e.__vtfLod.slice() : [];
+                        cur.push({ distance: (cur.length + 1) * 5, name: 'lod' + cur.length });
+                        res = lodSet(e, cur);
+                        break;
+                    }
+                    case 'lodClear': res = lodSet(e, []); break;
+                    case 'hitbox':
+                        res = hitboxSet(e, {
+                            x: Number(value('iexHbX')),
+                            y: Number(value('iexHbY')),
+                            z: Number(value('iexHbZ'))
+                        });
+                        break;
+                    case 'lightSave':
+                        res = lightSet(e, {
+                            color: value('iexLightColor'),
+                            intensity: Number(value('iexLightInt'))
+                        });
+                        break;
+                    case 'camSave':
+                        res = cameraSet({
+                            fov: Number(value('iexCamFov')),
+                            nearClip: Number(value('iexCamNear')),
+                            farClip: Number(value('iexCamFar'))
+                        });
+                        break;
+                    case 'validate': res = validateAll(false); break;
+                    case 'validateFix': res = validateAll(true); break;
+                    default: return;
+                }
+            } catch (err) {
+                res = { ok: false, message: 'Aksi gagal: ' + err.message };
+            }
+            say(res);
+            lastSig = '';
+            render();
+        });
+
+        hostEl.addEventListener('input', function (ev) {
+            var t = ev.target;
+            if (!t || !t.getAttribute) return;
+            var name = t.getAttribute('data-iex-morph');
+            if (!name) return;
+            morphSet(null, name, Number(t.value));
+        });
+    }
+
+    function mount(host) {
+        if (!host) return false;
+        hostEl = host;
+        lastSig = '';
+        // Jangan set dataset.bound di sini: bind() yang memasangnya setelah
+        // memeriksa, kalau tidak listener tidak pernah terpasang.
+        delete host.dataset.bound;
+        bind();
+        render();
+        return true;
+    }
+
+    function refresh() {
+        if (!hostEl || !hostEl.isConnected) return false;
+        lastSig = '';
+        render();
+        return true;
+    }
+
     var api = {
         MODIFIER_KINDS: MODIFIER_KINDS,
         transformGet: transformGet, transformSet: transformSet,
@@ -649,6 +994,8 @@
         lightGet: lightGet, lightSet: lightSet,
         cameraGet: cameraGet, cameraSet: cameraSet,
         validateAll: validateAll,
+        // mount ke DOM (dipanggil panels_template.js)
+        mount: mount, refresh: refresh,
         // util
         find: find, vec3: vec3, parseHex: parseHex, hexOf: hexOf
     };

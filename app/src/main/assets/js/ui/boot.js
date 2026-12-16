@@ -91,6 +91,14 @@
 
         syncTriggerAria();
 
+        // Panel inspeksi menampilkan angka yang bergantung pada objek terpilih.
+        // Segarkan tepat saat panel dibuka supaya tidak pernah menampilkan
+        // data objek sebelumnya (bug "angka basi" pada inspector tambahan).
+        if (wantOpen && panelId === 'right' && window.VtfInspector
+            && typeof window.VtfInspector.refresh === 'function') {
+            try { window.VtfInspector.refresh(); } catch (e) {}
+        }
+
         if (announce) {
             setBootStatus(
                 (panelId === 'left' ? 'Panel MENU: ' : 'Panel INSPECT: ') + (wantOpen ? 'TERBUKA' : 'DITUTUP')
@@ -336,6 +344,17 @@
             setBootStatus('⚠ Gagal memuat UI: ' + (err && err.message ? err.message : String(err)));
         }
     }
+
+    // Segarkan inspector tambahan selama panel kanan terbuka. Interval dipakai
+    // karena pemilihan objek terjadi di dalam engine (pick viewport), bukan di
+    // event DOM yang bisa didengar langsung dari sini.
+    setInterval(function () {
+        var right = byId('right');
+        if (!right || !right.classList.contains('mobile-open')) return;
+        if (window.VtfInspector && typeof window.VtfInspector.refresh === 'function') {
+            try { window.VtfInspector.refresh(); } catch (e) {}
+        }
+    }, 1200);
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', bootUi);

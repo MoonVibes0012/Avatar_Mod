@@ -146,7 +146,7 @@
     function applyExpressionPreset(presetKey) {
         const selected = resolveExpressionTarget();
         if (!selected) {
-            setExprStatus("⚠ Pilih model dulu sebelum menerapkan ekspresi!");
+            setExprStatus("⚠ Ekspresi '" + presetKey + "' belum bisa: belum ada objek di scene.");
             return;
         }
 
@@ -277,8 +277,26 @@
         logExpr("Saved custom expression: " + rawName);
     }
 
+    /**
+     * Delegasi klik: panel kiri di-render ulang setiap boot/perubahan mode,
+     * sehingga listener per-tombol (onclick) hilang bersama elemen lamanya.
+     * Satu listener di document bertahan untuk semua render berikutnya.
+     */
+    function installExpressionDelegation() {
+        if (window.__vtfExprDelegated) return;
+        window.__vtfExprDelegated = true;
+        document.addEventListener('click', (e) => {
+            const btn = e.target && e.target.closest ? e.target.closest('.expr-btn[data-expr]') : null;
+            if (!btn) return;
+            if (btn.id === 'resetExprBtn') return; // punya jalur sendiri di bawah
+            applyExpressionPreset(btn.getAttribute('data-expr'));
+        }, true);
+    }
+    window.VtfInstallExpressionDelegation = installExpressionDelegation;
+
     function bindExpressionControls() {
         try {
+            installExpressionDelegation();
             document.querySelectorAll('#exprButtons button[data-expr], .expr-btn[data-expr]').forEach(btn => {
                 btn.onclick = () => {
                     const key = btn.getAttribute('data-expr');

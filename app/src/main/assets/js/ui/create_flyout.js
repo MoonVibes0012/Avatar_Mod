@@ -11,54 +11,59 @@
     'use strict';
 
     var LONG_PRESS_MS = 320;
+    /* Daftar variasi. Setiap entri HARUS menghasilkan geometri yang berbeda
+     * (vertex, indeks, atau bounds) — dulu beberapa entri hanya mengganti nama
+     * tetapi memanggil builder yang sama persis. `tests/test_primitive_variants.js`
+     * mengunci janji ini.
+     */
     var VARIANTS = {
         box: [
             { kind: 'box', label: 'Cube', desc: 'Kubus 1 m' },
-            { kind: 'roundedBox', label: 'Rounded Box', desc: 'Tepi membulat' },
-            { kind: 'plane', label: 'Plane', desc: 'Bidang datar' },
-            { kind: 'torus', label: 'Torus', desc: 'Cincin' }
+            { kind: 'roundedBox', label: 'Rounded Box', desc: 'Tepi membulat 0.08' },
+            { kind: 'box', label: 'Panel', desc: 'Tipis 2 x 1.2 x 0.12', params: { width: 2, height: 1.2, depth: 0.12 } },
+            { kind: 'box', label: 'Bata', desc: '2 x 0.9 x 0.6', params: { width: 2, height: 0.9, depth: 0.6 } }
         ],
         sphere: [
-            { kind: 'sphere', label: 'UV Sphere', desc: 'Bola halus' },
-            { kind: 'sphere', label: 'Bola Rapat', desc: 'Segmen rendah', params: { segments: 12, rings: 8 } },
-            { kind: 'capsule', label: 'Capsule', desc: 'Bola memanjang' },
-            { kind: 'cone', label: 'Cone', desc: 'Kerucut' }
+            { kind: 'sphere', label: 'UV Sphere', desc: '32 x 16 segmen' },
+            { kind: 'sphere', label: 'Bola Rapat', desc: '12 x 8 segmen', params: { segments: 12, rings: 8 } },
+            { kind: 'sphere', label: 'Setengah Bola', desc: 'Kubah dengan alas', params: { hemisphere: true } },
+            { kind: 'sphere', label: 'Bola Halus', desc: '48 x 32 segmen', params: { segments: 48, rings: 32 } }
         ],
         cylinder: [
-            { kind: 'cylinder', label: 'Cylinder', desc: 'Tabung 20 sisi' },
+            { kind: 'cylinder', label: 'Cylinder', desc: '20 sisi, bertutup' },
             { kind: 'cylinder', label: 'Tabung Halus', desc: '64 sisi', params: { segments: 64 } },
-            { kind: 'cone', label: 'Cone', desc: 'Kerucut' },
-            { kind: 'capsule', label: 'Capsule', desc: 'Kapsul' }
+            { kind: 'cylinder', label: 'Tabung Berongga', desc: 'Tanpa tutup', params: { openEnded: true } },
+            { kind: 'cylinder', label: 'Pipa Tipis', desc: 'Radius 0.22', params: { radiusTop: 0.22, radiusBottom: 0.22 } }
         ],
         cone: [
             { kind: 'cone', label: 'Cone', desc: 'Kerucut 20 sisi' },
-            { kind: 'cone', label: 'Kerucut Halus', desc: '48 sisi', params: { segments: 48 } },
-            { kind: 'cylinder', label: 'Cylinder', desc: 'Tabung' },
-            { kind: 'torus', label: 'Torus', desc: 'Cincin' }
+            { kind: 'cone', label: 'Frustum', desc: 'Terpancung, puncak 0.3', params: { topRadius: 0.3 } },
+            { kind: 'cone', label: 'Piramida', desc: '4 sisi', params: { segments: 4 } },
+            { kind: 'cone', label: 'Kerucut Halus', desc: '48 sisi', params: { segments: 48 } }
         ],
         torus: [
             { kind: 'torus', label: 'Torus', desc: 'Cincin standar' },
             { kind: 'torus', label: 'Cincin Tipis', desc: 'Tube 0.07', params: { tube: 0.07, segments: 48 } },
             { kind: 'torus', label: 'Cincin Tebal', desc: 'Tube 0.28', params: { tube: 0.28, segments: 32 } },
-            { kind: 'cylinder', label: 'Cylinder', desc: 'Tabung' }
+            { kind: 'torus', label: 'Cincin Besar', desc: 'Radius 0.9', params: { radius: 0.9 } }
         ],
         capsule: [
-            { kind: 'capsule', label: 'Capsule', desc: 'Standar' },
-            { kind: 'capsule', label: 'Kapsul Panjang', desc: 'Height 1.2', params: { height: 1.2 } },
-            { kind: 'sphere', label: 'UV Sphere', desc: 'Bola' },
-            { kind: 'cylinder', label: 'Cylinder', desc: 'Tabung' }
+            { kind: 'capsule', label: 'Capsule', desc: 'Tinggi 0.8' },
+            { kind: 'capsule', label: 'Kapsul Panjang', desc: 'Tinggi 1.4', params: { height: 1.4 } },
+            { kind: 'capsule', label: 'Kapsul Pendek', desc: 'Tinggi 0.4', params: { height: 0.4 } },
+            { kind: 'capsule', label: 'Kapsul Gemuk', desc: 'Radius 0.45', params: { radius: 0.45 } }
         ],
         plane: [
-            { kind: 'plane', label: 'Plane', desc: 'Bidang Y (lantai)' },
-            { kind: 'plane', label: 'Plane XZ', desc: 'Menghadap kamera', params: { axis: 'z' } },
-            { kind: 'plane', label: 'Grid 8x8', desc: 'Subdivisi 8', params: { segmentsX: 8, segmentsY: 8 } },
-            { kind: 'box', label: 'Cube', desc: 'Kubus tipis' }
+            { kind: 'plane', label: 'Plane XY', desc: 'Menghadap kamera', params: { axis: 'z' } },
+            { kind: 'plane', label: 'Plane Lantai', desc: 'Datar, normal ke atas', params: { axis: 'y' } },
+            { kind: 'plane', label: 'Plane Samping', desc: 'Normal ke samping', params: { axis: 'x' } },
+            { kind: 'plane', label: 'Grid 8 x 8', desc: 'Subdivisi 8', params: { axis: 'y', segmentsX: 8, segmentsY: 8 } }
         ],
         bone: [
             { kind: 'bone', label: 'Bone', desc: 'Oktagonal 0.6 m' },
-            { kind: 'bone', label: 'Bone Pendek', desc: '0.3 m', params: { length: 0.3 } },
-            { kind: 'bone', label: 'Bone Tebal', desc: 'Radius besar', params: { radius: 0.1 } },
-            { kind: 'humanoidBone', label: 'Humanoid Bone', desc: 'Standar humanoid' }
+            { kind: 'bone', label: 'Humanoid Bone', desc: '0.9 m + sendi', params: { shape: 'humanoid', length: 0.9 } },
+            { kind: 'bone', label: 'Bone Punggung', desc: 'Rantai tiga ruas', params: { shape: 'backbone', length: 1.2 } },
+            { kind: 'bone', label: 'Bone Kecil', desc: '0.25 m', params: { length: 0.25, radius: 0.03 } }
         ]
     };
 

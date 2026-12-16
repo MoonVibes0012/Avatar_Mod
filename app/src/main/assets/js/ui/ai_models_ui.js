@@ -42,7 +42,8 @@
         thinkBudget: 192,
         maxRetry: 2,
         repeat: 1.12,
-        modelTier: 'auto'     // auto | tiny | small | standard
+        modelTier: 'auto',    // auto | tiny | small | standard
+        lang: 'id'            // id | en — bahasa jawaban & blok berpikir
     };
 
     function readPrefs() {
@@ -217,6 +218,13 @@
         opts: function () { return Object.assign({}, opts, perfConfig(), guardConfig()); },
         perf: function () { return Object.assign({}, perf); },
         guard: function () { return Object.assign({}, guardPrefs); },
+        setGuard: function (key, value) {
+            if (!key) return false;
+            guardPrefs[key] = value;
+            savePrefs();
+            try { document.dispatchEvent(new CustomEvent('vtf:guard', { detail: { key: key, value: value } })); } catch (e) {}
+            return true;
+        },
         open: open
     };
 
@@ -373,7 +381,7 @@
                 '<div class="nm"><b>' + esc(m.name) + '</b><span>' + esc(m.mb) + ' MB</span></div>' +
                 '<div class="acts">' +
                 '<button data-act="load" data-path="' + esc(m.path) + '">Muat</button>' +
-                '<button class="ghost" data-act="optimize" data-path="' + esc(m.path) + '" data-name="' + esc(m.name) + '" data-bytes="' + esc(m.bytes || 0) + '">🎚 Optimalkan</button>' +
+                '<button class="ghost" data-act="optimize" data-path="' + esc(m.path) + '" data-name="' + esc(m.name) + '" data-bytes="' + esc(m.bytes || 0) + '">Optimalkan</button>' +
                 '<button class="ghost" data-act="delete" data-path="' + esc(m.path) + '" data-name="' + esc(m.name) + '">Hapus</button>' +
                 '</div></div>';
         }).join('');
@@ -394,7 +402,7 @@
 
             // ------------------------------------------------ performa (⚡)
             '<section class="vtf-llm-sec">' +
-            '  <div class="hd"><h4>⚡ Performa LLM</h4><span class="tag on" data-role="perf-badge">Hemat 30–50% KV</span></div>' +
+            '  <div class="hd"><h4><span class="h-ico"></span>Performa LLM</h4><span class="tag on" data-role="perf-badge">Hemat 30–50% KV</span></div>' +
             switchRow('Flash Attention',
                 'Mengurangi KV cache & memori sementara hingga ~50% saat konteks panjang',
                 perf.flash_attn, 'flash_attn', 'perf') +
@@ -422,6 +430,9 @@
             segRow('Thinking', 'thinking', 'guard', [
                 { v: 'off', t: 'Off' }, { v: 'auto', t: 'Auto' }, { v: 'always', t: 'Always' }
             ], guardPrefs.thinking) +
+            segRow('Bahasa jawaban', 'lang', 'guard', [
+                { v: 'id', t: 'Indonesia' }, { v: 'en', t: 'English' }
+            ], guardPrefs.lang || 'id') +
             '<label class="slider"><span>Maks token berpikir</span><input type="range" min="0" max="512" step="32" value="' +
             guardPrefs.thinkBudget + '" data-opt="thinkBudget"><b data-val="thinkBudget">' + guardPrefs.thinkBudget + '</b></label>' +
             '  <p class="note" data-role="capability">Auto: format dipilih dari keluarga model ' +
@@ -430,7 +441,7 @@
 
             // ------------------------------------------- guardrails
             '<section class="vtf-llm-sec">' +
-            '  <div class="hd"><h4>🛡️ Guardrails</h4>' +
+            '  <div class="hd"><h4><span class="h-ico"></span>Guardrails</h4>' +
             '    <div class="btns"><button class="ghost" data-act="reset-cb">Reset</button>' +
             '    <button data-act="probe">Uji Model</button></div></div>' +
             '  <div class="vtf-health" data-role="health"><span class="h dot-ok">🟢</span>' +
@@ -505,6 +516,15 @@
                 refreshReadout();
                 refreshCapability();
                 savePrefs();
+                if (key === 'lang' && window.VtfChat && typeof window.VtfChat.applyLanguage === 'function') {
+                    try { window.VtfChat.applyLanguage(v); } catch (e) {}
+                }
+                if (key === 'lang') {
+                    try { document.dispatchEvent(new CustomEvent('vtf:lang', { detail: { lang: v } })); } catch (e) {}
+                }
+                if (key === 'thinking') {
+                    try { document.dispatchEvent(new CustomEvent('vtf:thinking', { detail: { mode: v } })); } catch (e) {}
+                }
             });
         });
     }
@@ -785,6 +805,13 @@
         perf: function () { return Object.assign({}, perf, opts, { modelName: currentModelName }); },
         modelName: function () { return currentModelName; },
         guard: function () { return Object.assign({}, guardPrefs); },
+        setGuard: function (key, value) {
+            if (!key) return false;
+            guardPrefs[key] = value;
+            savePrefs();
+            try { document.dispatchEvent(new CustomEvent('vtf:guard', { detail: { key: key, value: value } })); } catch (e) {}
+            return true;
+        },
         estimateRamMb: estimateRamMb,
         readout: readoutText,
         savePrefs: savePrefs
