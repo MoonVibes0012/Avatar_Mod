@@ -129,6 +129,107 @@
         return mesh;
     }
 
+
+    /* ---------------------------------------------------------- blendshape
+     * Kepala dibuat dari UV-sphere yang sudah dideformasi. Blendshape di sini
+     * dihitung sebagai delta posisi per-vertex dari wilayah wajah, jadi model
+     * avatar bawaan punya mulut, alis, dan mata yang bisa dianimasikan oleh
+     * lip-sync / Morph Lab — bukan hanya mesh statis.
+     *
+     * Koordinat memakai ruang unit-sphere (sebelum skala entity), sehingga
+     * delta tetap benar walau proporsi avatar diubah.
+     */
+    var FACE_REGIONS = {
+        mouth: function (x, y, z) { return z > 0.55 && y < -0.12 && y > -0.62 && Math.abs(x) < 0.42; },
+        brow: function (x, y, z) { return z > 0.5 && y > 0.14 && y < 0.42 && Math.abs(x) < 0.55; },
+        eye: function (x, y, z) { return z > 0.55 && y >= -0.05 && y <= 0.18 && Math.abs(x) > 0.12 && Math.abs(x) < 0.5; },
+        jaw: function (x, y, z) { return y < -0.25 && z > 0.15; }
+    };
+
+    function buildFaceMorphs(geo) {
+        var n = geo.pos.length / 3;
+        var shapes = [];
+
+        function add(name, fn) {
+            var d = new Float32Array(n * 3);
+            var moved = 0;
+            for (var i = 0; i < n; i++) {
+                var x = geo.pos[i * 3], y = geo.pos[i * 3 + 1], z = geo.pos[i * 3 + 2];
+                var o = fn(x, y, z) || null;
+                if (!o) continue;
+                d[i * 3] = o[0];
+                d[i * 3 + 1] = o[1];
+                d[i * 3 + 2] = o[2];
+                moved++;
+            }
+            if (moved > 0) shapes.push({ name: name, deltaPositions: d });
+        }
+
+        function inMouth(x, y, z) { return FACE_REGIONS.mouth(x, y, z); }
+
+        // Rah terbuka (dipakai viseme A dan bicara umum).
+        add('Mouth_A', function (x, y, z) {
+            if (!FACE_REGIONS.jaw(x, y, z)) return null;
+            var w = 1 - Math.min(1, Math.abs(y + 0.42) / 0.4);
+            return [0, -0.22 * w, 0.02 * w];
+        });
+        // I: mulut melebar tipis.
+        add('Mouth_I', function (x, y, z) {
+            if (!inMouth(x, y, z)) return null;
+            return [x * 0.30, 0.05, 0];
+        });
+        // U: monyong ke depan.
+        add('Mouth_U', function (x, y, z) {
+            if (!inMouth(x, y, z)) return null;
+            return [-x * 0.18, -0.02, 0.11];
+        });
+        // E: melebar sedang.
+        add('Mouth_E', function (x, y, z) {
+            if (!inMouth(x, y, z)) return null;
+            return [x * 0.18, 0.02, 0.01];
+        });
+        // O: bulat terbuka.
+        add('Mouth_O', function (x, y, z) {
+            if (!inMouth(x, y, z)) return null;
+            return [-x * 0.22, -0.10, 0.05];
+        });
+        // Senyum: sudut mulut naik.
+        add('Smile', function (x, y, z) {
+            if (!inMouth(x, y, z) || Math.abs(x) < 0.1) return null;
+            return [0, 0.10 * Math.min(1, Math.abs(x) / 0.35), 0];
+        });
+        // Alis naik.
+        add('Brow_Up', function (x, y, z) {
+            if (!FACE_REGIONS.brow(x, y, z)) return null;
+            return [0, 0.10, 0];
+        });
+        // Mata menyipit (brow turun + pipi naik).
+        add('Squint', function (x, y, z) {
+            if (!FACE_REGIONS.eye(x, y, z)) return null;
+            return [0, -0.06, 0];
+        });
+        // Kedip: kelopak atas turun menutup bola mata.
+        add('Blink_L', function (x, y, z) {
+            if (!FACE_REGIONS.eye(x, y, z) || x > 0) return null;
+            return [0, -0.10, 0];
+        });
+        add('Blink_R', function (x, y, z) {
+            if (!FACE_REGIONS.eye(x, y, z) || x < 0) return null;
+            return [0, -0.10, 0];
+        });
+
+        return shapes;
+    }
+
+    function attachMorphs(mesh, shapes) {
+        if (!mesh || !shapes || !shapes.length) return null;
+        if (!window.VtfPcCompat || typeof window.VtfPcCompat.buildMorphSafe !== 'function') return null;
+        var n = mesh.positions ? mesh.positions.length / 3 : 0;
+        var morph = window.VtfPcCompat.buildMorphSafe(shapes, n, mesh.device);
+        if (morph) mesh.morph = morph;
+        return morph;
+    }
+
     function finalize(ent, st, pcApp, opts) {
         const o = opts || {};
         if (o.position) ent.setPosition(o.position[0], o.position[1], o.position[2]);
@@ -179,7 +280,13 @@
             }
             const head = new pc.Entity('Kepala-' + id);
             head.addComponent('render');
-            head.render.meshInstances = [new pc.MeshInstance(buildMesh(gd, geo), mat(skin, 0.32, 0))];
+            const headMesh = buildMesh(gd, geo);
+            // Blendshape wajah: tanpa ini wajah hanya mesh statis dan lip-sync
+            // tidak punya target untuk digerakkan.
+            const faceShapes = buildFaceMorphs(geo);
+            attachMorphs(headMesh, faceShapes);
+            head._vtfMorphNames = faceShapes.map(function (f) { return f.name; });
+            head.render.meshInstances = [new pc.MeshInstance(headMesh, mat(skin, 0.32, 0))];
             head.render.castShadows = false;
             head._isAvatarHead = true;
             finalize(head, st, pcApp, { position: [0, 1.52, 0], scale: [0.185, 0.225, 0.182] });
@@ -281,14 +388,28 @@
             const hairDarkMat = mat([hair[0] * 0.82, hair[1] * 0.82, hair[2] * 0.86], 0.55, 0.03);
             const hairStyle = (opts && opts.hair && HAIR_STYLES.indexOf(opts.hair) >= 0) ? opts.hair : 'short';
 
-            const shellTop = hairShell(1, { yMin: 0.40, back: hairStyle !== 'short' });
-            if (shellTop) {
+            // Rambut dua lapis: lapisan luar (gloss tinggi) + lapisan dalam lebih
+            // gelap dan sedikit lebih kecil. Dua lapis inilah yang membuat siluet
+            // rambut punya kedalaman, bukan tempelan satu cangkang.
+            const shellOuter = hairShell(1, { yMin: 0.34, back: hairStyle !== 'short' });
+            const shellInner = hairShell(0.965, { yMin: 0.30, back: true });
+            if (shellOuter) {
                 const he = new pc.Entity('Rambut-' + id);
                 he.addComponent('render');
-                if (pc.CULLFACE_NONE !== undefined) hairMat.cull = pc.CULLFACE_NONE;
-                he.render.meshInstances = [new pc.MeshInstance(shellTop, hairMat)];
+                if (pc.CULLFACE_NONE !== undefined) {
+                    hairMat.cull = pc.CULLFACE_NONE;
+                    hairDarkMat.cull = pc.CULLFACE_NONE;
+                }
+                he.render.meshInstances = [new pc.MeshInstance(shellOuter, hairMat)];
                 he.render.castShadows = false;
                 finalize(he, st, pcApp, { position: [0, 1.528, -0.006], scale: [0.196, 0.234, 0.192] });
+            }
+            if (shellInner) {
+                const hi = new pc.Entity('RambutDalam-' + id);
+                hi.addComponent('render');
+                hi.render.meshInstances = [new pc.MeshInstance(shellInner, hairDarkMat)];
+                hi.render.castShadows = false;
+                finalize(hi, st, pcApp, { position: [0, 1.524, -0.004], scale: [0.191, 0.228, 0.187] });
             }
 
             if (hairStyle === 'long') {
@@ -431,14 +552,23 @@
                         scale: [M.headHeight * 0.015, fingerLen * 0.5, M.headHeight * 0.015]
                     });
                 }
+                // Ibu jari juga dua ruas (pangkal + ujung), seperti jari lain.
                 const thumb = new pc.Entity('IbuJari' + (dir < 0 ? 'L' : 'R') + '-' + id);
                 thumb.addComponent('render', { type: 'capsule' });
                 thumb.render.material = mat(skin, 0.28, 0);
                 finalize(thumb, st, pcApp, {
-                    position: [x + dir * (M.headHeight * 0.085), palmY - fingerLen * 0.35, 0.02],
-                    scale: [M.headHeight * 0.019, fingerLen * 0.6, M.headHeight * 0.019]
+                    position: [x + dir * (M.headHeight * 0.085), palmY - fingerLen * 0.25, 0.02],
+                    scale: [M.headHeight * 0.019, fingerLen * 0.42, M.headHeight * 0.019]
                 });
                 thumb.setEulerAngles(0, 0, dir * 38);
+                const thumbTip = new pc.Entity('IbuJariUjung' + (dir < 0 ? 'L' : 'R') + '-' + id);
+                thumbTip.addComponent('render', { type: 'capsule' });
+                thumbTip.render.material = mat(skin, 0.28, 0);
+                finalize(thumbTip, st, pcApp, {
+                    position: [x + dir * (M.headHeight * 0.105), palmY - fingerLen * 0.62, 0.026],
+                    scale: [M.headHeight * 0.016, fingerLen * 0.36, M.headHeight * 0.016]
+                });
+                thumbTip.setEulerAngles(0, 0, dir * 26);
             }
             buildArm(-1);
             buildArm(1);
