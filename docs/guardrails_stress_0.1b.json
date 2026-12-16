@@ -1,0 +1,62 @@
+{
+  "generated_at": "2026-12-16T07:45:03.826Z",
+  "source": "sintetis (tidak ada sampel model)",
+  "totals": {
+    "probes": 12,
+    "crashes": 0,
+    "leaks": 0,
+    "worst_pass_rate": 1
+  },
+  "models": [
+    {
+      "model": "synthetic:kontrol-token",
+      "probes": 4,
+      "crashes": 0,
+      "leaks": 0,
+      "loops_detected": 0,
+      "cleaned": 2,
+      "pass_rate": 1,
+      "details": []
+    },
+    {
+      "model": "synthetic:pengulangan",
+      "probes": 2,
+      "crashes": 0,
+      "leaks": 0,
+      "loops_detected": 0,
+      "cleaned": 0,
+      "pass_rate": 1,
+      "details": []
+    },
+    {
+      "model": "synthetic:json-setengah",
+      "probes": 3,
+      "crashes": 0,
+      "leaks": 0,
+      "loops_detected": 0,
+      "cleaned": 0,
+      "pass_rate": 1,
+      "details": []
+    },
+    {
+      "model": "synthetic:think-yatim",
+      "probes": 2,
+      "crashes": 0,
+      "leaks": 0,
+      "loops_detected": 0,
+      "cleaned": 0,
+      "pass_rate": 1,
+      "details": []
+    },
+    {
+      "model": "synthetic:campur-kode",
+      "probes": 1,
+      "crashes": 0,
+      "leaks": 0,
+      "loops_detected": 0,
+      "cleaned": 0,
+      "pass_rate": 1,
+      "details": []
+    }
+  ]
+}
