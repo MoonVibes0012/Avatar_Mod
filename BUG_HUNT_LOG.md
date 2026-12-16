@@ -577,6 +577,281 @@ packaging, UI). 32 bug sesi sebelumnya tetap berlaku; di bawah ini yang **baru**
 
 ---
 
+
+## Sesi 2.2 — audit UI (BH-47 … BH-60)
+
+### BH-47 — Repo tidak bisa di-build: aset ikon adaptif hilang
+
+- **Gejala**: `:app:processReleaseResources` gagal — `resource mipmap/ic_launcher_foreground not found`
+  (dirujuk `res/mipmap-hdpi/ic_launcher.xml`), `@color/ic_launcher_background` tidak ada,
+  dan `res/mipmap-anydpi-v26/` kosong.
+- **Akar masalah**: unggahan terakhir ("Add files via upload") tidak menyertakan berkas
+  biner/XML: `ic_launcher_foreground.png`, `mipmap-anydpi-v26/*.xml`, `values/colors.xml`.
+  `test_packaging_contract.js` sudah menangkapnya sejak awal, tetapi kegagalan itu tidak
+  pernah masuk log.
+- **Perbaikan**: dibuat `ic_launcher_foreground.png` di lima densitas (108/162/216/324/432 px,
+  monogram "V" + cincin, safe-zone 72/108), `mipmap-anydpi-v26/ic_launcher{,_round}.xml`, dan
+  `values/colors.xml` (`ic_launcher_background = #0C0E10`, sama dengan `--bg`).
+- **Test pengunci**: `tests/test_packaging_contract.js` (adaptive icon + 5 densitas + sizes).
+- **Status**: FIXED.
+
+### BH-48 — `tools/check_arm_compat.sh` tidak executable setelah clone
+
+- **Gejala**: gate rilis gagal di mesin bersih: "skrip tidak executable"; audit ARM tidak jalan,
+  sehingga pemeriksaan 16 KB page size & hard-float armv7 terlewat.
+- **Akar masalah**: mode berkas 100644 tersimpan di Git (bit +x tidak ikut).
+- **Perbaikan**: `chmod +x` (mode 100755 di-commit). Skrip tetap memeriksa `0x4000`, `hard-float`,
+  dan simbol `Java_com_onisonge_vtuberforge`.
+- **Test pengunci**: `tests/test_packaging_contract.js` → "skrip audit ARM ada, executable…".
+- **Status**: FIXED.
+
+### BH-49 — 33 fitur terdaftar tetapi tidak punya wajah di layar
+
+- **Gejala**: `menu_features.js` mendaftarkan 18 kelompok aksi (proyek, preset, template, linimasa,
+  autosave, ekspor/impor, cadangan, diagnostik, tema, bantuan, rekam, model, toolpack, …) dan
+  `inspector_extras.js` 15 section (Mesh Info … Validator). Tidak satu pun muncul di panel:
+  menu hanya berisi primitif/berkas/animasi/ekspresi, inspector berhenti di "Aksi Objek".
+  Di mata pengguna, fitur-fitur itu **tidak ada**.
+- **Akar masalah**: kedua modul hanya mengekspor API (`window.VtfMenu`, `window.VtfInspector`);
+  tidak ada `mount()`, tidak ada elemen host, dan `panels_template.js` tidak pernah memanggilnya.
+- **Perbaikan**: ditambah `VtfMenu.mount(host)` (+ delegasi klik, refresh opsi, autosave timer)
+  dan `VtfInspector.mount(host)` (+ `refresh()`), elemen `#menuFeatureHost` di panel kiri dan
+  `#inspectExtraHost` di panel kanan, lalu pemanggilan setelah `renderPanelsTemplates()`.
+  Inspector di-refresh saat panel dibuka dan tiap 1,2 s selama terbuka (pemilihan objek terjadi
+  di dalam engine, bukan event DOM).
+- **Test pengunci**: `tests/test_user_journey.js` (5 blok menu + 17 section inspector × 3 viewport),
+  `tests/test_no_dead_buttons.js` (101 tombol).
+- **Status**: FIXED.
+
+### BH-50 — Semua tombol section inspector tambahan mati
+
+- **Gejala**: setelah BH-49 diperbaiki, 16 tombol (Segarkan, Tambah, Simpan ×4, Ukur, Periksa, …)
+  tidak bereaksi.
+- **Akar masalah**: `mount()` menulis `host.dataset.bound = '1'` **sebelum** memanggil `bind()`,
+  sedangkan `bind()` langsung `return` bila penanda itu sudah ada. Listener tidak pernah terpasang.
+- **Perbaikan**: penanda dipasang di dalam `bind()` setelah pemeriksaan; `mount()` menghapus
+  penanda lama agar re-mount tetap memasang listener baru.
+- **Test pengunci**: `tests/test_no_dead_buttons.js` (efek dideteksi lewat MutationObserver).
+- **Status**: FIXED.
+
+### BH-51 — Variasi primitif hanya mengganti nama
+
+- **Gejala**: menu tekan-lama menampilkan Cube / Rounded Box / Frustum / Plane tiga orientasi /
+  Humanoid Bone / Bone Punggung, tetapi beberapa mesh **identik**: `cone({topRadius})` menghasilkan
+  kerucut yang sama, `sphere({hemisphere})` bola penuh, `cylinder({openEnded})` tetap bertutup,
+  `humanoidBone` sama dengan `bone`, dan label "Plane Lantai"/"Plane XZ" menunjuk sumbu yang sama.
+- **Akar masalah**: parameter diteruskan UI tetapi **diabaikan builder**; `humanoidBone` dipetakan
+  ke fungsi `bone` yang sama tanpa `shape`.
+- **Perbaikan**: `geometry.js` — `cone` membangun frustum sejati (delegasi ke `cylinder` bila
+  `topRadius > 0`), `uvSphere` mendukung `hemisphere` (+ alas datar), `cylinder` mendukung
+  `openEnded`, `bone` mendukung `shape: 'humanoid'` (oktagonal + bola sendi) dan `'backbone'`
+  (rantai tiga ruas). `create_flyout.js` — daftar varian ditulis ulang: 8 grup × 4 varian yang
+  semuanya berbeda geometri, dengan label sesuai wujud.
+- **Test pengunci**: `tests/test_primitive_variants.js` (32 varian; sidik jari
+  vertex+indeks+bounds harus unik per grup, label wajib, normal plane berbeda, `validate()` bersih).
+- **Status**: FIXED.
+
+### BH-52 — Tombol ekspresi mati setelah panel di-render ulang
+
+- **Gejala**: "Happy/Angry/Sad/Surprised/Blink" kadang tidak bereaksi; pesan status juga tidak
+  membedakan preset sehingga terasa seperti tombol mati.
+- **Akar masalah**: `bindExpressionControls()` memasang `btn.onclick` pada elemen hasil render
+  pertama; `renderLeftPanel()` mengganti `innerHTML` seluruh panel (boot, ganti mode), sehingga
+  listener ikut hilang. Pesan "Pilih model dulu" identik untuk semua preset.
+- **Perbaikan**: delegasi klik sekali di `document` (`installExpressionDelegation`, capture phase)
+  yang bertahan lintas render; pesan status menyebut nama preset.
+- **Test pengunci**: `tests/test_no_dead_buttons.js` (panel Menu, 36 tombol).
+- **Status**: FIXED.
+
+### BH-53 — Panel AI Lokal meluber & bertumpuk
+
+- **Gejala**: kartu pengaturan AI lebih lebar dari viewport (tutup "×" terpotong di 360 px), isi
+  meluber horizontal, tombol utama memakai gradient ungu, dan section tampil sebagai kartu di dalam
+  kartu.
+- **Akar masalah**: `.vtf-llm-sheet` memberi `padding: 12px` sementara `.vtf-llm-card` memakai
+  `min-width: 560px`/`width: 100%` tanpa `min-width: 0`; `style.css` menata `.vtf-llm-card button`
+  dengan `linear-gradient(...) !important`; isi tidak punya `min-height: 0` sehingga flex tidak
+  bisa menyusut.
+- **Perbaikan**: `css/studio.css` — sheet full-bleed (`padding: 0`, `align-items: stretch`), kartu
+  `width/height: 100%`, header `flex: none`, body `flex: 1 1 auto; min-height: 0; overflow-y: auto`,
+  tombol/section dinormalkan (garis pemisah, bukan kartu), semua gradient/blur dimatikan lewat
+  lapisan penjaga.
+- **Test pengunci**: `tests/test_user_journey.js` → `ai-lokal` (kartu ≤ viewport, `bodyOverflowX ≤ 2`,
+  4 section, pemilih bahasa) dan `ai-scroll`.
+- **Status**: FIXED.
+
+### BH-54 — Status & toast bertumpuk dengan dock dan panel
+
+- **Gejala**: pill status ("Panel INSPECT: DITUTUP") menimpa dock dan tepi bawah panel;
+  toast muncul di tempat yang sama sehingga dua pesan saling menutupi.
+- **Akar masalah**: `#status` diposisikan `bottom: dock + 8px`, sedangkan panel berakhir tepat di
+  ketinggian itu (terukur: status `y=551..576`, panel `y=96..570`, dock `y=572`).
+- **Perbaikan**: status dan toast dipindah ke bawah header (paruh atas layar), lebar dibatasi
+  `min(92vw, 420px)`, `#vtfToastHost` menumpuk ke bawah. Tidak ada lagi perhitungan `bottom`
+  yang bergantung pada tinggi dock.
+- **Test pengunci**: `tests/test_user_journey.js` → `measure()` (overlap = 0 di 3 viewport).
+- **Status**: FIXED.
+
+### BH-55 — `<details>` tidak benar-benar tertutup
+
+- **Gejala**: blok "Proses berpikir" yang seharusnya tertutup tetap setinggi 50 px (isi terbaca
+  samar), dan section panel yang dilipat menyisakan ruang kosong menggantung.
+- **Akar masalah**: Chromium menyembunyikan isi `<details>` lewat slot internal; begitu isi diberi
+  `display` sendiri (flex/block) oleh stylesheet aplikasi, aturan itu kalah — atribut `open`
+  hilang tetapi isi tetap terlukis.
+- **Perbaikan**: `details:not([open]) > *:not(summary) { display: none !important; }` di
+  `studio.css`, plus `summary { list-style: none }` untuk marker bawaan.
+- **Test pengunci**: `tests/test_thinking_ui.js` (tinggi 34 px → 0 saat tertutup; buka/tutup).
+- **Status**: FIXED.
+
+### BH-56 — Ikon chat memakai glyph & `title` bawaan
+
+- **Gejala**: tombol perkecil/bersihkan/tutup memakai karakter "–/⌫/✕" (glyph kotak-kotak di
+  beberapa font), kirim memakai "➤"; penjelasan hanya lewat `title`, yang tidak pernah muncul di
+  WebView sentuh.
+- **Perbaikan**: ikon garis SVG 16 px, `data-tip` untuk tooltip in-app, `aria-label` tetap;
+  baris meta "Transport MCP in-process. Engine NLU lokal." tanpa titik tengah.
+- **Test pengunci**: `tests/test_user_journey.js` → `chat`, `tests/test_toolbar_ux.js` (pola tooltip).
+- **Status**: FIXED.
+
+### BH-57 — Thinking UI & bahasa belum tersambung
+
+- **Gejala**: tidak ada cara memilih mode berpikir dari chat, blok pikir tidak menampilkan jumlah
+  token, dan tidak ada pilihan bahasa jawaban; `thinking_engine.js` sudah mendukung `off/auto/always`
+  tetapi UI tidak pernah menulisnya.
+- **Akar masalah**: mode hanya ada di panel AI (tanpa umpan balik ke chat), `addThink` memakai
+  emoji + `<pre>` tanpa gaya, `local_ai.systemPrompt()` selalu menulis "Bahasa balasan: Indonesia".
+- **Perbaikan**: tombol `Think` di header chat (berputar Off→Auto→Always, menulis
+  `VtfAiModels.setGuard('thinking', …)`), ringkasan blok pikir memuat mode + perkiraan token
+  (`panjang/4`), `VtfChat.renderThink()` diekspos untuk `local_ai` & test, pemilih
+  "Bahasa jawaban" (Indonesia/English) disimpan di `vtf.llm.guard.v1`, dan `systemPrompt()`
+  menyuntik aturan bahasa sesuai preferensi.
+- **Test pengunci**: `tests/test_thinking_ui.js` (19 pemeriksaan, termasuk persist setelah reload
+  dan layar 320 px).
+- **Status**: FIXED.
+
+### BH-58 — Info animasi inspector selalu kosong
+
+- **Gejala**: section Animation pada objek beranimasi menampilkan "Klip: tidak ada".
+- **Akar masalah**: `animInfo()` memeriksa `g.VtfAnim`, sedangkan mixer mendaftarkan diri sebagai
+  `g.VtfAnimation`.
+- **Perbaikan**: baca `VtfAnimation` lalu jatuh ke `VtfAnim` untuk kompatibilitas.
+- **Test pengunci**: `tests/test_no_dead_buttons.js` (section Animation merespons "Putar klip").
+- **Status**: FIXED.
+
+### BH-59 — Tooltip muncul di tengah dialog
+
+- **Gejala**: membuka panel AI memunculkan balon "Pengaturan AI Lokal" yang menutupi judul panel;
+  balon juga muncul untuk elemen dekoratif yang hanya punya `aria-label`.
+- **Akar masalah**: `targetOf()` memakai `[data-tip],[aria-label]`, sehingga root dialog
+  (yang punya `aria-label`) ikut menjadi pemicu saat menerima fokus.
+- **Perbaikan**: hanya `[data-tip]` yang memicu; `aria-label` tetap dipakai sebagai cadangan teks
+  bila elemen punya `data-tip` kosong.
+- **Test pengunci**: `tests/test_toolbar_ux.js` (balon hanya dari `[data-tip]`).
+- **Status**: FIXED.
+
+### BH-60 — Uji lama mengunci emoji di judul panel
+
+- **Gejala**: `test_flash_attn_ui.js` gagal setelah judul "⚡ Performa LLM" / "🛡️ Guardrails"
+  diganti tanpa emoji sesuai DESIGN_RULES.
+- **Akar masalah**: test mengunci string dekoratif, bukan perilaku.
+- **Perbaikan**: assertion diarahkan ke label ("Performa LLM", "Guardrails", badge "Hemat 30–50% KV").
+- **Status**: FIXED.
+
+### BH-61 — KV cache tidak dibersihkan pada percakapan baru
+
+- **Gejala**: percakapan kedua pada model yang sama kadang mengulang jawaban
+  pertama, atau menjawab dengan konteks yang sudah tidak relevan.
+- **Akar masalah**: `Session::generate_impl` meneruskan `reuse_kv` apa adanya,
+  tetapi tidak memanggil `reset_kv()` saat `reuse_kv = false`. llama.cpp hanya
+  membuang prefix bila diminta; tanpa itu posisi KV tetap terpakai.
+- **Perbaikan**: `if !opts.reuse_kv { self.ctx.reset_kv(); }` sebelum generasi,
+  jadi `prefix = 0` selalu berarti konteks kosong.
+- **Test pengunci**: `test_bad_models_matrix.js` (skenario `stream` + `loop`
+  berjalan berurutan pada sesi yang sama tanpa saling mewarisi).
+
+### BH-62 — GBNF yang tidak terjangkau menghasilkan keluaran kosong
+
+- **Gejala**: dengan grammar tool-call, model 100 M kadang menghasilkan nol
+  token (`text == ""`) sementara `gen_tokens > 0`; UI menampilkan kartu kosong.
+- **Akar masalah**: tidak ada jalur pemulihan. Grammar memaksa token pertama
+  yang tidak pernah dipilih model, sampler berhenti, dan pemanggil menerima
+  jawaban kosong tanpa penjelasan.
+- **Perbaikan**: `Session::generate_guarded` mendeteksi `FailureKind::Empty`
+  saat grammar aktif, melepas grammar, mengulang **sekali** (eskalasi level 1),
+  lalu menyerahkan hasilnya ke `sanitize_output` + `output_guard`. Kegagalan
+  kedua tetap `Err` terstruktur.
+- **Test pengunci**: `test_bad_models_matrix.js` (`gbnf_ok`, `tool_forced_ok`).
+
+### BH-63 — Model yang mengulang frasa mengunci UI sampai anggaran habis
+
+- **Gejala**: satu model IQ1_S mengulang "saya adalah asisten." sampai 256 token;
+  UI membeku ~30 detik dan pengguna tidak bisa membatalkan karena tombol Stop
+  baru aktif setelah generasi dimulai.
+- **Akar masalah**: tidak ada deteksi pengulangan di jalur stream.
+- **Perbaikan**: `hardening::LoopDetector` dipanggil di trampolin C setiap
+  potongan; bila pola 1–32 karakter terulang ≥6 kali (≥12 untuk satu karakter),
+  token batal diaktifkan dari dalam callback, `FinishReason::Filter`
+  dikembalikan, dan kejadiannya dicatat di `ModelLedger`.
+- **Test pengunci**: `test_bad_models_matrix.js` (`loop_tokens < 256`,
+  `loop_ms < 120000`) + unit test `detects_phrase_repetition`,
+  `normal_text_is_not_a_loop`.
+
+### BH-64 — Penanda batal bocor setelah loop dipotong
+
+- **Gejala**: setelah satu generasi dipotong karena pengulangan, semua generasi
+  berikutnya pada sesi yang sama berhenti di 0 token (`finish=cancelled`).
+- **Akar masalah**: `Session::generate_impl` hanya memanggil `cancel.reset()`
+  bila `cancelled` benar. Saat loop guard yang membatalkan, `cancelled` sengaja
+  di-set `false` (supaya alasan akhirnya `Filter`), sehingga flag batal tetap
+  menyala.
+- **Perbaikan**: penanda dibersihkan kapan pun ia menyala, apa pun alasannya;
+  ada komentar di kode agar tidak "dirapikan" kembali.
+- **Test pengunci**: `test_bad_models_matrix.js` (skenario `loop` diikuti
+  `cancel` dan `budget` — keduanya harus menghasilkan token).
+
+### BH-65 — Shim mengganti GBNF pemanggil dengan penjaga JSON
+
+- **Gejala**: grammar sah `root ::= "atas" | "bawah"` tidak pernah berlaku;
+  keluaran selalu berupa objek `{"name": …}`. Audit melaporkan "GBNF tidak
+  dipatuhi", padahal yang salah bukan model.
+- **Akar masalah**: `make_sampler_inner()` memakai `make_json_guard(…, "{\"name\":")`
+  untuk **semua** grammar kecuali env `VTF_NATIVE_GRAMMAR` diset.
+- **Perbaikan**: `llama_sampler_init_grammar(vocab, grammar, "root")` jadi jalur
+  utama; penjaga JSON hanya cadangan bila inisialisasi gagal. `VTF_JSON_GUARD=1`
+  mengembalikan perilaku lama untuk debugging.
+- **Test pengunci**: `test_bad_models_matrix.js` → `gbnf_honored` true pada 5
+  model yang bisa dimuat (`atas`/`bawah`), dan `gbnf_ok` tetap true saat model
+  tidak sanggup (fallback terukur lewat `gbnf_fallback`).
+
+### BH-66 — Berkas uji integrasi tertimpa catatan rilis
+
+- **Gejala**: `cargo clippy --all-targets -- -D warnings` gagal dengan 18 error
+  parse di `native-engine/tests/tests_llama_engine.rs`: isinya paragraf laporan
+  ("Rilis 2.1.0 sudah tuntas sampai APK…"), bukan kode.
+- **Akar masalah**: pada sesi sebelumnya, hasil laporan ditulis ke path berkas
+  uji dan ikut ter-commit. `cargo test --lib` tidak menyentuh `tests/`, jadi
+  kerusakan ini tidak terlihat.
+- **Perbaikan**: berkas ditulis ulang menjadi 6 uji integrasi: bentuk
+  `status_json`, `unload/cancel` id asing, validator grammar, repair JSON +
+  tangga eskalasi, detektor loop vs prosa, dan siklus muat→streaming→unload
+  (dengan model nyata bila `VTF_MODEL_DIR` diisi).
+- **Test pengunci**: `cargo test --features llm,jni-bridge --test tests_llama_engine`
+  (6 lulus) + `cargo clippy --all-targets` (0 warning).
+- **Status**: FIXED.
+
+### BH-67 — Cache Gradle `.kotlin/sessions` dianggap "berkas dummy"
+
+- **Gejala**: `test_packaging_contract.js` gagal setelah `./gradlew assembleRelease`
+  membuat `.kotlin/sessions`.
+- **Akar masalah**: uji menganggap direktori `.kotlin` harus kosong, padahal
+  Gradle/Kotlin menulis cache di sana pada setiap build.
+- **Perbaikan**: uji hanya menolak isi selain `sessions`; `.kotlin/` masuk
+  `.gitignore`.
+- **Status**: FIXED.
+
+---
+
 ## Catatan metode (sesi ini)
 
 - Setiap bug di atas punya bukti sebelum/sesudah: log build, keluaran matriks,

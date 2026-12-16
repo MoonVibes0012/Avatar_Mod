@@ -518,3 +518,78 @@ Mesin uji tidak memiliki Android SDK/NDK maupun Gradle cache, jadi:
 
 Semua yang bisa diuji tanpa perangkat sudah diuji dan lulus; tidak ada klaim
 "selesai" untuk langkah yang belum dijalankan.
+
+---
+
+# Sesi 2.2 — tampilan, fitur, dan ketahanan model cacat
+
+**Tanggal:** 16 Desember 2026 · **Paket:** `VTuberForge-2.1.0-release-files.zip`
+(APK) + `VTuberForge-2.1.0-source.zip` (source only) ·
+**Sertifikat:** `D7:C9:F2:B5:B8:32:16:C4:8C:6E:6A:D2:E8:35:29:A4:15:AD:1E:5D:E1:88:A7:34:AB:22:DB:52:C6:2D:66:14`
+
+Rilis 2.1.0 sudah menghasilkan APK ter-sign. Sesi ini tidak mengulang itu; yang
+dikerjakan adalah **jarak antara "fitur ada di kode" dan "fitur ada di layar"**,
+lalu **ketahanan** saat model yang dimuat memang cacat.
+
+## 1. Yang benar-benar berubah untuk pengguna
+
+1. **33 fitur yang dulu tak terlihat sekarang punya UI.** Menu punya 5 blok
+   (Alat & Proyek, Riwayat & Autosave, Ekspor/Impor/Cadangan, Diagnostik,
+   Tampilan) dan Inspector punya 15 section tambahan (Mesh Info … Validator).
+   Tombol yang belum punya API diberi label **"Segera hadir"** dan dinonaktifkan
+   — tidak ada tombol aktif yang diam.
+2. **Panel AI Lokal tidak lagi bertumpuk atau meluber.** Kartu selebar viewport,
+   isi bisa di-scroll, tombol utama memakai aksen datar (bukan gradient ungu),
+   status/toast pindah ke bawah header.
+3. **Toolbar atas berlabel.** Ikon tetap, tetapi setiap tombol punya teks pendek
+   + tooltip in-app (tekan-lama 420 ms), target sentuh ≥44 px.
+4. **Thinking UI**: chip `Think` (Off → Auto → Always), blok "Proses berpikir"
+   yang bisa dilipat dengan perkiraan token, dan pilihan bahasa jawaban
+   **Indonesia / English** yang benar-benar disuntik ke system prompt.
+5. **Avatar**: proporsi 1:6–1:7, wajah lengkap, 10 blendshape, rambut dua lapis,
+   3 gaya rambut/outfit.
+6. **Variasi primitif & bone tidak lagi sekadar ganti nama** — frustum, belahan
+   bola, tabung berongga, plane tiga orientasi, humanoid/backbone bone punya
+   geometri berbeda (dikunci uji vertex/bounds/normal).
+
+## 2. Audit 6 model cacat — hasil
+
+`docs/bad_model_matrix.json`, 12 skenario per model, 0 crash, 0 panic.
+
+| Model | Hasil |
+|---|---|
+| kernel 0.15B (SmolLM-135M Q2_K, pengganti) | 12/12, loop dipotong di 23 token |
+| Falcon-H1 100M "abliterated" (pengganti Q2_K) | 12/12 |
+| SmolLM2-135M IQ1_S | 12/12 |
+| AclevoGPT-100M IQ1_S | 12/12 |
+| Falcon-H1 100M Base Q2_K | 12/12 |
+| `model_rusak_truncated.gguf` (dipotong 10%) | ditolak saat muat, galat terstruktur |
+
+Failure rate Guardrails terukur: **11%** per model (1 dari 9 panggilan), dan
+**100%** untuk berkas yang sengaja dipotong (1 dari 1, berupa penolakan).
+
+## 3. Hardening `llama.rs` (yang ditemukan dari model cacat)
+
+- **BH-61** KV tidak dibersihkan saat `prefix = 0` → jawaban mewarisi percakapan
+  lama. Kini `reset_kv()` wajib saat `reuse_kv = false`.
+- **BH-62** GBNF mustahil dijangkau → keluaran kosong tanpa pemulihan. Kini
+  grammar dilepas, sampling bebas, satu kali ulang (level 1).
+- **BH-63/64** loop tak terdeteksi dan penanda batal "bocor" setelah loop
+  memotong generasi (semua generasi berikutnya 0 token). Kini tiga lapis
+  detektor (n-gram persis, kepadatan shingel, rasio awalan kata) + reset token.
+- **BH-65** `vtf_llm_shim.cpp` diam-diam mengganti GBNF pemanggil dengan penjaga
+  JSON `{"name":` kecuali env `VTF_NATIVE_GRAMMAR` diset — itulah sebab audit
+  GBNF melaporkan "tidak dipatuhi". Kini grammar pemanggil dipakai apa adanya.
+- **BH-66** `native-engine/tests/tests_llama_engine.rs` tertimpa catatan rilis
+  (teks bebas) sehingga `clippy --all-targets` gagal parse. Berkas dipulihkan
+  menjadi 6 uji integrasi nyata.
+
+## 4. Batas yang jujur
+
+- Uji di perangkat Android nyata **tetap belum** dilakukan (mesin tanpa KVM,
+  tanpa `adb` device). Semua pemeriksaan UI dijalankan di Chromium Playwright
+  dengan viewport HP 360×640, 412×915, 480×854 @2x.
+- WebGL/GLES nyata tidak disimulasikan; yang diperiksa adalah DOM/CSS/geometri
+  dan tidak adanya `pageerror`.
+- "KERNEL 0.15B" tidak ada di Hugging Face; slot itu diisi model 135 M terdekat
+  dan dicatat di `RELEASE_BUILD_NOTES.md`.

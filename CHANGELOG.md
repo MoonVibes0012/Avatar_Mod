@@ -3,6 +3,78 @@
 Semua perubahan penting dicatat di sini. Format mengikuti Keep a Changelog;
 versi mengikuti SemVer.
 
+## [2.2.0] — 2026-12-16 (build 220)
+
+Sesi lanjutan setelah 2.1.0: menutup jarak antara "fitur ada di kode" dan
+"fitur ada di layar", plus audit ketahanan terhadap enam model cacat.
+
+### Ditambahkan
+
+- **`DESIGN_RULES.md`** — kontrak desain yang mengikat: 12 larangan (radius
+  >12 px, tombol pill, glassmorphism, gradient dekoratif, Inter/Roboto/Arial/
+  system-ui sebagai font utama, layout template, `transition: all`, ikon emoji),
+  skala spasi 4/8/12/16/24/32, radius 4–12, tangga z-index, checklist rilis.
+  Disarikan dari skill `nutlope/hallmark` + `cyxzdev/Uncodixfy` (keduanya
+  terpasang di `.agents/skills/`).
+- **`app/src/main/assets/css/studio.css`** — lapisan desain baru yang dimuat
+  setelah `style.css`/`ai.css`: token warna & tipografi, permukaan datar,
+  garis rambut, kontrol segmen, plus §16 penjaga normatif yang mematikan
+  gradient/glow/pill warisan dan §15 aturan responsif (side sheet ≥720 px).
+- **Font lokal** — IBM Plex Sans (400/500/600), IBM Plex Mono (400/500),
+  Space Grotesk (500/600) sebagai `.woff2` di `assets/fonts/`; tidak ada
+  permintaan jaringan saat runtime.
+- **`js/ui/tooltip.js`** — tooltip in-app berbasis `data-tip` (long-press 420 ms
+  di sentuh, hover 260 ms di desktop), satu balon global, diposisikan agar tidak
+  keluar layar.
+- **`js/ui/menu_features.js`: `VtfMenu.mount()`** — 5 blok / 18 aksi (Alat &
+  Proyek, Riwayat & Autosave, Ekspor/Impor/Cadangan, Diagnostik, Tampilan)
+  benar-benar dirender dan bereaksi. Baris "Rekam layar" dinonaktifkan dengan
+  label "Segera hadir".
+- **`js/ui/inspector_extras.js`: `VtfInspector.mount()/refresh()`** — 15 section
+  baru (Mesh Info, Modifier, Bone, Morph, Animation, Physics, Tag, Metadata,
+  Batch, Measure, LOD, Collision, Light, Camera, Validator).
+- **Thinking UI** — chip `Think` di header chat (Off → Auto → Always), blok
+  "Proses berpikir" yang bisa dilipat (`<details>`, default tertutup) dengan
+  perkiraan token, terhubung ke `thinking_engine.js` lewat
+  `VtfAiModels.setGuard('thinking', …)`.
+- **Thinking language** — pemilih Indonesia/English di AI Settings; aturan
+  bahasa disuntik ke system prompt, label UI ikut berganti, preferensi disimpan
+  di `localStorage['vtf.llm.guard.v1']` dan dipulihkan saat aplikasi dibuka.
+- **`llm/llama/hardening.rs`** — `FailureKind` + tangga eskalasi 0–3,
+  `LoopDetector` (n-gram di tengah stream), `repair_json`, `ModelLedger`
+  (percobaan/gagal/retry/loop/repair/failure rate per model).
+- **`examples/llm_bad_matrix.rs`** + **`tests/test_bad_models_matrix.js`** —
+  matriks 12 skenario × 6 model cacat (load, streaming, tool native, tool GBNF,
+  GBNF sempit, forced thinking, forced vision, repair JSON, loop, cancel,
+  budget, unload).
+- **Test UI baru**: `test_primitive_variants.js`, `test_toolbar_ux.js`,
+  `test_no_dead_buttons.js`, `test_user_journey.js` (3 viewport + 21 screenshot),
+  `test_thinking_ui.js`.
+- **`docs/screenshots/user-journey/`** — bukti visual 3 viewport × 7 panel.
+
+### Diperbaiki
+
+- 33 fitur terdaftar tidak punya elemen UI (BH-49) dan 16 tombol inspector mati
+  karena `dataset.bound` dipasang sebelum `bind()` (BH-50).
+- Variasi primitif hanya mengganti nama: `topRadius`, `hemisphere`,
+  `openEnded`, dan bentuk bone diabaikan builder (BH-51).
+- Tombol ekspresi kehilangan listener setelah panel di-render ulang (BH-52).
+- Panel AI Lokal meluber keluar viewport dan memakai gradient ungu (BH-53);
+  status & toast bertumpuk dengan dock (BH-54).
+- `<details>` tidak benar-benar menutup isinya (BH-55).
+- Aset ikon adaptif hilang sehingga build resource gagal (BH-47) dan
+  `check_arm_compat.sh` kehilangan bit executable (BH-48).
+- KV cache tidak dibersihkan saat `prefix = 0`, sehingga percakapan baru bisa
+  mewarisi token percakapan lama (BH-61).
+- GBNF yang tidak terjangkau model kecil menghasilkan keluaran kosong tanpa
+  pemulihan; kini ada fallback ke sampling + `output_guard` (BH-62).
+- Tidak ada penghenti untuk model yang mengulang satu frasa sampai anggaran
+  token habis (BH-63).
+
+### Catatan
+
+- Semua angka uji ada di laporan rilis dan `docs/bad_model_matrix.json`.
+
 ## [2.1.0] — 2026-12-16 (build 210, APK final)
 
 Rilis penutup: modul LLM high-level baru, toolchain Android dibangun dari nol,

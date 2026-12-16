@@ -205,3 +205,77 @@ VTF_LLAMA_CPP_DIR=$HOME/llama.cpp VTF_LLAMA_BUILD_DIR=$HOME/llama.cpp/build \
 - Kredensial GitHub **tidak** dipakai; tidak ada `git push` / `gh release`.
 - `release.keystore` dan `keystore.properties` dihapus dari sandbox setelah
   build (pengguna sudah memegang salinannya di `user_keystore.md`).
+
+---
+
+## 8. Delta sesi 2.2 (lanjutan 2.1.0)
+
+Ringkas: yang berubah setelah rilis 2.1.0 — semua terverifikasi test yang ikut repo.
+
+### 8.1 UI: dari "API ada" ke "ada di layar"
+
+- `js/ui/menu_features.js` — `VtfMenu.mount(host)` merender 5 blok/18 aksi ke
+  `#menuFeatureHost` (panel kiri), lengkap dengan delegasi klik, opsi dinamis,
+  autosave, dan baris status `say()`. Baris "Rekam layar" **disabled** dengan
+  label "Segera hadir" (belum ada API perekam di WebView).
+- `js/ui/inspector_extras.js` — `VtfInspector.mount(host)` + `refresh()`
+  merender 15 section ke `#inspectExtraHost` (panel kanan). `mount()` tidak lagi
+  memasang `dataset.bound` sebelum `bind()` (bug BH-50).
+- `js/ui/panels_template.js` — dua host di atas + pemanggilan mount setelah
+  `bindModeButtons`; `js/ui/boot.js` me-refresh inspector saat panel dibuka dan
+  tiap 1,2 s (pemilihan objek terjadi di engine, bukan event DOM).
+- Toolbar atas: `data-tip` + `<span class="tb-lb">` (Undo/Redo/Baru/GPU/Native/
+  Log) dan `js/ui/tooltip.js` (long-press 420 ms). `title` bawaan tidak dipakai
+  lagi karena tidak pernah muncul di WebView sentuh.
+
+### 8.2 Desain
+
+`DESIGN_RULES.md` (kontrak) + `css/studio.css` (lapisan eksekusi) + font lokal
+di `assets/fonts/`. `studio.css` dimuat **setelah** `style.css` dan `ai.css`;
+§16 berisi penjaga `!important` yang mematikan gradient/glow/pill warisan, §17
+memperbaiki `<details>` (isi tidak menutup karena `display` kustom), §15 aturan
+responsif (side sheet ≥720 px, brand disembunyikan ≤419 px).
+
+### 8.3 Thinking UI & bahasa
+
+- Chip `Think` di header chat: siklus Off → Auto → Always →
+  `VtfAiModels.setGuard('thinking', …)` → `thinking_engine.js`.
+- Blok "Proses berpikir": `<details class="vtf-think">` default tertutup,
+  ringkasan memuat mode + perkiraan token, `VtfChat.renderThink()` diekspos.
+- Bahasa: `guardPrefs.lang` ('id'/'en'), disuntik ke system prompt lewat
+  `local_ai.answerLanguage()/languageRule()`, disimpan di
+  `localStorage['vtf.llm.guard.v1']`, dipulihkan saat boot.
+
+### 8.4 Ketahanan model cacat (`llm/llama/hardening.rs`)
+
+| Bagian | Fungsi |
+|---|---|
+| `FailureKind` | klasifikasi (load/decode/empty/loop/grammar_deadend/json_invalid/budget/cancel) + level eskalasi 0–3 |
+| `LoopDetector` | exact n-gram, kepadatan shingel 6 karakter, dan rasio awalan kata (loop morfologis) |
+| `repair_json` | menutup string/kurung, membuang `\u` menggantung, melepas pagar ```json |
+| `ModelLedger` | attempts/ok/failed/retries/loops/repaired/escalations/failure_rate per model, diekspor di `Engine::status_json()` |
+
+Perubahan perilaku di `session.rs`: `reset_kv()` saat `reuse_kv = false`,
+fallback grammar→sampling sekali (level 1), repair JSON otomatis, penanda batal
+selalu dibersihkan (BH-64), dan `FinishReason::Filter` saat loop dipotong.
+
+### 8.5 Shim (`vtf_llm_shim.cpp`)
+
+im (`vtf_llm_shim.cpp`)
+
+Grammar dari pemanggil kini **dipakai apa adanya** (`llama_sampler_init_grammar`).
+Sebelumnya shim menggantinya dengan penjaga JSON `{"name":` kecuali env
+`VTF_NATIVE_GRAMMAR` diset — itu sebabnya audit GBNF melaporkan "tidak
+dipatuhi". Penjaga JSON sekarang hanya cadangan bila inisialisasi gagal;
+`VTF_JSON_GUARD=1` memaksa perilaku lama.
+
+### 8.6 Cara memverifikasi (< 5 menit)
+
+```bash
+node tests/run_all.js                                  # 42 berkas
+node tests/test_user_journey.js                        # 3 viewport + screenshot
+VTF_RUN_BAD_MATRIX=1 node tests/test_bad_models_matrix.js   # butuh /tmp/models
+(cd native-engine && cargo test --lib && cargo clippy --all-targets -- -D warnings)
+bash tools/check_arm_compat.sh
+./gradlew assembleRelease && apksigner verify --print-certs app/build/outputs/apk/release/app-arm64-v8a-release.apk
+```

@@ -8,7 +8,37 @@ Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini di
 > [`catatan_release.md`](catatan_release.md) untuk ringkasan rilis dan
 > [`instruksi_untuk_pengguna.md`](instruksi_untuk_pengguna.md) untuk panduan pakai.
 
-## Yang baru di 2.1.0 final (rilis ini)
+## Yang baru di 2.2 (sesi ini)
+
+- **Anti-AI design pass.** `DESIGN_RULES.md` (kontrak: 12 larangan keras, skala
+  spasi 4/8/12/16/24/32, tangga z-index) + lapisan `css/studio.css` dengan font
+  IBM Plex Sans/Mono + Space Grotesk yang dibundel lokal. Tidak ada radius >12px,
+  tombol pill, glassmorphism, atau gradient dekoratif di komponen.
+- **33 fitur yang sebelumnya hanya API sekarang punya UI.** `menu_features.js`
+  (5 blok, 18 aksi) dan `inspector_extras.js` (15 section: Mesh Info, Modifier,
+  Bone, Morph, Animation, Physics, Tag, Metadata, Batch, Measure, LOD, Collision,
+  Light, Camera, Validator) benar-benar di-mount ke panel; tombol yang belum
+  siap diberi label "Segera hadir" dan dinonaktifkan.
+- **Toolbar atas berlabel.** Ikon tetap ada, tetapi setiap tombol punya teks
+  pendek + tooltip in-app (`js/ui/tooltip.js`, long-press di layar sentuh) dan
+  target sentuh ≥44 px.
+- **Thinking UI + bahasa jawaban.** Chip `Think` di header chat (Off → Auto →
+  Always), blok "Proses berpikir" yang bisa dilipat dengan perkiraan token, dan
+  pemilih **Indonesia / English** yang disuntik ke system prompt serta disimpan
+  di `localStorage`.
+- **Avatar proporsi 1:6–1:7** dengan wajah lengkap (dagu, hidung, telinga, alis,
+  kelopak, pupil+iris, mulut bersudut), rambut dua lapis (gloss + dalam), lima
+  jari tersegmentasi, sepatu, 3 gaya rambut, 3 outfit, dan 10 blendshape
+  (`Blink_L/R`, `Mouth_A/I/U/E/O`, `Smile`, `Brow_Up`, `Squint`).
+- **Variasi primitif & bone benar-benar berbeda.** 8 grup × 4 varian dengan
+  geometri berbeda (frustum sejati, belahan bola, tabung berongga, plane tiga
+  orientasi, humanoid/backbone bone) — dikunci `tests/test_primitive_variants.js`.
+- **Ketahanan model cacat.** `llm/llama/hardening.rs`: deteksi loop n-gram di
+  tengah stream, eskalasi 0→3, fallback GBNF → sampling, repair JSON, dan buku
+  besar failure rate per model. Audit 6 model cacat lewat
+  `examples/llm_bad_matrix.rs` + `tests/test_bad_models_matrix.js`.
+
+## Yang baru di 2.1.0 final
 
 - **APK ter-sign benar-benar ada.** `app-arm64-v8a-release.apk` (4,25 MiB) dan
   `app-armeabi-v7a-release.apk` (4,04 MiB), skema v2+v3, sertifikat
