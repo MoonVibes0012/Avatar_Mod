@@ -4,7 +4,7 @@ use std::path::PathBuf;
 fn main() {
     // Backend llama.cpp hanya dibangun kalau fitur `llm` aktif. Build default
     // memakai stub, jadi CI dan `cargo ndk` tidak butuh toolchain 4 GB.
-    println!("cargo:rerun-if-changed=llm_shim/vtf_llm_shim.c");
+    println!("cargo:rerun-if-changed=llm_shim/vtf_llm_shim.cpp");
     println!("cargo:rerun-if-env-changed=VTF_LLAMA_CPP_DIR");
     println!("cargo:rerun-if-env-changed=VTF_LLAMA_BUILD_DIR");
 
@@ -35,10 +35,10 @@ fn main() {
     }
 
     cc::Build::new()
-        .file("llm_shim/vtf_llm_shim.c")
+        .file("llm_shim/vtf_llm_shim.cpp")
         .include(llama_dir.join("include"))
         .include(llama_dir.join("ggml/include"))
-        .flag_if_supported("-std=c11")
+        .flag_if_supported("-std=c++17")
         .warnings(false)
         .compile("vtf_llm_shim");
 
