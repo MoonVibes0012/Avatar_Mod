@@ -38,8 +38,9 @@ const streaming = read('native-engine/src/llm/llama/streaming.rs');
 const jni = read('native-engine/src/llm/jni_bridge.rs');
 const html = fs.readFileSync(path.join(ASSETS, 'app.html'), 'utf8');
 
-test('section ⚡ Performa LLM ada', () => {
-    assert.ok(ui.includes('⚡ Performa LLM'));
+test('section Performa LLM ada', () => {
+    // Emoji di judul dihapus (DESIGN_RULES §1): penanda status memakai titik aksen.
+    assert.ok(ui.includes('Performa LLM'));
     assert.ok(ui.includes('Hemat 30–50% KV'), 'badge penghematan wajib ada');
 });
 
@@ -97,7 +98,7 @@ test('thinking mode & anggaran token ada di UI', () => {
 });
 
 test('panel guardrails: kesehatan, strict, retry, uji model', () => {
-    assert.ok(ui.includes('🛡️ Guardrails'));
+    assert.ok(ui.includes('Guardrails'));
     assert.ok(ui.includes('data-role="health"'));
     assert.ok(ui.includes("switchRow('Guardrails Strict'"));
     assert.ok(ui.includes('Maks retry'));

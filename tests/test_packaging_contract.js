@@ -80,8 +80,13 @@ test('tidak ada berkas dummy tersisa', () => {
     ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'].forEach(d => {
         if (exists('app/src/main/res/mipmap-' + d + '/dummy')) bad.push('mipmap-' + d + '/dummy');
     });
+    // `.kotlin/sessions` adalah cache Gradle/Kotlin yang sah (dibuat saat
+    // build); yang dilarang adalah berkas dummy yang ikut terpaket.
     const ktDir = path.join(ROOT, '.kotlin');
-    if (fs.existsSync(ktDir) && fs.readdirSync(ktDir).length > 0) bad.push('.kotlin/ (tidak kosong)');
+    if (fs.existsSync(ktDir)) {
+        const stray = fs.readdirSync(ktDir).filter((n) => n !== 'sessions');
+        if (stray.length) bad.push('.kotlin/ (' + stray.join(',') + ')');
+    }
     assert.deepStrictEqual(bad, [], 'masih ada: ' + bad.join(', '));
 });
 
