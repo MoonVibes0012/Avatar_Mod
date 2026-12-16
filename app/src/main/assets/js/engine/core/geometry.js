@@ -298,11 +298,14 @@
         var r = num(o.radius, 0.5);
         var seg = clampInt(o.segments, 3, LIMITS.MAX_SEG, 24);
         var ring = clampInt(o.rings, 2, LIMITS.MAX_RING, 16);
+        var half = !!o.hemisphere;
         var b = new Builder();
 
+        // `hemisphere` dulu diabaikan, sehingga pilihan "Setengah Bola" di UI
+        // menghasilkan bola penuh. Kini phi dibatasi 0..π/2 (kutub atas).
         b.grid(seg, ring, function (u, v) {
             var theta = -u * Math.PI * 2;
-            var phi = v * Math.PI;
+            var phi = (half ? v * Math.PI * 0.5 : v * Math.PI);
             var sp = Math.sin(phi);
             var n = [sp * Math.cos(theta), Math.cos(phi), sp * Math.sin(theta)];
             return {
@@ -311,6 +314,19 @@
                 uv: [u, 1 - v]
             };
         }, true, false);
+
+        if (half && o.caps !== false) {
+            // Tutup datar di ekuator agar benda tidak terlihat berongga.
+            var center = b.vertex([0, 0, 0], [0, -1, 0], [0.5, 0.5]);
+            var ring0 = b.pos.length / 3;
+            for (var k = 0; k <= seg; k++) {
+                var ang = (k / seg) * Math.PI * 2;
+                b.vertex([Math.cos(ang) * r, 0, Math.sin(ang) * r], [0, -1, 0], [k / seg, 1]);
+            }
+            for (var k2 = 0; k2 < seg; k2++) {
+                b.tri(center, ring0 + k2, ring0 + k2 + 1);
+            }
+        }
 
         return finalize(b, 'sphere');
     }
@@ -360,7 +376,8 @@
                 else b.tri(center, ring0 + k2, ring0 + k2 + 1);
             }
         }
-        if (o.caps !== false) {
+        // `openEnded` dipakai varian "Tabung Berongga": tanpa tutup atas/bawah.
+        if (o.caps !== false && !o.openEnded) {
             cap(half, rt, true);
             cap(-half, rb, false);
         }
@@ -369,9 +386,20 @@
     }
 
     function cone(o) {
-        var radius = Math.max(0.001, num((o || {}).radius, 0.5));
-        var height = num((o || {}).height, 1);
-        var seg = clampInt((o || {}).segments, 3, LIMITS.MAX_SEG, 20);
+        o = o || {};
+        var radius = Math.max(0.001, num(o.radius, 0.5));
+        var height = num(o.height, 1);
+        var seg = clampInt(o.segments, 3, LIMITS.MAX_SEG, 20);
+        // Frustum: kerucut terpancung. Sebelumnya `topRadius` diterima tetapi
+        // diabaikan, jadi "Cone" dan "Frustum" menghasilkan mesh identik.
+        var topR = Math.max(0, num(o.topRadius, 0));
+        if (topR > 1e-4) {
+            var fr = cylinder({
+                radiusTop: topR, radiusBottom: radius, height: height,
+                segments: seg, caps: o.caps !== false
+            });
+            return relabel(fr, 'cone');
+        }
         var b = new Builder();
 
         // dinding: satu vertex apex per segmen supaya normal tetap benar
@@ -508,6 +536,65 @@
             // tabung tipis + ujung bulat sederhana
             var cyl = cylinder({ radiusTop: r * 0.5, radiusBottom: r * 0.5, height: length, segments: 8 });
             return relabel(cyl, 'bone');
+        }
+
+        if (shape === 'humanoid') {
+            // Bone humanoid: oktagonal + bola sendi di pangkal + leher tipis,
+            // supaya terbaca sebagai tulang, bukan sekadar piramida.
+            var hb = new Builder();
+            var oct = bone({ length: length, radius: r, shape: 'octahedral', flat: flat });
+            hb.pos = Array.from(oct.positions);
+            hb.nrm = Array.from(oct.normals || []);
+            hb.uv = Array.from(oct.uvs || []);
+            hb.idx = Array.from(oct.indices);
+            var jr = r * 2.2;
+            var jc = hb.vertex([0, 0, 0], [0, -1, 0], [0.5, 0.5]);
+            var j0 = hb.pos.length / 3;
+            var JS = 8;
+            for (var jv = 0; jv <= 4; jv++) {
+                var jp = (jv / 4) * Math.PI;
+                var jy = Math.cos(jp) * jr * 0.6;
+                var jrr = Math.sin(jp) * jr * 0.6;
+                for (var ju = 0; ju <= JS; ju++) {
+                    var ja = (ju / JS) * Math.PI * 2;
+                    var jn = normalize3(Math.sin(jp) * Math.cos(ja), Math.cos(jp), Math.sin(jp) * Math.sin(ja));
+                    hb.vertex([jn[0] * jr * 0.6, -jr * 0.2 + jn[1] * jr * 0.6, jn[2] * jr * 0.6], jn, [ju / JS, 1 - jv / 4]);
+                }
+            }
+            for (var jv2 = 0; jv2 < 4; jv2++) {
+                for (var ju2 = 0; ju2 < JS; ju2++) {
+                    var a1 = j0 + jv2 * (JS + 1) + ju2;
+                    var b1 = a1 + 1;
+                    var c1 = a1 + JS + 1;
+                    var d1 = c1 + 1;
+                    hb.tri(a1, c1, b1);
+                    hb.tri(b1, c1, d1);
+                }
+            }
+            return finalize(hb, 'bone');
+        }
+
+        if (shape === 'backbone') {
+            // Rantai tiga segmen (tulang punggung): tiga oktagonal menurun.
+            var bb = new Builder();
+            var segs = 3;
+            var each = length / segs;
+            for (var si = 0; si < segs; si++) {
+                var piece = bone({ length: each * 0.94, radius: r * (1 - si * 0.12), shape: 'octahedral', flat: flat });
+                var off = each * si;
+                var base = bb.pos.length / 3;
+                for (var pi = 0; pi < piece.positions.length; pi += 3) {
+                    bb.vertex(
+                        [piece.positions[pi], piece.positions[pi + 1] + off, piece.positions[pi + 2]],
+                        [piece.normals[pi], piece.normals[pi + 1], piece.normals[pi + 2]],
+                        [0, 0]
+                    );
+                }
+                for (var ii = 0; ii < piece.indices.length; ii++) {
+                    bb.idx.push(base + piece.indices[ii]);
+                }
+            }
+            return finalize(bb, 'bone');
         }
 
         var midY = length * 0.18;

@@ -104,7 +104,10 @@
                     scale: part.scale || [1, 1, 1],
                     color: part.color,
                     tags: ['avatar', 'avatar-part'],
-                    morphNames: ['Blink_L', 'Blink_R', 'Mouth_A', 'Smile', 'Brow_Up', 'Squint']
+                    // Blendshape dasar yang dipakai lip-sync & ekspresi.
+                    // Lima viseme vokal + kedip + senyum + alis + sipit.
+                    morphNames: ['Blink_L', 'Blink_R', 'Mouth_A', 'Mouth_I', 'Mouth_U',
+                                 'Mouth_E', 'Mouth_O', 'Smile', 'Brow_Up', 'Squint']
                 }
             });
         });
