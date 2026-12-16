@@ -16,6 +16,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
 
 use super::context::{LlamaContext, ModelInfo, RuntimeConfig};
+use super::hardening::{repair_json, FailureKind, Ledger, LoopDetector};
 use super::metrics::Metrics;
 use super::streaming::{CancelToken, FinishReason, GenOptions, GenOutcome, Segment, ThinkSplitter};
 use crate::llm::core::{sanitize_output, LlmError};
@@ -58,6 +59,13 @@ pub struct Session {
     /// Total token yang pernah dihasilkan (statistik UI).
     pub total_tokens: u64,
     pub generations: u32,
+    /// Jumlah generasi yang dipotong karena pengulangan n-gram.
+    pub loops: u32,
+    /// Klasifikasi hasil generasi terakhir (dipakai status & laporan).
+    pub last_failure: FailureKind,
+    /// `true` bila generasi terakhir memakai jalur pemulihan (grammar dilepas
+    /// atau jawaban kosong diulang). Dipakai laporan audit.
+    pub retried: bool,
 }
 
 impl Session {
@@ -69,6 +77,9 @@ impl Session {
             cancel: CancelToken::new(),
             total_tokens: 0,
             generations: 0,
+            loops: 0,
+            last_failure: FailureKind::None,
+            retried: false,
         })
     }
 
@@ -105,8 +116,108 @@ impl Session {
     }
 
     /// Generasi tanpa streaming. Teks penuh dikembalikan di `GenOutcome`.
+    ///
+    /// Ini jalur yang dipakai tool calling, jadi ia juga jalur tempat pemulihan
+    /// otomatis terjadi (lihat [`Session::generate_guarded`]).
     pub fn generate(&mut self, prompt: &str) -> Result<GenOutcome, LlmError> {
-        self.generate_impl(prompt, None)
+        self.generate_guarded(prompt, None)
+    }
+
+    /// Nama pendek model untuk buku besar (tanpa folder).
+    fn ledger_name(&self) -> String {
+        self.path()
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("model")
+            .to_string()
+    }
+
+    /// Generasi + kebijakan pemulihan untuk model cacat:
+    ///
+    /// 1. catat percobaan di [`Ledger`];
+    /// 2. bila GBNF menghasilkan keluaran kosong → **lepas grammar**, ulangi
+    ///    sekali (level 1). Grammar yang mustahil dijangkau model 100 M jauh
+    ///    lebih sering menjadi penyebab "kosong" daripada modelnya sendiri;
+    /// 3. bila keluaran menyerupai JSON tetapi tidak sah → rapikan dengan
+    ///    [`repair_json`]; gagal juga → `JsonInvalid` di `last_failure`, teks
+    ///    asli tetap dikembalikan supaya UI bisa menampilkan apa adanya;
+    /// 4. bila pengulangan terdeteksi → `FinishReason::Filter`.
+    ///
+    /// Tidak ada `panic!` di jalur ini: semua kegagalan menjadi `Err`.
+    fn generate_guarded(
+        &mut self,
+        prompt: &str,
+        mut sink: Option<&mut dyn FnMut(Segment)>,
+    ) -> Result<GenOutcome, LlmError> {
+        let name = self.ledger_name();
+        Ledger::attempt(&name);
+        self.retried = false;
+        let had_grammar = self.opts.grammar.is_some();
+        let first_sink: Option<&mut dyn FnMut(Segment)> = match &mut sink {
+            Some(s) => Some(&mut **s),
+            None => None,
+        };
+        let mut outcome = self.generate_impl(prompt, first_sink);
+
+        let mut kind = classify(&outcome);
+        if kind == FailureKind::Empty && had_grammar {
+            // Level 1: grammar dilepas, sampling bebas, keluaran tetap dijaga
+            // sanitize_output + output_guard di sisi pemanggil.
+            Ledger::retry(&name);
+            Ledger::escalate(&name, 1);
+            self.retried = true;
+            let grammar = self.opts.grammar.take();
+            let retry_sink: Option<&mut dyn FnMut(Segment)> = match &mut sink {
+                Some(s) => Some(&mut **s),
+                None => None,
+            };
+            let second = self.generate_impl(prompt, retry_sink);
+            self.opts.grammar = grammar;
+            outcome = second;
+            kind = classify(&outcome);
+        }
+
+        if let Ok(o) = outcome.as_mut() {
+            if matches!(o.finish, FinishReason::Stop | FinishReason::Length)
+                && looks_like_json(&o.text)
+                && !json_ok(&o.text)
+            {
+                match repair_json(&o.text) {
+                    Some(fixed) => {
+                        o.text = fixed;
+                        Ledger::repaired(&name);
+                        kind = FailureKind::None;
+                    }
+                    None => {
+                        kind = FailureKind::JsonInvalid;
+                        Ledger::escalate(&name, 2);
+                    }
+                }
+            }
+            if o.cancelled && !o.text.is_empty() && matches!(o.finish, FinishReason::Cancelled) {
+                // Dibatalkan pengguna, bukan kegagalan model.
+                kind = FailureKind::Cancel;
+            }
+        }
+
+        match &outcome {
+            Ok(o) => {
+                if o.finish == FinishReason::Filter {
+                    kind = FailureKind::Loop;
+                    self.loops += 1;
+                    Ledger::note_loop(&name);
+                    Ledger::escalate(&name, 2);
+                }
+                self.last_failure = kind;
+                Ledger::outcome(&name, kind);
+            }
+            Err(_) => {
+                self.last_failure = kind;
+                Ledger::outcome(&name, kind);
+                Ledger::escalate(&name, kind.level());
+            }
+        }
+        outcome
     }
 
     /// Generasi dengan callback per potongan; blok pikir terpisah.
@@ -124,6 +235,13 @@ impl Session {
     ) -> Result<GenOutcome, LlmError> {
         let mut opts = self.opts.clone();
         opts.validate().map_err(LlmError::Backend)?;
+
+        // prefix = 0 berarti percakapan baru: KV lama tidak boleh ikut terbawa.
+        // Tanpa ini, jawaban percakapan kedua bisa "mewarisi" token percakapan
+        // pertama (gejala: model mengulang jawaban sebelumnya).
+        if !opts.reuse_kv {
+            self.ctx.reset_kv();
+        }
         let cprompt = CString::new(prompt).map_err(|_| LlmError::Backend("prompt berisi NUL".into()))?;
         let cgrammar = opts.grammar.as_ref().and_then(|g| CString::new(g.as_str()).ok());
         let cstops = opts.stops_packed().and_then(|s| CString::new(s).ok());
@@ -138,6 +256,9 @@ impl Session {
             sink: Option<&'a mut dyn FnMut(Segment)>,
             first_at: Option<Instant>,
             bytes: usize,
+            loopd: LoopDetector,
+            cancel: CancelToken,
+            loop_hit: bool,
         }
         // Callback dari C. Panic di dalam sink tidak boleh melewati batas C
         // (undefined behaviour), jadi ditangkap di sini.
@@ -152,6 +273,13 @@ impl Session {
                 st.first_at = Some(Instant::now());
             }
             st.bytes += bytes.len();
+            // Loop guard: hentikan generasi dari dalam callback, jangan tunggu
+            // sampai anggaran token habis (model 100 M bisa mengulang pola yang
+            // sama ratusan kali dan memblokir UI 30 detik).
+            if st.loopd.push(text).is_some() {
+                st.loop_hit = true;
+                st.cancel.cancel();
+            }
             let segs = st.splitter.push(text);
             if let Some(sink) = st.sink.as_mut() {
                 for s in segs {
@@ -161,7 +289,15 @@ impl Session {
         }
 
         let started = Instant::now();
-        let mut state = Ctx { splitter: ThinkSplitter::new(), sink: sink.take(), first_at: None, bytes: 0 };
+        let mut state = Ctx {
+            splitter: ThinkSplitter::new(),
+            sink: sink.take(),
+            first_at: None,
+            bytes: 0,
+            loopd: LoopDetector::default(),
+            cancel: self.cancel.clone(),
+            loop_hit: false,
+        };
         let reuse = i32::from(opts.reuse_kv);
         let n = unsafe {
             vtf_llm_generate_full(
@@ -196,7 +332,8 @@ impl Session {
             }
         }
 
-        let cancelled = self.cancel.is_cancelled();
+        let looped = state.loop_hit;
+        let cancelled = self.cancel.is_cancelled() && !looped;
         if n < 0 {
             let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr() as *const c_char) }
                 .to_string_lossy()
@@ -224,7 +361,9 @@ impl Session {
             metrics.gen_tokens = produced;
         }
 
-        let finish = if cancelled {
+        let finish = if looped {
+            FinishReason::Filter
+        } else if cancelled {
             FinishReason::Cancelled
         } else if produced >= opts.max_tokens {
             FinishReason::Length
@@ -234,7 +373,11 @@ impl Session {
 
         self.total_tokens += produced as u64;
         self.generations += 1;
-        if cancelled {
+        // Penanda batal SELALU dibersihkan di akhir generasi. Sebelumnya hanya
+        // dibersihkan bila `cancelled`, sehingga pembatalan dari detektor loop
+        // (`looped`) meninggalkan token dalam keadaan batal dan semua generasi
+        // berikutnya langsung berhenti dengan 0 token.
+        if self.cancel.is_cancelled() {
             self.cancel.reset();
         }
 
@@ -316,9 +459,96 @@ pub fn benchmark_line(model: &str, m: &Metrics) -> String {
     )
 }
 
+/// Klasifikasi hasil generasi tanpa mengubah apa pun.
+fn classify(r: &Result<GenOutcome, LlmError>) -> FailureKind {
+    match r {
+        Ok(o) => {
+            if o.finish == FinishReason::Filter {
+                FailureKind::Loop
+            } else if o.cancelled {
+                FailureKind::Cancel
+            } else if o.text.trim().is_empty() {
+                FailureKind::Empty
+            } else {
+                // `Length` = jawaban selesai karena anggaran token habis. Itu
+                // perilaku normal untuk max_tokens kecil, bukan cacat model;
+                // membedakannya penting supaya failure rate tidak menggelembung.
+                FailureKind::None
+            }
+        }
+        Err(LlmError::Cancelled) => FailureKind::Cancel,
+        Err(LlmError::NotLoaded) | Err(LlmError::ModelTooBig(_)) | Err(LlmError::Io(_)) => {
+            FailureKind::Load
+        }
+        Err(LlmError::Backend(msg)) => {
+            let m = msg.to_lowercase();
+            if m.contains("loop") {
+                FailureKind::Loop
+            } else if m.contains("json") {
+                FailureKind::JsonInvalid
+            } else if m.contains("grammar") || m.contains("gbnf") {
+                FailureKind::GrammarDeadEnd
+            } else {
+                FailureKind::Decode
+            }
+        }
+    }
+}
+
+fn looks_like_json(t: &str) -> bool {
+    let s = t.trim_start();
+    s.starts_with('{') || s.starts_with("```") || s.contains("\"name\"")
+}
+
+fn json_ok(t: &str) -> bool {
+    let s = t.trim();
+    s.starts_with('{')
+        && s.ends_with('}')
+        && s.matches('{').count() == s.matches('}').count()
+        && s.matches('[').count() == s.matches(']').count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_marks_empty_and_budget() {
+        let o = GenOutcome {
+            text: String::new(),
+            thought: String::new(),
+            metrics: Metrics::default(),
+            cancelled: false,
+            finish: FinishReason::Stop,
+        };
+        assert_eq!(classify(&Ok(o.clone())), FailureKind::Empty);
+        // `Length` bukan cacat model: jawaban selesai karena anggaran habis.
+        let mut l = o.clone();
+        l.text = "sebagian".into();
+        l.finish = FinishReason::Length;
+        assert_eq!(classify(&Ok(l)), FailureKind::None);
+    }
+
+    #[test]
+    fn classify_maps_backend_messages() {
+        assert_eq!(
+            classify(&Err(LlmError::Backend("grammar mustahil".into()))),
+            FailureKind::GrammarDeadEnd
+        );
+        assert_eq!(
+            classify(&Err(LlmError::Backend("loop terdeteksi".into()))),
+            FailureKind::Loop
+        );
+        assert_eq!(classify(&Err(LlmError::Cancelled)), FailureKind::Cancel);
+    }
+
+    #[test]
+    fn json_shape_helper() {
+        assert!(json_ok("{\"name\":\"a\"}"));
+        assert!(!json_ok("{\"name\":\"a\""));
+        assert!(looks_like_json("  {\"name\":1"));
+        assert!(!looks_like_json("halo"));
+    }
 
     #[test]
     fn benchmark_line_is_json_shaped() {
