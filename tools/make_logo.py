@@ -160,6 +160,63 @@ def main():
     splash = draw_mark(1024, with_bg=False)
     save(splash, os.path.join(RES, "drawable", "splash_logo.png"), 512)
 
+    # Ikon adaptif (API 26+): foreground 108 dp dengan art 72 % di tengah,
+    # sehingga mask bulat/squircle peluncur tidak memotong apa pun penting.
+    for folder, px in [
+        ("mipmap-mdpi", 108),
+        ("mipmap-hdpi", 162),
+        ("mipmap-xhdpi", 216),
+        ("mipmap-xxhdpi", 324),
+        ("mipmap-xxxhdpi", 432),
+    ]:
+        art = int(round(px * 0.72))
+        canvas = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+        mark = draw_mark(art, with_bg=False)
+        off = (px - art) // 2
+        canvas.alpha_composite(mark, (off, off))
+        save(canvas, os.path.join(RES, folder, "ic_launcher_foreground.png"))
+
+    # XML adaptive-icon hanya boleh ada di mipmap-anydpi-v26. Menaruhnya di
+    # mipmap-hdpi (bersama ic_launcher.png) membuat aapt gagal: nama resource
+    # ganda dalam satu kualifikasi.
+    adaptive = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<!-- Ikon adaptif (Android 8.0+, API 26+). Perangkat lama tetap memakai\n'
+        '     mipmap-*/ic_launcher.png yang sudah ada. Safe zone 72/108 dp dijaga oleh\n'
+        '     ic_launcher_foreground.png, jadi tidak ada bagian penting yang terpotong\n'
+        '     oleh mask bulat/squircle peluncur. -->\n'
+        '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <background android:drawable="@color/ic_launcher_background" />\n'
+        '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+        '</adaptive-icon>\n'
+    )
+    for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+        p = os.path.join(RES, "mipmap-anydpi-v26", name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(adaptive)
+        print("tulis", os.path.relpath(p, ROOT))
+
+    # Warna latar adaptive icon (uji packaging memeriksa ini).
+    colors = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<resources>\n"
+        '    <color name="ic_launcher_background">#FF150A26</color>\n'
+        "</resources>\n"
+    )
+    cp = os.path.join(RES, "values", "colors.xml")
+    with open(cp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(colors)
+    print("tulis", os.path.relpath(cp, ROOT))
+
+    # Sisa file XML yang salah tempat di densitas (aapt: resource duplikat).
+    for folder in ("mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"):
+        for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+            stale = os.path.join(RES, folder, name)
+            if os.path.exists(stale):
+                os.remove(stale)
+                print("hapus", os.path.relpath(stale, ROOT))
+
     # Feature graphic Play Store 1024x500.
     fw, fh = 1024, 500
     fg = diagonal_gradient(fw, (30, 12, 52), (9, 9, 11)).convert("RGBA")

@@ -4,7 +4,7 @@
 # ============================================================================
 # Dipakai lokal dan di CI. Memeriksa, untuk setiap .so:
 #   1. ELF class + machine      (ELF64/AArch64 vs ELF32/ARM)
-#   2. Flag float ABI armv7     (EF_ARM_ABI_FLOAT_HARD — Android wajib hard-float)
+#   2. Flag float ABI armv7     (EABI5 + VFP; Android armeabi-v7a = softfp)
 #   3. Page alignment 16 KB     (p_align LOAD >= 0x4000, syarat Android 15+)
 #   4. Dependensi               (tidak ada libggml.so/libllama.so liar saat link
 #                                statis; libc++_shared.so harus ikut bila dipakai)
@@ -113,13 +113,17 @@ for f in "${FILES[@]}"; do
     elif [ "$want" = "armv7" ]; then
         case "$class" in *ELF32*) ok "ELF32";; *) bad "armv7 wajib ELF32, dapat: $class";; esac
         case "$machine" in *ARM*) ok "machine ARM";; *) bad "machine bukan ARM: $machine";; esac
-        # 0x400 = EF_ARM_ABI_FLOAT_HARD (EABI5 + VFP). Android menolak soft-float.
-        if printf '%s' "$flags" | grep -qi 'hard-float\|0x5000400\|0x400'; then
-            ok "float ABI hard (VFP) — $flags"
-        else
-            bad "armv7 tanpa hard-float ABI ($flags) — Android akan menolak memuat"
-        fi
-        need_align=0x1000   # armv7 tidak memakai halaman 16 KB
+        # Android armeabi-v7a memakai konvensi SOFTFP (e_flags 0x5000200) — lihat
+        # libc++_shared.so milik NDK sendiri. Yang wajib adalah EABI versi 5
+        # (0x5000000) plus VFP; hard-float (0x400) adalah ABI Linux armhf dan
+        # justru TIDAK dipakai Android. Aturan lama menolak .so yang benar.
+        case "$flags" in
+            *0x5000*|*0x50002*|*0x50004*)
+                ok "ABI EABI5 + VFP (softfp, sesuai Android armeabi-v7a) — $flags" ;;
+            *)
+                bad "armv7 bukan EABI5 (flags: $flags) — Android akan menolak memuat" ;;
+        esac
+        need_align=0x4000   # Android 15+ memasang halaman 16 KB juga di 32-bit
     else
         warn "ABI tidak dikenali dari path; pemeriksaan arsitektur dilewati"
         need_align=0x1000
@@ -184,12 +188,20 @@ for f in "${FILES[@]}"; do
         # di tabel dinamis) — memeriksa `nm -D` saja akan salah menyimpulkan
         # "stub". Jadi: hitung tabel dinamis dulu, lalu jatuh ke tabel penuh.
         dyn_llamas="$(printf '%s\n' "$dyn" | grep -Ec ' (llama_|ggml_)' || true)"
-        all_llamas="$(nm "$f" 2>/dev/null | grep -Ec ' [TtWw] (llama_|ggml_)' || true)"
+        # Dua hitungan, sengaja:
+        #   c_llamas  = simbol C (`llama_decode`) — yang dipanggil shim Rust.
+        #   all_llamas= simbol apa pun yang mengandung llama_/ggml_, termasuk
+        #               nama C++ termangling (`_ZN...ggml_...`) — bukti objek
+        #               llama.cpp benar-benar ikut tertaut.
+        # LTO + --gc-sections memangkas banyak fungsi C yang tidak dipakai,
+        # jadi ambang 1000 hanya masuk akal untuk hitungan gabungan.
+        c_llamas="$("${NM:-nm}" -a "$f" 2>/dev/null | grep -Ec ' [TtWw] (llama_|ggml_)' || true)"
+        all_llamas="$("${NM:-nm}" -a "$f" 2>/dev/null | grep -Ec ' [TtWw] .*(llama_|ggml_)' || true)"
         llamas=$(( dyn_llamas > all_llamas ? dyn_llamas : all_llamas ))
         if [ "${llamas:-0}" -gt 1000 ]; then
-            ok "simbol llama.cpp/ggml: $llamas (>1000, backend asli; dinamis=$dyn_llamas)"
+            ok "simbol llama.cpp/ggml: $llamas (>1000, backend asli; C=$c_llamas, dinamis=$dyn_llamas)"
         elif [ "${llamas:-0}" -gt 0 ]; then
-            bad "hanya $llamas simbol llama_/ggml_ — backend LLM kemungkinan stub/terpotong"
+            bad "hanya $llamas simbol llama_/ggml_ (C=$c_llamas) — backend LLM kemungkinan stub/terpotong"
         else
             if printf '%s\n' "$dyn" | grep -q 'Java_com_onisonge_vtuberforge.*LLM'; then
                 bad "0 simbol llama_/ggml_ padahal ini .so LLM — stub ikut terpaket"
