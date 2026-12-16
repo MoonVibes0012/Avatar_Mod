@@ -31,6 +31,7 @@
 
 // Bagian murni selalu dikompilasi: bisa diuji tanpa llama.cpp.
 pub mod grammar;
+pub mod hardening;
 pub mod metrics;
 pub mod sampling;
 pub mod streaming;
@@ -42,6 +43,7 @@ pub mod context;
 #[cfg(feature = "llm")]
 pub mod session;
 
+pub use hardening::{FailureKind, Ledger, LoopDetector, ModelStats};
 pub use metrics::{Metrics, ThroughputMeter};
 pub use sampling::SamplerConfig;
 pub use streaming::{CancelToken, FinishReason, GenOptions, GenOutcome, Segment, ThinkSplitter};
@@ -90,9 +92,19 @@ impl Engine {
     /// Muat model baru dan jadikan aktif.
     pub fn load(path: &str, cfg: RuntimeConfig, opts: GenOptions) -> Result<u64, LlmError> {
         let e = engine();
+        // Model yang gagal dimuat tetap masuk buku besar: laporan rilis harus
+        // bisa menyebut "berkas ini ditolak, bukan crash".
+        let name = path.rsplit(['/', '\\']).next().unwrap_or("model").to_string();
+        hardening::Ledger::attempt(&name);
         // Muat di luar lock registry: pemuatan model bisa 1–3 detik dan tidak
         // boleh memblokir `info`/`cancel` dari thread UI.
-        let session = Session::open(path, cfg, opts)?;
+        let session = match Session::open(path, cfg, opts) {
+            Ok(s) => s,
+            Err(e) => {
+                hardening::Ledger::outcome(&name, hardening::FailureKind::Load);
+                return Err(e);
+            }
+        };
         let id = e.next_id.fetch_add(1, Ordering::SeqCst);
         {
             let mut map = e.sessions.lock().unwrap_or_else(|x| x.into_inner());
@@ -204,12 +216,13 @@ impl Engine {
             })
             .collect();
         format!(
-            "{{\"backend\":\"llama.cpp\",\"version\":\"{}\",\"loaded\":{},\"active\":{},\"unloads\":{},\"sessions\":[{}]}}",
+            "{{\"backend\":\"llama.cpp\",\"version\":\"{}\",\"loaded\":{},\"active\":{},\"unloads\":{},\"sessions\":[{}],\"hardening\":{}}}",
             context::version(),
             ids.len(),
             active,
             e.unloads.load(Ordering::Relaxed),
-            sessions.join(",")
+            sessions.join(","),
+            hardening::Ledger::json()
         )
     }
 }
