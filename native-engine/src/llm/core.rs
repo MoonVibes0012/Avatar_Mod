@@ -276,6 +276,11 @@ impl LlmSession {
         self.handle.is_some()
     }
 
+    /// Handle backend (dipakai JNI untuk `cancel` tanpa membuka internals).
+    pub fn handle(&self) -> Option<u64> {
+        self.handle
+    }
+
     pub fn system_prompt(&mut self, text: &str) {
         self.builder.system = text.to_string();
     }

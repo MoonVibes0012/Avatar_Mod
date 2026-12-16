@@ -333,6 +333,43 @@ pub fn handle_request(req: &str) -> String {
                 }
             }
         }
+        "cancel" => {
+            #[cfg(feature = "llm")]
+            {
+                let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+                let cancelled = guard
+                    .as_ref()
+                    .and_then(|s| s.handle())
+                    .map(super::llama_backend::cancel)
+                    .unwrap_or(false);
+                format!("{{\"ok\":true,\"cancelled\":{}}}", cancelled)
+            }
+            #[cfg(not(feature = "llm"))]
+            {
+                err_json("pembatalan hanya tersedia pada build dengan llama.cpp", "build ulang dengan --features llm")
+            }
+        }
+        "stats" => {
+            #[cfg(feature = "llm")]
+            {
+                let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.as_ref() {
+                    Some(s) => format!(
+                        "{{\"ok\":true,\"tokens\":{},\"engine\":{}}}",
+                        s.total_tokens,
+                        super::llama::Engine::status_json()
+                    ),
+                    None => format!(
+                        "{{\"ok\":true,\"tokens\":0,\"engine\":{}}}",
+                        super::llama::Engine::status_json()
+                    ),
+                }
+            }
+            #[cfg(not(feature = "llm"))]
+            {
+                "{\"ok\":true,\"tokens\":0,\"engine\":{}}".to_string()
+            }
+        }
         "unload" => {
             let mut guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(s) = guard.as_mut() {
@@ -417,7 +454,7 @@ pub fn handle_request(req: &str) -> String {
         }
         other => err_json(
             &format!("op tidak dikenal: {}", other),
-            "op: load|generate|unload|info|budget|model_meta|optimize_plan|optimize_model|list_variants|delete_variant",
+            "op: load|generate|unload|cancel|stats|info|budget|model_meta|optimize_plan|optimize_model|list_variants|delete_variant",
         ),
     }
 }

@@ -24,6 +24,9 @@ pub mod optimizer;
 pub mod perf;
 pub mod quantizer;
 
+// Bagian murni (grammar/metrics/sampling/streaming/think) selalu tersedia dan
+// diuji tanpa llama.cpp; lapisan FFI-nya aktif saat fitur `llm` menyala.
+pub mod llama;
 #[cfg(feature = "llm")]
 pub mod llama_backend;
 
