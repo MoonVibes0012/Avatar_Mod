@@ -43,6 +43,12 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+                // minSdk 26 -> skema v1 tidak diperlukan; v3 wajib untuk rotasi
+                // kunci dan diterima semua perangkat Android 9+.
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = false
             }
         }
     }
