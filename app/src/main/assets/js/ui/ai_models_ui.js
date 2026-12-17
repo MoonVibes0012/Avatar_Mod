@@ -167,15 +167,22 @@
     function readoutText() {
         var gpuMax = maxLayers(currentModelName || '');
         var ram = estimateRamMb(currentModelMb, perf);
-        return 'Flash Attn: ' + (perf.flash_attn ? 'Aktif' : 'Mati') +
+        var base = 'Flash Attn: ' + (perf.flash_attn ? 'Aktif' : 'Mati') +
             ' · KV: ' + String(perf.kv).toUpperCase() +
             ' · GPU: ' + opts.n_gpu_layers + '/' + gpuMax +
             ' · Thread: ' + (Number(perf.n_threads) || 'auto') +
             ' · Est RAM: ' + (ram / 1024).toFixed(1) + ' GB';
+        // Skema quant dari tabel tensor, bukan general.file_type: model
+        // "shrunk"/selective-quant (mis. output.weight Q6_K + layer IQ2_S)
+        // hanya punya satu label metadata, sehingga pengguna tidak tahu
+        // mengapa RAM/kecepatannya berbeda dari label di nama berkas.
+        if (currentQuant) base += ' · Quant: ' + currentQuant;
+        return base;
     }
 
     var currentModelName = '';
     var currentModelMb = 0;
+    var currentQuant = '';
 
     // ------------------------------------------------------------- facade
 
@@ -709,6 +716,12 @@
         var m = models.filter(function (x) { return x.path === path; })[0];
         currentModelName = m ? m.name : path.split('/').pop();
         currentModelMb = m ? Number(m.bytes || 0) / 1048576 : 0;
+        // Metadata dibaca lebih dulu supaya label quant sudah benar saat model
+        // selesai dimuat (kegagalan baca tidak boleh menggagalkan pemuatan).
+        try {
+            var meta = await request('model_meta', { path: path });
+            currentQuant = (meta && meta.quant_scheme) ? String(meta.quant_scheme) : '';
+        } catch (e) { currentQuant = ''; }
         refreshReadout();
         toast('Memuat model… Flash attn ' + (perf.flash_attn ? 'aktif' : 'mati') + ' · KV ' + perf.kv.toUpperCase());
         var res = await facade.load(path, opts);
