@@ -57,6 +57,20 @@
 -dontwarn kotlin.**
 -keep class kotlin.Metadata { *; }
 
+# ------------------------------------------------- WebView client (BH-67)
+# Thinking UI hilang di rilis bukan karena JS-nya di-shrink (aset tidak pernah
+# disentuh R8), tapi karena bridge + client WebView bisa di-rename sehingga
+# kelas yang dipanggil dari JS tidak lagi punya nama yang sama dengan
+# `addJavascriptInterface(nama)`. Keempat aturan di bawah menutup celah itu.
+-keep class * extends android.webkit.WebViewClient { *; }
+-keep class * extends android.webkit.WebChromeClient { *; }
+-keepattributes JavascriptInterface
+-keep class org.json.** { *; }
+
+# Kotlinx serialization (kalau nanti dipakai untuk payload bridge).
+-keep class kotlinx.serialization.** { *; }
+-dontwarn kotlinx.serialization.**
+
 # WebView & Chromium memakai refleksi internal pada beberapa versi.
 -dontwarn android.webkit.**
 -dontwarn org.chromium.**

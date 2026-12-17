@@ -159,6 +159,17 @@ tasks.register<Exec>("buildRustNdk") {
         "build", "--release",
         "--features", vtfRustFeatures
     )
+    // BH-68: tanpa langkah ini libc++_shared.so tidak pernah ikut ke APK dan
+    // System.loadLibrary("playcanvas_mali_gles3") gagal di perangkat.
+    doLast {
+        val script = rootProject.file("tools/stage_native_libs.sh")
+        if (script.exists()) {
+            exec {
+                commandLine("bash", script.absolutePath)
+                environment("ANDROID_NDK_HOME", vtfNdkHome)
+            }
+        }
+    }
 }
 
 /**
@@ -171,7 +182,7 @@ tasks.register<Exec>("buildRustNdk") {
  */
 tasks.register("verifyNativeLibs") {
     group = "vtf"
-    description = "Pastikan jniLibs berisi .so arm64-v8a & armeabi-v7a yang realistis"
+    description = "Pastikan jniLibs berisi .so arm64-v8a & armeabi-v7a yang realistis + libc++_shared.so"
     doLast {
         if (project.hasProperty("VTF_ALLOW_NO_NATIVE")) {
             logger.warn("VTF_ALLOW_NO_NATIVE=1 -> verifikasi jniLibs dilewati (APK tanpa LLM native)")
@@ -187,14 +198,28 @@ tasks.register("verifyNativeLibs") {
             } else if (sos.none { it.length() >= minBytes }) {
                 missing += "$abi: .so terlalu kecil (<${minBytes / 1_000_000} MB) — curigai stub"
             }
+            // BH-68: libc++_shared.so WAJIB ada di setiap ABI yang punya .so.
+            if (sos.isNotEmpty() && !File(dir, "libc++_shared.so").exists()) {
+                missing += "$abi: libc++_shared.so tidak ada → tools/stage_native_libs.sh"
+            }
         }
         if (missing.isNotEmpty()) {
             throw GradleException(
                 "Rilis dibatalkan:\n  " + missing.joinToString("\n  ") +
                 "\n\nBangun pustaka native dulu (butuh NDK 27.2.12479018 + llama.cpp statis):" +
                 "\n  ./gradlew buildRustNdk" +
-                "\nAudit: tools/check_arm_compat.sh"
+                "\nAudit: tools/check_arm_compat.sh && tools/stage_native_libs.sh --check"
             )
+        }
+        // Verifikasi kedua: seluruh NEEDED setiap .so tersedia di lib/<abi>/.
+        val script = rootProject.file("tools/stage_native_libs.sh")
+        if (script.exists()) {
+            exec {
+                commandLine("bash", script.absolutePath, "--check",
+                    rootProject.file("app/src/main/jniLibs").absolutePath)
+                environment("ANDROID_NDK_HOME", vtfNdkHome)
+                isIgnoreExitValue = false
+            }
         }
     }
 }
