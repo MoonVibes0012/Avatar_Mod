@@ -595,3 +595,206 @@ button:active:not(:disabled),
         transition-duration: 1ms !important;
     }
 }
+
+/* ==========================================================================
+   8. FORCED VISION — upload foto, badge mode, panel analisis (BH-69)
+   ==========================================================================
+   Catatan desain: tombol memakai glyph 📷 sesuai permintaan produk, walau
+   DESIGN_RULES §1.9 menyarankan ikon SVG. Radius tetap ≤12 px, spasi tetap
+   skala 4/8/12/16/24, target sentuh ≥44 px. */
+.vtf-chat-foot { flex-direction: column; gap: 6px; }
+.vtf-foot-bar { display: flex; gap: 6px; align-items: flex-end; }
+.vtf-foot-meta { display: flex; align-items: center; gap: 8px; min-height: 20px; }
+
+.vtf-upload-btn {
+    flex: none;
+    min-width: 44px; height: 36px;
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid var(--vtf-ai-line);
+    background: rgba(255,255,255,.05);
+    color: var(--vtf-ai-text);
+    font-size: 11px;
+    cursor: pointer;
+}
+.vtf-upload-btn .lb { font-size: 11px; letter-spacing: .01em; }
+.vtf-upload-btn:hover { border-color: rgba(124,108,240,.5); }
+.vtf-upload-btn:focus-visible { outline: 2px solid #7c6cf0; outline-offset: 1px; }
+
+.vtf-vision-hdr svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+
+.vtf-vbadge {
+    display: inline-flex; align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 4px;
+    border: 1px solid var(--vtf-ai-line);
+    background: rgba(255,255,255,.05);
+    color: #b9c3d6;
+    font-size: 10px;
+    font-family: var(--vtf-num, ui-monospace, monospace);
+    cursor: pointer;
+    user-select: none;
+}
+.vtf-vbadge[data-mode="forced"] { color: #cfc0ff; border-color: rgba(124,108,240,.55); background: rgba(124,108,240,.16); }
+.vtf-vbadge[data-mode="native"] { color: #9fe6d3; border-color: rgba(95,179,161,.55); background: rgba(95,179,161,.14); }
+.vtf-vbadge[data-mode="auto"]   { color: #b9c3d6; }
+.vtf-vbadge:focus-visible { outline: 2px solid #7c6cf0; outline-offset: 1px; }
+
+/* ---- preview thumbnail sebelum kirim ---- */
+.vtf-vp {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--vtf-ai-line);
+    border-radius: 8px;
+    background: rgba(255,255,255,.04);
+}
+.vtf-vp-img {
+    width: 64px; height: 64px; flex: none;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--vtf-ai-line);
+    background: #0e1012;
+}
+.vtf-vp-ph { background: repeating-linear-gradient(45deg, #14171b 0 6px, #191c20 6px 12px); }
+.vtf-vp-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.vtf-vp-meta b { font-size: 11.5px; color: var(--vtf-ai-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vtf-vp-meta small { font-size: 10px; color: #8e9ab4; font-family: var(--vtf-num, monospace); }
+.vtf-vp-status { font-size: 10px; color: #a9b5cb; display: inline-flex; align-items: center; gap: 4px; }
+.vtf-vp-err { font-size: 11px; color: #ff9d9d; }
+.vtf-vp-x {
+    flex: none; width: 44px; height: 44px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #c3cbdb; font-size: 14px; cursor: pointer;
+}
+.vtf-vp-x:hover { background: rgba(255,255,255,.07); border-color: var(--vtf-ai-line); }
+
+.vtf-spin {
+    display: inline-block;
+    width: 12px; height: 12px;
+    border: 2px solid rgba(255,255,255,.22);
+    border-top-color: #9d8cff;
+    border-radius: 50%;
+    animation: vtf-spin .8s linear infinite;
+}
+@keyframes vtf-spin { to { transform: rotate(360deg); } }
+.vtf-vp-spin {
+    display: inline-block; width: 10px; height: 10px;
+    border: 2px solid rgba(255,255,255,.2);
+    border-top-color: #9d8cff; border-radius: 50%;
+    animation: vtf-spin .8s linear infinite;
+}
+.vtf-analyzing {
+    display: inline-flex; align-items: center; gap: 8px;
+    align-self: flex-start;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--vtf-ai-line);
+    background: rgba(255,255,255,.05);
+    color: #b9c3d6; font-size: 11.5px;
+}
+
+/* ---- thumbnail di bubble pengguna ---- */
+.vtf-msg-img {
+    display: block;
+    width: 96px; height: 96px;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--vtf-ai-line);
+    margin-top: 6px;
+}
+
+/* ---- panel "Analisis gambar" ---- */
+.vtf-vpanel {
+    align-self: flex-start;
+    max-width: 96%;
+    border: 1px solid var(--vtf-ai-line);
+    border-radius: 8px;
+    background: rgba(255,255,255,.03);
+    margin: 2px 0 6px;
+}
+.vtf-vpanel > summary {
+    padding: 8px 10px;
+    font-size: 11.5px;
+    color: #c8d1e2;
+    cursor: pointer;
+    list-style: none;
+}
+.vtf-vpanel > summary::-webkit-details-marker { display: none; }
+.vtf-vpanel > summary .t { color: #8e9ab4; font-size: 10px; font-family: var(--vtf-num, monospace); }
+.vtf-vpanel-body { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+.vtf-vrow { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; color: #8e9ab4; }
+.vtf-vrow b { color: #d5dcea; font-weight: 500; text-align: right; font-family: var(--vtf-num, monospace); }
+.vtf-vsec { font-size: 10px; color: #79839a; margin-top: 4px; text-transform: none; }
+.vtf-vcolors { display: flex; flex-wrap: wrap; gap: 6px; }
+.vtf-vcol { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: #aab4c8; }
+.vtf-vcol i { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(255,255,255,.18); display: inline-block; }
+.vtf-vcol b { font-family: var(--vtf-num, monospace); font-size: 10px; color: #d5dcea; }
+.vtf-vcol small { font-size: 9.5px; color: #79839a; }
+.vtf-vgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; width: 132px; }
+.vtf-vgrid i { width: 100%; aspect-ratio: 1; border-radius: 2px; border: 1px solid rgba(255,255,255,.12); display: block; }
+
+/* ==========================================================================
+   9. FORCE DISTILL — segmented + modal pola (BH-70)
+   ========================================================================== */
+.slider.is-disabled { opacity: .45; }
+.slider.is-disabled input[type="range"] { cursor: not-allowed; }
+
+.vtf-vision-prev { margin-top: 6px; }
+.vtf-vision-prev .vtf-vpanel { background: transparent; border-style: dashed; }
+
+.vtf-vmodal {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,.62);
+    display: grid; place-items: center;
+    padding: 16px;
+    z-index: 9999;
+}
+.vtf-vmodal-card {
+    width: min(520px, 100%);
+    max-height: 82vh;
+    display: flex; flex-direction: column;
+    border: 1px solid var(--vtf-ai-line);
+    border-radius: 12px;
+    background: #121417;
+    box-shadow: 0 2px 8px rgba(0,0,0,.28);
+}
+.vtf-vmodal-card header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 12px 16px;
+    border-bottom: 1px solid var(--vtf-ai-line);
+}
+.vtf-vmodal-card h4 { margin: 0; font-size: 15px; color: #e7e9ec; }
+.vtf-vmodal-body { padding: 12px 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.vtf-vphases { margin: 0; padding-left: 16px; font-size: 12px; color: #c3cbdb; display: flex; flex-direction: column; gap: 4px; }
+.vtf-vex b { font-size: 11.5px; color: #d5dcea; }
+.vtf-vex pre {
+    margin: 4px 0 8px;
+    padding: 8px;
+    background: #0e1012;
+    border: 1px solid var(--vtf-ai-line);
+    border-radius: 6px;
+    font-size: 10.5px;
+    color: #a9b5cb;
+    white-space: pre-wrap;
+    font-family: var(--vtf-num, monospace);
+}
+
+/* ---- badge Force Distill di bubble AI (FASE 6C-3) ---- */
+.vtf-dbadge {
+    display: inline-flex; align-items: center;
+    height: 20px;
+    margin-bottom: 4px;
+    padding: 0 8px;
+    border-radius: 4px;
+    border: 1px solid rgba(124,108,240,.5);
+    background: rgba(124,108,240,.15);
+    color: #cfc0ff;
+    font-size: 10px;
+    font-family: var(--vtf-num, ui-monospace, monospace);
+}
+.vtf-dbadge[data-distill="full"] { border-color: rgba(95,179,161,.55); background: rgba(95,179,161,.16); color: #9fe6d3; }
+.vtf-dfallback { display: block; margin-top: 4px; font-size: 10px; color: #cf9b4e; }
