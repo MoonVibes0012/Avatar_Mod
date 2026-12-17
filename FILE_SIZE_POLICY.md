@@ -9,19 +9,18 @@ Melampaui batas membuat repo lambat di-clone, merusak riwayat, dan berisiko dito
 
 ## 2. Larangan Mutlak: File Biner Hasil Build TIDAK BOLEH Di-commit
 Pola berikut **DILARANG masuk Git** (kecil maupun besar):
-- `*.so` (semua varian: `libvtf_llm.so`, `libc++_shared.so`, `libggml*.so`, dsb.)
 - `*.apk`, `*.aab`, `*.dex`, `*.class`
 - `*.gguf`, `*.safetensors`, `*.bin` (model AI)
 - `*.keystore`, `*.jks`, `keystore.properties`, `user_keystore*.md`, `*.b64`
 - `node_modules/`, `native-engine/target/`, `app/build/`, `build/`, `.gradle/`
-- `*.o`, `*.a`, `*.rlib`
+- `*.o`, `*.a`, `*.rlib`, `git_push_instructions.md`, `instruksi_untuk_pengguna.md`
 
 Jika pernah ter-commit → **wajib purge** dengan `git filter-repo --invert-paths` sebelum push.
 `.gitignore` wajib memblokir semua pola di atas.
 
 ## 3. Batas Keras: Tidak Ada File di Repo > 24 MB
 Berlaku untuk source/aset yang memang harus di-commit (`.rs`, `.js`, `.css`, `.html`,
-`.md`, `.json`, `.woff2`, dsb.). Setiap file **wajib ≤ 24 MB**.
+`.md`, `.json`, `.woff2`, `.so`, dsb.). Setiap file **wajib ≤ 24 MB**.
 
 Verifikasi sebelum commit:
 ```bash
