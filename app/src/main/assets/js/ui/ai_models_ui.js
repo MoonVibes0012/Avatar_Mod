@@ -300,6 +300,10 @@
             else if (act === 'run') doRun();
             else if (act === 'probe') doProbe();
             else if (act === 'reset-cb') doResetBreaker();
+            else if (act === 'distill-patterns') openDistillPatterns();
+            else if (act === 'distill-collect') collectDistillTraces();
+            else if (act === 'distill-cancel') cancelDistillCollect();
+            else if (act === 'vision-paste') pasteVisionImage();
         });
         document.addEventListener('keydown', function (e) {
             if (e.key === 'Escape' && root && !root.hidden) close();
@@ -421,6 +425,30 @@
             'disisakan untuk UI 60fps. KV Q8 butuh flash attention agar stabil.</p>' +
             '</section>' +
 
+            // -------------------------------- Force Distill DeepSeek (🧠)
+            '<section class="vtf-llm-sec" id="vtfDistillSec" data-role="distill-sec">' +
+            '  <div class="hd"><h4><span class="h-ico"></span>Force Distill DeepSeek</h4>' +
+            '    <span class="tag" data-role="distill-tag">Off</span></div>' +
+            '  <div class="vtf-segrow"><span class="k">Intensitas</span>' +
+            '    <div class="vtf-seg" role="radiogroup" aria-label="Intensitas Force Distill">' +
+            '      <button type="button" class="vtf-seg-b" data-distill-seg="off" role="radio" aria-checked="false">Off</button>' +
+            '      <button type="button" class="vtf-seg-b" data-distill-seg="light" role="radio" aria-checked="false">Light</button>' +
+            '      <button type="button" class="vtf-seg-b" data-distill-seg="full" role="radio" aria-checked="false">Full</button>' +
+            '    </div></div>' +
+            '  <div class="vtf-readout" data-role="distill-readout">Distill: Off</div>' +
+            '  <label class="slider" data-role="distill-min-row"><span>Panjang minimum thinking</span>' +
+            '    <input type="range" min="0" max="256" step="16" value="96" data-distill="min">' +
+            '    <b data-distill-val="min">96</b></label>' +
+            '  <div class="vtf-inline">' +
+            '    <button type="button" class="ghost" data-act="distill-patterns">Lihat pola</button>' +
+            '    <button type="button" class="ghost" data-act="distill-collect">Kumpulkan trace</button>' +
+            '  </div>' +
+            '  <div class="vtf-probe" data-role="distill-progress" hidden></div>' +
+            '  <p class="note" data-role="distill-lang">Bahasa thinking: Indonesia</p>' +
+            '  <p class="note">Light = satu kalimat template reasoning. Full = template + few-shot + panjang minimum. ' +
+            'Hanya dipakai saat model benar-benar dipanggil (bukan NLU).</p>' +
+            '</section>' +
+
             // ------------------------------------ tool call & thinking
             '<section class="vtf-llm-sec">' +
             '  <div class="hd"><h4>Paksa Tool Call &amp; Berpikir</h4></div>' +
@@ -430,13 +458,31 @@
             segRow('Thinking', 'thinking', 'guard', [
                 { v: 'off', t: 'Off' }, { v: 'auto', t: 'Auto' }, { v: 'always', t: 'Always' }
             ], guardPrefs.thinking) +
-            segRow('Bahasa jawaban', 'lang', 'guard', [
+            segRow('Bahasa berpikir &amp; jawaban', 'lang', 'guard', [
                 { v: 'id', t: 'Indonesia' }, { v: 'en', t: 'English' }
             ], guardPrefs.lang || 'id') +
             '<label class="slider"><span>Maks token berpikir</span><input type="range" min="0" max="512" step="32" value="' +
             guardPrefs.thinkBudget + '" data-opt="thinkBudget"><b data-val="thinkBudget">' + guardPrefs.thinkBudget + '</b></label>' +
             '  <p class="note" data-role="capability">Auto: format dipilih dari keluarga model ' +
             '(Qwen/Llama 3.1/Mistral = native, Gemma/Phi = forced).</p>' +
+            '</section>' +
+
+            // ------------------------------------------- vision (📷)
+            '<section class="vtf-llm-sec" id="vtfVisionSec" data-role="vision-sec">' +
+            '  <div class="hd"><h4><span class="h-ico"></span>Vision (Foto)</h4>' +
+            '    <span class="tag" data-role="vision-tag">Auto</span></div>' +
+            '  <div class="vtf-segrow"><span class="k">Mode</span>' +
+            '    <div class="vtf-seg" role="radiogroup" aria-label="Mode vision">' +
+            '      <button type="button" class="vtf-seg-b" data-vision-seg="native" role="radio" aria-checked="false">Native</button>' +
+            '      <button type="button" class="vtf-seg-b" data-vision-seg="forced" role="radio" aria-checked="false">Forced</button>' +
+            '      <button type="button" class="vtf-seg-b" data-vision-seg="auto" role="radio" aria-checked="false">Auto</button>' +
+            '    </div></div>' +
+            '  <div class="vtf-inline">' +
+            '    <button type="button" data-vision-pick="settings" aria-label="Upload gambar">📷 Upload Gambar</button>' +
+            '    <button type="button" class="ghost" data-act="vision-paste" aria-label="Tempel gambar dari clipboard">📋 Tempel dari clipboard</button>' +
+            '  </div>' +
+            '  <div class="vtf-vision-prev" data-role="vision-prev" hidden></div>' +
+            '  <p class="note" id="vtfVisionModeInfo">Auto — mode dipilih dari metadata model (model teks → Forced).</p>' +
             '</section>' +
 
             // ------------------------------------------- guardrails
@@ -521,12 +567,30 @@
                 }
                 if (key === 'lang') {
                     try { document.dispatchEvent(new CustomEvent('vtf:lang', { detail: { lang: v } })); } catch (e) {}
+                    refreshDistill();
                 }
                 if (key === 'thinking') {
                     try { document.dispatchEvent(new CustomEvent('vtf:thinking', { detail: { mode: v } })); } catch (e) {}
                 }
             });
         });
+
+        // Force Distill: segmented Off | Light | Full
+        bodyEl.querySelectorAll('[data-distill-seg]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                if (!window.VtfDistill) return;
+                window.VtfDistill.setMode(b.getAttribute('data-distill-seg'));
+                refreshDistill();
+            });
+        });
+        var minInput = bodyEl.querySelector('input[data-distill="min"]');
+        if (minInput) {
+            minInput.addEventListener('input', function () {
+                if (!window.VtfDistill) return;
+                window.VtfDistill.setMinThinkingTokens(Number(minInput.value));
+                refreshDistill();
+            });
+        }
     }
 
     function applyOpt(key, v) {
@@ -775,11 +839,198 @@
         toast('Uji model: ' + pass + '/' + probes.length + ' lulus');
     }
 
+    // ------------------------------------------------- force distill (UI)
+
+    /**
+     * Sinkronkan section Force Distill dengan state engine.
+     * Dipanggil saat panel dibuka, saat toggle berubah, dan saat bahasa
+     * berpikir diubah (template mengikuti bahasa).
+     */
+    function refreshDistill() {
+        if (!bodyEl) return;
+        var D = window.VtfDistill;
+        var st = D ? D.status() : { mode: 'off', readout: 'Distill: Off', language: 'id', minThinkingTokens: 96, seeds: 0 };
+        bodyEl.querySelectorAll('[data-distill-seg]').forEach(function (b) {
+            var on = b.getAttribute('data-distill-seg') === st.mode;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-checked', on ? 'true' : 'false');
+            // Penanda bukan-warna: centang kecil supaya tetap jelas bagi
+            // pengguna yang tidak membedakan warna.
+            b.textContent = (on ? '✓ ' : '') + b.getAttribute('data-distill-seg').replace(/^./, function (c) { return c.toUpperCase(); });
+            if (on && b.getAttribute('data-distill-seg') === 'off') b.textContent = '✓ Off';
+        });
+        var readout = bodyEl.querySelector('[data-role="distill-readout"]');
+        if (readout) readout.textContent = st.readout;
+        var tag = bodyEl.querySelector('[data-role="distill-tag"]');
+        if (tag) {
+            tag.textContent = st.mode === 'full' ? 'Full' : st.mode === 'light' ? 'Light' : 'Off';
+            tag.className = 'tag ' + (st.mode === 'off' ? '' : 'on');
+        }
+        var minRow = bodyEl.querySelector('[data-role="distill-min-row"]');
+        var minInput = bodyEl.querySelector('input[data-distill="min"]');
+        var minVal = bodyEl.querySelector('[data-distill-val="min"]');
+        var active = st.mode === 'full';
+        if (minRow) {
+            minRow.classList.toggle('is-disabled', !active);
+            minRow.setAttribute('aria-disabled', active ? 'false' : 'true');
+            minRow.title = active ? '' : 'Aktif hanya pada mode Full';
+        }
+        if (minInput) {
+            minInput.disabled = !active;
+            minInput.value = String(st.minThinkingTokens);
+            minInput.setAttribute('aria-valuenow', String(st.minThinkingTokens));
+            minInput.setAttribute('aria-valuemin', '0');
+            minInput.setAttribute('aria-valuemax', '256');
+        }
+        if (minVal) minVal.textContent = String(st.minThinkingTokens);
+        var lang = bodyEl.querySelector('[data-role="distill-lang"]');
+        if (lang) {
+            lang.textContent = 'Bahasa thinking: ' + (st.language === 'en' ? 'English' : 'Indonesia') +
+                (st.mode === 'off' ? ' (distill nonaktif)' : '');
+        }
+    }
+
+    // Bahasa berpikir diubah dari tempat lain (chat, MCP) → readout distill
+    // harus ikut, bukan hanya saat segmen di panel ini diklik.
+    document.addEventListener('vtf:guard', function (e) {
+        var d = e && e.detail;
+        if (d && d.key === 'lang') refreshDistill();
+    });
+    document.addEventListener('vtf:distill', function () { refreshDistill(); });
+
+    function refreshVision() {
+        if (!bodyEl) return;
+        var VU = window.VtfVisionUpload;
+        var mode = VU ? VU.readMode() : 'auto';
+        var tag = bodyEl.querySelector('[data-role="vision-tag"]');
+        if (tag) {
+            tag.textContent = mode === 'forced' ? 'Forced' : mode === 'native' ? 'Native' : 'Auto';
+            tag.className = 'tag ' + (mode === 'auto' ? '' : 'on');
+        }
+        var prev = bodyEl.querySelector('[data-role="vision-prev"]');
+        if (prev && VU) {
+            var st = VU.state();
+            if (st && st.features) {
+                prev.hidden = false;
+                prev.innerHTML = VU.panelHtml(st.features);
+            } else if (!prev.querySelector('[data-vision-panel]')) {
+                prev.hidden = true;
+                prev.innerHTML = '';
+            }
+        }
+        if (VU) VU.paintBadge();
+    }
+
+    /** Modal "Lihat pola": ringkasan DISTILL_PATTERNS.md, scrollable, bisa ditutup. */
+    function openDistillPatterns() {
+        var D = window.VtfDistill;
+        if (!D) { toast('Modul distill belum dimuat.'); return; }
+        var p = D.patterns();
+        var old = document.getElementById('vtfDistillModal');
+        if (old) old.remove();
+        var modal = document.createElement('div');
+        modal.id = 'vtfDistillModal';
+        modal.className = 'vtf-vmodal';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-label', 'Pola penalaran DeepSeek-Distill');
+        var phases = p.phases.map(function (x, i) { return '<li><b>' + (i + 1) + '.</b> ' + esc(x) + '</li>'; }).join('');
+        var markers = p.markers.map(function (x) { return '<code>' + esc(x) + '</code>'; }).join(' ');
+        var ex = p.examples.map(function (e) {
+            return '<div class="vtf-vex"><b>' + esc(e.prompt) + '</b><pre>' + esc(e.think) + '</pre></div>';
+        }).join('');
+        modal.innerHTML =
+            '<div class="vtf-vmodal-card">' +
+            '  <header><h4>' + esc(p.heading) + '</h4>' +
+            '    <button type="button" class="vtf-llm-x" data-close="1" aria-label="Tutup">×</button></header>' +
+            '  <div class="vtf-vmodal-body">' +
+            '    <p class="note">Template ' + esc(p.version) + ' · ' + p.stats.corpusPrompts + ' contoh trace · sumber: DISTILL_PATTERNS.md</p>' +
+            '    <ol class="vtf-vphases">' + phases + '</ol>' +
+            '    <div class="vtf-vsec">Penanda khas</div><div>' + markers + '</div>' +
+            '    <div class="vtf-vsec">Contoh trace pendek</div>' + ex +
+            '  </div>' +
+            '</div>';
+        modal.addEventListener('click', function (e) {
+            if (e.target === modal || (e.target.closest && e.target.closest('[data-close]'))) modal.remove();
+        });
+        document.body.appendChild(modal);
+        var btn = modal.querySelector('[data-close]');
+        if (btn) btn.focus();
+    }
+
+    var collectSignal = null;
+
+    /** "Kumpulkan trace": jalankan probe ke model aktif, laporkan progres. */
+    async function collectDistillTraces() {
+        var D = window.VtfDistill;
+        var box = bodyEl.querySelector('[data-role="distill-progress"]');
+        if (!D || !box) return;
+        if (collectSignal) return;                     // sudah berjalan
+        if (!bridge()) {
+            toast('Butuh aplikasi Android + model .gguf untuk mengumpulkan trace.');
+            return;
+        }
+        collectSignal = { cancelled: false };
+        box.hidden = false;
+        box.innerHTML = '<div class="vtf-probe-row"><i class="vtf-spin"></i> Menyiapkan… ' +
+            '<button type="button" class="ghost" data-act="distill-cancel">Batal</button></div>';
+        var res = await D.collectTraces({
+            count: 10,
+            lang: D.language(),
+            signal: collectSignal,
+            generate: function (prompt) {
+                return facade.generate(prompt, { max_tokens: 320, temperature: 0.5 });
+            },
+            onProgress: function (i, n) {
+                box.innerHTML = '<div class="vtf-probe-row"><i class="vtf-spin"></i> Trace ' + i + '/' + n +
+                    ' <button type="button" class="ghost" data-act="distill-cancel">Batal</button></div>';
+            }
+        });
+        var cancelled = collectSignal.cancelled;
+        collectSignal = null;
+        box.innerHTML = '<div class="vtf-probe-sum">' + (cancelled ? 'Dibatalkan' : 'Selesai') +
+            ': ' + res.length + ' trace' + (cancelled ? ' (sebagian)' : '') + '</div>';
+        toast((cancelled ? 'Trace dibatalkan' : 'Trace tersimpan') + ' (' + res.length + ')');
+        try {
+            localStorage.setItem('vtf.distill.corpus.v1', JSON.stringify(res));
+        } catch (e) {}
+    }
+
+    function cancelDistillCollect() {
+        if (collectSignal) collectSignal.cancelled = true;
+    }
+
+    /** "Tempel dari clipboard" — hanya jalan bila Clipboard API mengizinkan. */
+    async function pasteVisionImage() {
+        var VU = window.VtfVisionUpload;
+        if (!VU) return;
+        try {
+            if (!navigator.clipboard || !navigator.clipboard.read) throw new Error('Clipboard API tidak tersedia');
+            var items = await navigator.clipboard.read();
+            for (var i = 0; i < items.length; i++) {
+                var types = items[i].types || [];
+                for (var j = 0; j < types.length; j++) {
+                    if (/^image\//.test(types[j])) {
+                        var blob = await items[i].getType(types[j]);
+                        var f = new File([blob], 'clipboard.' + (types[j].split('/')[1] || 'png'), { type: types[j] });
+                        await VU.handleFile(f, 'settings');
+                        refreshVision();
+                        return;
+                    }
+                }
+            }
+            toast('Tidak ada gambar di clipboard.');
+        } catch (e) {
+            toast('Tempel tidak didukung di perangkat ini: ' + (e.message || e));
+        }
+    }
+
     function open() {
         build();
         readPrefs();
         root.hidden = false;
         if (!bodyEl.childElementCount) buildBody();
+        refreshDistill();
+        refreshVision();
         refresh();
         setTimeout(function () {
             var first = root.querySelector('button');
