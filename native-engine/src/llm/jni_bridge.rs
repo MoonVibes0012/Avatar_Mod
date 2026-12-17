@@ -472,10 +472,27 @@ pub fn meta_report(path: &str) -> String {
     let params = model.param_estimate();
     let parts = GgufModel::split_parts(p);
     let tensors = model.tensors.len();
+    // Skema quant nyata (bukan hanya general.file_type). Model "shrunk" /
+    // selective-quant tetap melaporkan satu file_type, sehingga tanpa ini UI
+    // dan anggaran RAM menggambarkan model secara salah.
+    let scheme = model.quant_scheme();
+    let types_json = scheme
+        .types
+        .iter()
+        .map(|(n, b)| format!("\"{}\":{}", escape_json(n), b))
+        .collect::<Vec<_>>()
+        .join(",");
     format!(
-        "{{\"ok\":true,\"arch\":\"{}\",\"quant\":\"{}\",\"params\":{},\"params_label\":\"{:.2}B\",\"block_count\":{},\"embedding\":{},\"tensors\":{},\"file_mb\":{:.1},\"has_chat_template\":{},\"version\":{},\"split_parts\":{}}}",
+        "{{\"ok\":true,\"arch\":\"{}\",\"quant\":\"{}\",\"quant_scheme\":\"{}\",\"quant_mixed\":{},\"quant_types\":{{{}}},\"output_weight_quant\":{},\"params\":{},\"params_label\":\"{:.2}B\",\"block_count\":{},\"embedding\":{},\"tensors\":{},\"file_mb\":{:.1},\"has_chat_template\":{},\"version\":{},\"split_parts\":{}}}",
         escape_json(&model.arch()),
         escape_json(&model.quant_label()),
+        escape_json(&scheme.label()),
+        scheme.mixed,
+        types_json,
+        match &scheme.output_weight {
+            Some(t) => format!("\"{}\"", escape_json(t)),
+            None => "null".to_string(),
+        },
         params,
         params as f64 / 1e9,
         model.block_count().unwrap_or(0),
@@ -612,6 +629,58 @@ mod tests {
         let mut f = std::fs::File::create(&p).unwrap();
         f.write_all(bytes).unwrap();
         p.to_string_lossy().to_string()
+    }
+
+
+    /// GGUF v3 minimal dengan tipe tensor berbeda: layer Q4_K, output Q6_K.
+    fn build_mixed_gguf(name: &str) -> String {
+        use super::super::gguf::MAGIC;
+        let p = std::env::temp_dir().join(format!("vtf-jni-mixed-{}-{}", std::process::id(), name));
+        let mut hdr: Vec<u8> = Vec::new();
+        hdr.extend_from_slice(&MAGIC);
+        hdr.extend_from_slice(&3u32.to_le_bytes());
+        hdr.extend_from_slice(&2u64.to_le_bytes()); // 2 tensor
+        hdr.extend_from_slice(&2u64.to_le_bytes()); // 2 kv
+        for (k, v) in [("general.architecture", "qwen35"), ("general.file_type", "")] {
+            hdr.extend_from_slice(&(k.len() as u64).to_le_bytes());
+            hdr.extend_from_slice(k.as_bytes());
+            if v.is_empty() {
+                hdr.extend_from_slice(&10u32.to_le_bytes()); // u64
+                hdr.extend_from_slice(&15u64.to_le_bytes()); // Q4_K_M
+            } else {
+                hdr.extend_from_slice(&8u32.to_le_bytes()); // string
+                hdr.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                hdr.extend_from_slice(v.as_bytes());
+            }
+        }
+        // blk.0.attn_q.weight: Q4_K (12), 256 elemen; 256/256*144 = 144 byte
+        for (name, ty) in [("blk.0.attn_q.weight", 12u32), ("output.weight", 14u32)] {
+            hdr.extend_from_slice(&(name.len() as u64).to_le_bytes());
+            hdr.extend_from_slice(name.as_bytes());
+            hdr.extend_from_slice(&1u32.to_le_bytes()); // 1 dimensi
+            hdr.extend_from_slice(&256u64.to_le_bytes());
+            hdr.extend_from_slice(&ty.to_le_bytes());
+            hdr.extend_from_slice(&0u64.to_le_bytes());
+        }
+        while hdr.len() % 32 != 0 {
+            hdr.push(0);
+        }
+        hdr.extend(std::iter::repeat(0u8).take(400));
+        std::fs::write(&p, &hdr).unwrap();
+        p.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn meta_report_exposes_mixed_quant_scheme() {
+        let path = build_mixed_gguf("mix.gguf");
+        let out = meta_report(&path);
+        assert!(out.contains("\"ok\":true"), "hasil: {}", out);
+        assert!(out.contains("\"quant_mixed\":true"), "harus mixed: {}", out);
+        assert!(out.contains("output Q6_K"), "label harus menyebut output Q6_K: {}", out);
+        assert!(out.contains("\"output_weight_quant\":\"Q6_K\""), "field output: {}", out);
+        assert!(out.contains("Q4_K"), "tipe layer harus ikut: {}", out);
+        assert!(out.contains("\"quant\":\"Q4_K_M\""), "label metadata tetap: {}", out);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

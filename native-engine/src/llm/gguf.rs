@@ -98,6 +98,57 @@ pub struct TensorInfo {
     pub offset: u64,
 }
 
+/// Ringkasan skema kuantisasi yang benar-benar ada di berkas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuantScheme {
+    /// `general.file_type` versi model (satu label, bisa menyesatkan).
+    pub declared: String,
+    /// Tipe dengan byte terbanyak menurut tabel tensor.
+    pub dominant: String,
+    /// True bila ada ≥2 tipe terkuantisasi (selective/mixed quant).
+    pub mixed: bool,
+    /// (nama tipe, byte) urut menurun.
+    pub types: Vec<(String, u64)>,
+    /// Tipe `output.weight` bila tensor itu ada (kasus 9B shrunk: Q6_K).
+    pub output_weight: Option<String>,
+    pub total_bytes: u64,
+}
+
+impl QuantScheme {
+    /// Label satu baris untuk UI: "Q4_K_M · Q4_K+Q6_K (mixed, output Q6_K)".
+    pub fn label(&self) -> String {
+        if !self.mixed {
+            // Model tanpa quant (F16/F32 penuh) lebih jujur dilaporkan dari
+            // metadata daripada dari tipe tensor yang dominan.
+            if matches!(self.dominant.as_str(), "F32" | "F16" | "BF16") && self.declared != "unknown" {
+                return self.declared.clone();
+            }
+            return self.dominant.clone();
+        }
+        let mut kinds: Vec<&str> = self
+            .types
+            .iter()
+            .filter(|(n, _)| !matches!(n.as_str(), "F32" | "F16" | "BF16" | "F64"))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        kinds.truncate(4);
+        let mut out = format!("{} (mixed: {}", self.dominant, kinds.join("+"));
+        if let Some(o) = &self.output_weight {
+            out.push_str(&format!(", output {}", o));
+        }
+        out.push(')');
+        out
+    }
+
+    /// Persentase byte per tipe (untuk tooltip/inspektur).
+    pub fn shares(&self) -> Vec<(String, f64)> {
+        self.types
+            .iter()
+            .map(|(n, b)| (n.clone(), if self.total_bytes == 0 { 0.0 } else { 100.0 * *b as f64 / self.total_bytes as f64 }))
+            .collect()
+    }
+}
+
 impl TensorInfo {
     pub fn elements(&self) -> u64 {
         self.dims.iter().product::<u64>().max(1)
@@ -359,6 +410,49 @@ impl GgufModel {
         match self.kv.get("general.file_type").and_then(|v| v.as_u64()) {
             Some(t) => file_type_name(t as u32),
             None => "unknown".to_string(),
+        }
+    }
+
+    /// Skema kuantisasi dari **tabel tensor**, bukan dari `general.file_type`.
+    ///
+    /// `general.file_type` hanya satu angka; model "shrunk"/selective-quant
+    /// (mis. `Qwen3.5-9B-shrunk-outQ6K`: 426 tensor disalin apa adanya, hanya
+    /// `output.weight` yang di-Q6_K) tetap melaporkan satu label sehingga UI
+    /// dan anggaran RAM salah menggambarkannya. Fungsi ini membaca tipe tiap
+    /// tensor dan meringkasnya: label dominan, byte per tipe, apakah campuran,
+    /// dan tipe `output.weight`.
+    pub fn quant_scheme(&self) -> QuantScheme {
+        let mut by_type: BTreeMap<String, u64> = BTreeMap::new();
+        let mut total = 0u64;
+        for t in &self.tensors {
+            let name = type_name(t.ggml_type);
+            let bytes = t.byte_len().unwrap_or(0);
+            *by_type.entry(name).or_insert(0) += bytes;
+            total += bytes;
+        }
+        let mut types: Vec<(String, u64)> = by_type.into_iter().collect();
+        types.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+
+        // F16/BF16/F32 tidak dihitung sebagai "kuantisasi campuran": model F16
+        // penuh akan tampak "campuran" padahal seragam.
+        let quantized: Vec<&(String, u64)> = types
+            .iter()
+            .filter(|(n, _)| !matches!(n.as_str(), "F32" | "F16" | "BF16" | "F64"))
+            .collect();
+
+        let output_weight = self
+            .tensors
+            .iter()
+            .find(|t| t.name == "output.weight")
+            .map(|t| type_name(t.ggml_type));
+
+        QuantScheme {
+            declared: self.quant_label(),
+            dominant: types.first().map(|(n, _)| n.clone()).unwrap_or_else(|| "unknown".into()),
+            mixed: quantized.len() > 1,
+            types,
+            output_weight,
+            total_bytes: total,
         }
     }
 
@@ -762,5 +856,73 @@ mod tests {
             assert!(b > 0 && by > 0);
         }
         assert!(type_layout(999).is_none());
+    }
+
+    fn synthetic(types: &[(&str, u32, u64)]) -> GgufModel {
+        // (nama, ggml_type, jumlah elemen) — cukup untuk menghitung byte.
+        let mut kv: BTreeMap<String, MetaValue> = BTreeMap::new();
+        kv.insert("general.architecture".into(), MetaValue::String("qwen35".into()));
+        kv.insert("general.file_type".into(), MetaValue::U64(15)); // klaim Q4_K_M
+        let tensors = types
+            .iter()
+            .map(|(name, ty, elems)| TensorInfo {
+                name: (*name).to_string(),
+                dims: vec![*elems],
+                ggml_type: *ty,
+                offset: 0,
+            })
+            .collect();
+        GgufModel {
+            path: PathBuf::from("/tmp/synthetic.gguf"),
+            version: 3,
+            kv,
+            tensors,
+            alignment: 32,
+            data_start: 0,
+            file_size: 0,
+        }
+    }
+
+    #[test]
+    fn quant_scheme_detects_selective_output_q6k() {
+        // Kasus 9B shrunk: layer IQ2_S/Q4_K, hanya output.weight Q6_K.
+        let m = synthetic(&[
+            ("blk.0.attn_q.weight", 22, 256 * 8),   // IQ2_S
+            ("blk.0.ffn_down.weight", 12, 256 * 8), // Q4_K
+            ("blk.1.attn_q.weight", 22, 256 * 8),
+            ("output.weight", 14, 256 * 8),         // Q6_K
+            ("token_embd.weight", 22, 256 * 8),
+        ]);
+        let q = m.quant_scheme();
+        assert!(q.mixed, "tiga tipe terkuantisasi harus dianggap campuran");
+        assert_eq!(q.output_weight.as_deref(), Some("Q6_K"));
+        assert_eq!(q.declared, "Q4_K_M", "label metadata tetap dilaporkan apa adanya");
+        assert!(q.label().contains("mixed"));
+        assert!(q.label().contains("output Q6_K"));
+        assert!(q.total_bytes > 0);
+        let shares = q.shares();
+        let sum: f64 = shares.iter().map(|(_, p)| *p).sum();
+        assert!((sum - 100.0).abs() < 0.01, "persentase harus 100, dapat {}", sum);
+    }
+
+    #[test]
+    fn quant_scheme_uniform_is_not_mixed() {
+        let m = synthetic(&[
+            ("blk.0.attn_q.weight", 12, 256 * 8),
+            ("blk.0.ffn_down.weight", 12, 256 * 8),
+            ("output.weight", 12, 256 * 8),
+        ]);
+        let q = m.quant_scheme();
+        assert!(!q.mixed, "satu tipe saja bukan mixed");
+        assert_eq!(q.dominant, "Q4_K");
+        assert_eq!(q.label(), "Q4_K");
+    }
+
+    #[test]
+    fn quant_scheme_f16_uses_declared_label() {
+        let m = synthetic(&[("blk.0.attn_q.weight", 1, 1024), ("output.weight", 1, 1024)]);
+        let q = m.quant_scheme();
+        assert!(!q.mixed, "F16 dianggap seragam");
+        assert_eq!(q.label(), "Q4_K_M", "label metadata dipakai untuk model tanpa quant");
     }
 }
