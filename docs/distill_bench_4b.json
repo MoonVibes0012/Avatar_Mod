@@ -1,0 +1,739 @@
+{
+  "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf",
+  "server": "http://127.0.0.1:8199",
+  "engine": "tool_call_engine + thinking_engine + distill_engine (JS, jalur APK)",
+  "inference": "llama.cpp host (CPU x86_64), bukan .so Android",
+  "produced_at": "2026-12-17T10:59:39.282Z",
+  "wall_seconds": 1818,
+  "prompts": 8,
+  "tools": [
+    "scene.create",
+    "scene.list",
+    "scene.select",
+    "scene.delete",
+    "scene.clear",
+    "transform.set",
+    "transform.nudge",
+    "material.set",
+    "avatar.create",
+    "avatar.expression",
+    "anim.procedural",
+    "export.obj",
+    "export.glb",
+    "project.health",
+    "stage.build"
+  ],
+  "summary": {
+    "off": {
+      "runs": 8,
+      "tool_hit": 8,
+      "tool_hit_rate": 1,
+      "json_ok": 8,
+      "repaired": 0,
+      "avg_think_chars": 0,
+      "avg_attempts": 1
+    },
+    "light": {
+      "runs": 8,
+      "tool_hit": 7,
+      "tool_hit_rate": 0.875,
+      "json_ok": 8,
+      "repaired": 0,
+      "avg_think_chars": 0,
+      "avg_attempts": 1
+    },
+    "full": {
+      "runs": 8,
+      "tool_hit": 5,
+      "tool_hit_rate": 0.625,
+      "json_ok": 5,
+      "repaired": 0,
+      "avg_think_chars": 0,
+      "avg_attempts": 1.38
+    }
+  },
+  "rows": [
+    {
+      "id": "p01",
+      "cat": "objek",
+      "mode": "off",
+      "prompt": "buat kotak merah berukuran 1 meter",
+      "expect": [
+        "scene.create"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "scene.create",
+          "args": {
+            "type": "box",
+            "name": "red_box"
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": false,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p02",
+      "cat": "objek-en",
+      "mode": "off",
+      "prompt": "add a blue sphere named Ball1",
+      "expect": [
+        "scene.create"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "scene.create",
+          "args": {
+            "type": "sphere",
+            "name": "Ball1"
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": false,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p03",
+      "cat": "transform",
+      "mode": "off",
+      "prompt": "geser objek yang dipilih ke atas setengah meter",
+      "expect": [
+        "transform.nudge",
+        "transform.set"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "transform.nudge",
+          "args": {
+            "dx": 0,
+            "dy": 0.5,
+            "dz": 0
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": false,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p04",
+      "cat": "material",
+      "mode": "off",
+      "prompt": "ubah warna objek terpilih jadi hijau dengan gloss 0,6",
+      "expect": [
+        "material.set"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "material.set",
+          "args": {
+            "color": "#00ff00",
+            "gloss": 0.6
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": false,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p05",
+      "cat": "multilangkah",
+      "mode": "off",
+      "prompt": "buat avatar dasar, lalu ganti ekspresinya jadi senang",
+      "expect": [
+        "avatar.create",
+        "avatar.expression"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "avatar.create",
+          "args": {}
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": false,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p06",
+      "cat": "animasi",
+      "mode": "off",
+      "prompt": "nyalakan animasi prosedural wobble pada objek terpilih",
+      "expect": [
+        "anim.procedural"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "anim.procedural",
+          "args": {
+            "kind": "wobble",
+            "on": true
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": false,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p07",
+      "cat": "ekspor",
+      "mode": "off",
+      "prompt": "ekspor scene ini ke glb",
+      "expect": [
+        "export.glb",
+        "export.obj"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "export.glb",
+          "args": {}
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": false,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p08",
+      "cat": "english-bertahap",
+      "mode": "off",
+      "prompt": "clear the scene and build a studio stage",
+      "expect": [
+        "scene.clear",
+        "stage.build"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "scene.clear",
+          "args": {
+            "confirm": true
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": false,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p01",
+      "cat": "objek",
+      "mode": "light",
+      "prompt": "buat kotak merah berukuran 1 meter",
+      "expect": [
+        "scene.create"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "scene.create",
+          "args": {
+            "type": "box",
+            "name": "kotak_1m"
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p02",
+      "cat": "objek-en",
+      "mode": "light",
+      "prompt": "add a blue sphere named Ball1",
+      "expect": [
+        "scene.create"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "scene.create",
+          "args": {
+            "type": "sphere",
+            "name": "Ball1"
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p03",
+      "cat": "transform",
+      "mode": "light",
+      "prompt": "geser objek yang dipilih ke atas setengah meter",
+      "expect": [
+        "transform.nudge",
+        "transform.set"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "transform.nudge",
+          "args": {
+            "dx": 0,
+            "dy": 0.5,
+            "dz": 0
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p04",
+      "cat": "material",
+      "mode": "light",
+      "prompt": "ubah warna objek terpilih jadi hijau dengan gloss 0,6",
+      "expect": [
+        "material.set"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "transform.set",
+          "args": {
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "rx": 0,
+            "ry": 0,
+            "rz": 0,
+            "scale": 1
+          }
+        }
+      ],
+      "hit": false,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p05",
+      "cat": "multilangkah",
+      "mode": "light",
+      "prompt": "buat avatar dasar, lalu ganti ekspresinya jadi senang",
+      "expect": [
+        "avatar.create",
+        "avatar.expression"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "avatar.create",
+          "args": {}
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p06",
+      "cat": "animasi",
+      "mode": "light",
+      "prompt": "nyalakan animasi prosedural wobble pada objek terpilih",
+      "expect": [
+        "anim.procedural"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "anim.procedural",
+          "args": {
+            "kind": "wobble",
+            "on": true
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p07",
+      "cat": "ekspor",
+      "mode": "light",
+      "prompt": "ekspor scene ini ke glb",
+      "expect": [
+        "export.glb",
+        "export.obj"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "export.glb",
+          "args": {}
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p08",
+      "cat": "english-bertahap",
+      "mode": "light",
+      "prompt": "clear the scene and build a studio stage",
+      "expect": [
+        "scene.clear",
+        "stage.build"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "scene.clear",
+          "args": {
+            "confirm": true
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p01",
+      "cat": "objek",
+      "mode": "full",
+      "prompt": "buat kotak merah berukuran 1 meter",
+      "expect": [
+        "scene.create"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "scene.create",
+          "args": {
+            "type": "box"
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p02",
+      "cat": "objek-en",
+      "mode": "full",
+      "prompt": "add a blue sphere named Ball1",
+      "expect": [
+        "scene.create"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "scene.create",
+          "args": {
+            "type": "sphere",
+            "name": "Ball1"
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p03",
+      "cat": "transform",
+      "mode": "full",
+      "prompt": "geser objek yang dipilih ke atas setengah meter",
+      "expect": [
+        "transform.nudge",
+        "transform.set"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "transform.nudge",
+          "args": {
+            "dx": 0,
+            "dy": 0.5,
+            "dz": 0
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p04",
+      "cat": "material",
+      "mode": "full",
+      "prompt": "ubah warna objek terpilih jadi hijau dengan gloss 0,6",
+      "expect": [
+        "material.set"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "material.set",
+          "args": {
+            "color": "#00ff00",
+            "gloss": 0.6
+          }
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p05",
+      "cat": "multilangkah",
+      "mode": "full",
+      "prompt": "buat avatar dasar, lalu ganti ekspresinya jadi senang",
+      "expect": [
+        "avatar.create",
+        "avatar.expression"
+      ],
+      "ok": true,
+      "level": "forced",
+      "calls": [
+        {
+          "name": "avatar.create",
+          "args": {}
+        }
+      ],
+      "hit": true,
+      "think_chars": 0,
+      "options_count": 1,
+      "attempts": 1,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p06",
+      "cat": "animasi",
+      "mode": "full",
+      "prompt": "nyalakan animasi prosedural wobble pada objek terpilih",
+      "expect": [
+        "anim.procedural"
+      ],
+      "ok": false,
+      "level": "forced",
+      "calls": [],
+      "hit": false,
+      "think_chars": 0,
+      "options_count": 0,
+      "attempts": 2,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "JSON tidak bisa dipulihkan: tidak ada JSON",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p07",
+      "cat": "ekspor",
+      "mode": "full",
+      "prompt": "ekspor scene ini ke glb",
+      "expect": [
+        "export.glb",
+        "export.obj"
+      ],
+      "ok": false,
+      "level": "forced",
+      "calls": [],
+      "hit": false,
+      "think_chars": 0,
+      "options_count": 0,
+      "attempts": 2,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "JSON tidak bisa dipulihkan: tidak ada JSON",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    },
+    {
+      "id": "p08",
+      "cat": "english-bertahap",
+      "mode": "full",
+      "prompt": "clear the scene and build a studio stage",
+      "expect": [
+        "scene.clear",
+        "stage.build"
+      ],
+      "ok": false,
+      "level": "forced",
+      "calls": [],
+      "hit": false,
+      "think_chars": 0,
+      "options_count": 0,
+      "attempts": 2,
+      "repaired": false,
+      "distill_used": true,
+      "distill_fallback": false,
+      "error": "JSON tidak bisa dipulihkan: tidak ada JSON",
+      "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf"
+    }
+  ],
+  "model_repo": "https://huggingface.co/PeterPetir/Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4KM-GGUF",
+  "model_name_actual": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf",
+  "model_bytes": 2815884448,
+  "model_sha256": "70e88747cdb5caed5974577c6e69ff0b8be96902096ddfdc74518b8332a18c70",
+  "model_file_type": "Q4_K_M (diklaim), tensor: Q4_K 58.1% + Q6_K 41.7% + F32 0.1%",
+  "host": "2 vCPU x86_64, RAM 3.9 GB, tanpa GPU; llama.cpp build lokal (llama-server)",
+  "max_tokens": 128,
+  "note_max_tokens": "Jendela 128 token sengaja kecil: memperlihatkan batas anggaran pikir (BH-83). Setelah perbaikan pemotongan anggaran, ulang dengan 256 token; lihat docs/distill_bench_4b_after.json."
+}

@@ -1,0 +1,2051 @@
+[
+  {
+    "name": "scene.create",
+    "title": "Tambah objek",
+    "description": "Menambahkan primitif ke scene. type: box|sphere|capsule|cylinder|plane|bone|body|head|eye|hair.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "box",
+            "sphere",
+            "capsule",
+            "cylinder",
+            "plane",
+            "bone",
+            "body",
+            "head",
+            "eye",
+            "hair"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "annotations": {
+      "group": "scene",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "scene.list",
+    "title": "Daftar objek",
+    "description": "Mengembalikan semua objek di scene beserta jumlah vertex.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "scene",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "scene.select",
+    "title": "Pilih objek",
+    "description": "Memilih objek berdasarkan nama (pencocokan sebagian, tidak peka huruf besar).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "group": "scene",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "scene.delete",
+    "title": "Hapus objek",
+    "description": "Menghapus objek terpilih, atau objek dengan nama tertentu.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "group": "scene",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "scene.duplicate",
+    "title": "Duplikat objek",
+    "description": "Menduplikasi objek terpilih (mesh statis).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "scene",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "scene.clear",
+    "title": "Scene baru",
+    "description": "Menghapus semua objek dari scene.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "confirm": {
+          "type": "boolean"
+        }
+      }
+    },
+    "annotations": {
+      "group": "scene",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "transform.set",
+    "title": "Atur transform",
+    "description": "Mengatur posisi (x,y,z), rotasi derajat (rx,ry,rz), dan skala objek terpilih. Semua argumen opsional.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        },
+        "rx": {
+          "type": "number"
+        },
+        "ry": {
+          "type": "number"
+        },
+        "rz": {
+          "type": "number"
+        },
+        "scale": {
+          "type": "number"
+        }
+      }
+    },
+    "annotations": {
+      "group": "transform",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "transform.nudge",
+    "title": "Geser objek",
+    "description": "Menggeser objek terpilih sebesar dx/dy/dz.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dx": {
+          "type": "number"
+        },
+        "dy": {
+          "type": "number"
+        },
+        "dz": {
+          "type": "number"
+        }
+      }
+    },
+    "annotations": {
+      "group": "transform",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "transform.reset",
+    "title": "Reset transform",
+    "description": "Mengembalikan posisi/rotasi/skala objek ke kondisi dasar.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "transform",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "material.set",
+    "title": "Atur material",
+    "description": "Mengubah warna (#rrggbb atau nama), gloss 0..1, metalness 0..1, dan skala tekstur objek terpilih.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "type": "string"
+        },
+        "gloss": {
+          "type": "number"
+        },
+        "metal": {
+          "type": "number"
+        },
+        "texScale": {
+          "type": "number"
+        }
+      }
+    },
+    "annotations": {
+      "group": "material",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "camera.focus",
+    "title": "Fokus kamera",
+    "description": "Memusatkan kamera ke objek terpilih.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "camera",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "avatar.create",
+    "title": "Buat avatar dasar",
+    "description": "Membuat karakter dasar lengkap (kepala, mata, badan, lengan, kaki) + 6 shape wajah prosedural.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "avatar",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "avatar.expression",
+    "title": "Ekspresi wajah",
+    "description": "Menerapkan ekspresi: neutral|happy|angry|sad|surprised|blink. intensity 0..1.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": [
+            "neutral",
+            "happy",
+            "angry",
+            "sad",
+            "surprised",
+            "blink",
+            "smile",
+            "wink"
+          ]
+        },
+        "intensity": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "preset"
+      ]
+    },
+    "annotations": {
+      "group": "avatar",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "morph.scan",
+    "title": "Pindai morph",
+    "description": "Memindai blendshape/morph target pada objek terpilih.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "morph",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "morph.set",
+    "title": "Atur bobot morph",
+    "description": "Mengatur bobot satu shape berdasarkan nama atau indeks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "index": {
+          "type": "number"
+        },
+        "weight": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "weight"
+      ]
+    },
+    "annotations": {
+      "group": "morph",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "morph.face_shapes",
+    "title": "Buat shape wajah",
+    "description": "Membuat 6 shape wajah prosedural (Blink L/R, Mouth A, Smile, Brow Up, Squint) tanpa blendshape dari file.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "morph",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "morph.bake",
+    "title": "Bekukan morph",
+    "description": "Mengekstrak deformasi morph aktif menjadi objek mesh statis baru.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "morph",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "anim.procedural",
+    "title": "Animasi prosedural",
+    "description": "Menyalakan/mematikan animasi prosedural: spin|pulse|wobble|autoBlink|breathing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "spin",
+            "pulse",
+            "wobble",
+            "autoBlink",
+            "breathing"
+          ]
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "annotations": {
+      "group": "anim",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "anim.clip",
+    "title": "Kontrol clip",
+    "description": "Memutar/menjeda/menghentikan clip animasi pada objek terpilih: play|pause|stop.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "play",
+            "pause",
+            "stop"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "anim",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "edit.mode",
+    "title": "Mode editing",
+    "description": "Mengganti mode editing: object|vertex|bone.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "object",
+            "vertex",
+            "bone"
+          ]
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "annotations": {
+      "group": "edit",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "edit.smooth",
+    "title": "Haluskan mesh",
+    "description": "Menjalankan smoothing Laplacian pada objek terpilih.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "iterations": {
+          "type": "number"
+        }
+      }
+    },
+    "annotations": {
+      "group": "edit",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "edit.split",
+    "title": "Pisah mesh",
+    "description": "Memisahkan mesh berdasarkan connected component atau material.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "by": {
+          "type": "string",
+          "enum": [
+            "connected",
+            "material"
+          ]
+        }
+      },
+      "required": [
+        "by"
+      ]
+    },
+    "annotations": {
+      "group": "edit",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "export.obj",
+    "title": "Ekspor OBJ",
+    "description": "Mengekspor objek terpilih ke berkas .obj.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "export",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "export.glb",
+    "title": "Ekspor GLB",
+    "description": "Mengekspor scene ke GLB statis.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "export",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "export.png",
+    "title": "Screenshot viewport",
+    "description": "Menyimpan tangkapan viewport sebagai PNG.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "export",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "scene.save",
+    "title": "Simpan scene",
+    "description": "Menyimpan scene ke berkas .vforge.json.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "export",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "history.undo",
+    "title": "Undo",
+    "description": "Membatalkan aksi terakhir.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "history",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "history.redo",
+    "title": "Redo",
+    "description": "Mengulang aksi yang dibatalkan.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "history",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "project.health",
+    "title": "Cek kesehatan proyek",
+    "description": "Menghitung objek, vertex, material, objek tanpa material, dan memberi saran.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "project",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "ui.panel",
+    "title": "Buka panel",
+    "description": "Membuka/menutup panel: left|right|chat|palette|debug.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "chat",
+            "palette",
+            "debug"
+          ]
+        },
+        "open": {
+          "type": "boolean"
+        }
+      }
+    },
+    "annotations": {
+      "group": "ui",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "ai.models",
+    "title": "AI lokal (Rust)",
+    "description": "Membuka pengaturan model AI lokal: impor .gguf, anggaran RAM, n_gpu_layers, uji generasi.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "ai",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "palette.run",
+    "title": "Menu perintah",
+    "description": "Membuka Command Palette (Ctrl+K). Isi \"query\" untuk mencari aksi, \"execute\": true untuk langsung menjalankannya. Juga bisa dipakai untuk menjalankan aksi berdasarkan nama, mis. \"avatar\".",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Kata kunci aksi, mis. \"avatar\" atau \"ekspor obj\"."
+        },
+        "execute": {
+          "type": "boolean",
+          "description": "true = jalankan aksi pertama yang cocok."
+        }
+      }
+    },
+    "annotations": {
+      "group": "ui",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "stage.build",
+    "title": "Bangun panggung",
+    "description": "Membuat panggung siap pakai: studio | void | room | concert. Objek diberi tag \"stage\" agar bisa dihapus lewat stage.clear.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "preset": {
+          "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "preset"
+      ]
+    },
+    "annotations": {
+      "group": "stage",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "vmc.control",
+    "title": "VMC Protocol",
+    "description": "Mengaktifkan/mematikan pengiriman pose ke VSeeFace/Unity lewat VMC (UDP 39539).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "start",
+            "stop",
+            "status"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "number"
+        }
+      }
+    },
+    "annotations": {
+      "group": "stream",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "mixer.control",
+    "title": "Mixer animasi",
+    "description": "Memutar layer prosedural (idle | breath | sway) pada node, atau stop/list.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "clip": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "group": "anim",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "lipsync.speak",
+    "title": "Lip-sync",
+    "description": "Menggerakkan mulut avatar sesuai teks (viseme offline).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "speed": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "annotations": {
+      "group": "anim",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "gesture.control",
+    "title": "Pengenal gestur",
+    "description": "Menyalakan/mematikan pengenal gestur dari data FaceTracking (nod, wave, wink, dst).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "group": "tracking",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "skills.list",
+    "title": "Daftar skill AI",
+    "description": "Menampilkan 30+ skill NLU yang bisa dipanggil chat dan agen.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "group": "ai",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "skills.run",
+    "title": "Jalankan skill",
+    "description": "Menjalankan skill berdasarkan id (lihat skills.list).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "args": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "group": "ai",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "skills.manager",
+    "title": "Skill Manager",
+    "description": "Membuka panel Skill Manager (cari, aktif/nonaktif, uji skill).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "ai",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "mcp.import_manifest",
+    "title": "Impor tool MCP",
+    "description": "Mengimpor manifest tool JSON. Setiap tool memakai \"action\" yang sudah ada di editor.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "type": "object"
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      }
+    },
+    "annotations": {
+      "group": "mcp",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.project_manager",
+    "title": "Project Manager",
+    "description": "Simpan/muat/hapus/ekspor proyek scene.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "save",
+            "load",
+            "delete",
+            "export"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.asset_library",
+    "title": "Asset Library",
+    "description": "Daftar & masukkan aset (primitif/material) ke scene.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "insert"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "filter": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.preset_manager",
+    "title": "Preset Manager",
+    "description": "Simpan & terapkan preset transform/material.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "save",
+            "apply"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.scene_templates",
+    "title": "Scene Templates",
+    "description": "Template scene siap pakai (studio/outdoor/void/neon).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "apply"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.undo_timeline",
+    "title": "Undo Timeline",
+    "description": "Riwayat langkah & mundur beberapa langkah sekaligus.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "rewind"
+          ]
+        },
+        "steps": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.autosave",
+    "title": "Auto-Save & Versioning",
+    "description": "Auto-save berkala dengan 8 versi terakhir.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "versions",
+            "start",
+            "stop",
+            "now",
+            "restore"
+          ]
+        },
+        "seconds": {
+          "type": "integer"
+        },
+        "index": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.import_export",
+    "title": "Import/Export Wizard",
+    "description": "Ekspor scene (JSON/OBJ) atau impor JSON tervalidasi.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "export",
+            "import"
+          ]
+        },
+        "format": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.model_manager",
+    "title": "Model Manager",
+    "description": "Daftar model .gguf & pratinjau optimasi.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "optimize"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "target_params": {
+          "type": "integer"
+        },
+        "quant": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.tool_pack",
+    "title": "Tool Pack Manager",
+    "description": "Daftar & impor tool pack MCP (.vtfmcp.json).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "import"
+          ]
+        },
+        "json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.recording_studio",
+    "title": "Recording Studio",
+    "description": "Rekam kanvas ke WebM (MediaRecorder).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "start",
+            "stop"
+          ]
+        },
+        "fps": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.screenshot",
+    "title": "Screenshot",
+    "description": "Simpan tangkapan kanvas sebagai PNG.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.performance_dashboard",
+    "title": "Performance Dashboard",
+    "description": "FPS, objek, vertex, memori + grade 🟢🟡🔴.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.theme",
+    "title": "Theme & Accent",
+    "description": "Ganti tema & warna aksen antarmuka.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "apply"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "accent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.shortcuts",
+    "title": "Keyboard Shortcuts",
+    "description": "Daftar & tambah pintasan keyboard.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "bind"
+          ]
+        },
+        "keys": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.about",
+    "title": "About & Credits",
+    "description": "Versi, engine, dan kredit.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.help",
+    "title": "Bantuan & Tutorial",
+    "description": "Topik bantuan singkat.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "topics",
+            "show"
+          ]
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.backup",
+    "title": "Backup & Restore",
+    "description": "Bundel semua proyek/preset/tema/scene ke satu berkas.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "restore"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "menu.diagnostics",
+    "title": "Diagnostics & Logs",
+    "description": "Laporan lingkungan + log error terakhir.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "report",
+            "export"
+          ]
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "menu",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.transform",
+    "title": "Transform lengkap",
+    "description": "Posisi/rotasi/skala (+world scale).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "position": {
+          "type": "object"
+        },
+        "rotation": {
+          "type": "object"
+        },
+        "scale": {
+          "type": "object"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.material",
+    "title": "Material lanjutan",
+    "description": "Diffuse/specular/gloss/metal/opacity/emissive/cull.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "diffuse": {
+          "type": "string"
+        },
+        "emissive": {
+          "type": "string"
+        },
+        "gloss": {
+          "type": "number"
+        },
+        "metalness": {
+          "type": "number"
+        },
+        "opacity": {
+          "type": "number"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.mesh",
+    "title": "Mesh info",
+    "description": "Vertex/triangle/AABB/primitive/skin.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.modifier",
+    "title": "Modifier stack",
+    "description": "Tumpukan modifier non-destruktif (mirror/spin/offset/jitter).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "add",
+            "remove",
+            "apply"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.constraint",
+    "title": "Constraint & parent",
+    "description": "Ubah induk objek sambil mempertahankan posisi dunia.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "parent": {
+          "type": "string"
+        },
+        "child": {
+          "type": "string"
+        },
+        "keep_world": {
+          "type": "boolean"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.bone",
+    "title": "Bone inspector",
+    "description": "Daftar bone pada skinned mesh.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.morph",
+    "title": "Morph & expression",
+    "description": "Baca/tulis blendshape sederhana (blink, mouth, brow).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.animation",
+    "title": "Animation inspector",
+    "description": "Klip & state animasi objek.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.physics",
+    "title": "Physics inspector",
+    "description": "Parameter spring bone.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "stiffness": {
+          "type": "number"
+        },
+        "damping": {
+          "type": "number"
+        },
+        "gravity": {
+          "type": "number"
+        },
+        "length": {
+          "type": "number"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.tags",
+    "title": "Tag & layer",
+    "description": "Tag dan layer render objek.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "tags": {
+          "type": "string"
+        },
+        "layer": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.metadata",
+    "title": "Metadata",
+    "description": "Key/value kustom pada objek.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.batch",
+    "title": "Batch inspector",
+    "description": "Ringkasan banyak objek sekaligus.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": "array"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.measure",
+    "title": "Measure & ruler",
+    "description": "Jarak antar objek/posisi.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.lod",
+    "title": "LOD Manager",
+    "description": "Konfigurasi level of detail.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "levels": {
+          "type": "array"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.collision",
+    "title": "Collision & hitbox",
+    "description": "Ukuran hitbox kustom + AABB otomatis.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "size": {
+          "type": "object"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.light",
+    "title": "Light inspector",
+    "description": "Tipe/warna/intensitas/range/shadow.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "color": {
+          "type": "string"
+        },
+        "intensity": {
+          "type": "number"
+        },
+        "range": {
+          "type": "number"
+        },
+        "castShadows": {
+          "type": "boolean"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.camera",
+    "title": "Camera inspector",
+    "description": "FOV/clip/posisi kamera.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set"
+          ]
+        },
+        "fov": {
+          "type": "number"
+        },
+        "nearClip": {
+          "type": "number"
+        },
+        "farClip": {
+          "type": "number"
+        },
+        "position": {
+          "type": "object"
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "inspector.validator",
+    "title": "Validator + auto-fix",
+    "description": "Cari & perbaiki nama duplikat, skala nol, NaN, material hilang.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "check",
+            "fix"
+          ]
+        }
+      },
+      "required": []
+    },
+    "annotations": {
+      "group": "inspector",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "llm.optimize_model",
+    "title": "Optimalkan model GGUF",
+    "description": "Memangkas layer dan/atau re-kuantisasi model GGUF menjadi varian lebih kecil (target 0.1B–asli). Model asli tidak diubah. Butuh aplikasi Android.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "path model .gguf sumber"
+        },
+        "target_params": {
+          "type": "integer",
+          "description": "target parameter (mis. 300000000). 0 = tanpa pruning"
+        },
+        "quant": {
+          "type": "string",
+          "enum": [
+            "KEEP",
+            "Q8_0",
+            "Q4_0"
+          ],
+          "description": "kuantisasi target yang bisa dibuat di perangkat"
+        },
+        "min_layers": {
+          "type": "integer",
+          "description": "layer minimal yang disisakan (default 4)"
+        },
+        "apply": {
+          "type": "boolean",
+          "description": "false = pratinjau saja (default false)"
+        },
+        "dir": {
+          "type": "string",
+          "description": "folder tujuan (default filesDir/llm/optimized)"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "annotations": {
+      "group": "ai",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "llm.list_variants",
+    "title": "Daftar varian model",
+    "description": "Menampilkan varian hasil optimasi di filesDir/llm/optimized.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dir": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "group": "ai",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "llm.delete_variant",
+    "title": "Hapus varian model",
+    "description": "Menghapus satu varian hasil optimasi (tidak pernah menyentuh model asli).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "group": "ai",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "vision.describe",
+    "title": "Deskripsikan gambar",
+    "description": "Menganalisis kanvas/gambar (resolusi, kecerahan, kontras, warna dominan, grid 3×3) untuk model text-only. Forced Vision.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string"
+        },
+        "maxColors": {
+          "type": "integer"
+        }
+      }
+    },
+    "annotations": {
+      "group": "vision",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "vision.extractColors",
+    "title": "Ambil warna dominan",
+    "description": "Mengekstrak warna dominan sebagai hex + nama (siap dipakai material.set).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "selector": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "group": "vision",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "vision.ocr",
+    "title": "OCR gambar",
+    "description": "Membaca teks dari kanvas bila Tesseract.js tersedia; kalau tidak, laporkan alasannya dengan jujur.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "group": "vision",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "vision.compare",
+    "title": "Bandingkan dua gambar",
+    "description": "Membandingkan dua kanvas/gambar: selisih kecerahan, warna dominan, dan grid.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "a": {
+          "type": "string"
+        },
+        "b": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "a",
+        "b"
+      ]
+    },
+    "annotations": {
+      "group": "vision",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "vision.upload",
+    "title": "Analisis gambar dari data URI",
+    "description": "Menerima gambar (data URI base64 atau elemen <img>) dan menjalankan pipeline Forced Vision: resolusi, 5 warna dominan, grid 3×3, tone. Jalur UI tetap tombol 📷; tool ini untuk model .gguf.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dataUrl": {
+          "type": "string"
+        },
+        "selector": {
+          "type": "string"
+        },
+        "maxColors": {
+          "type": "integer"
+        }
+      }
+    },
+    "annotations": {
+      "group": "vision",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "vision.setMode",
+    "title": "Atur mode Vision",
+    "description": "Mengubah mode Vision (native/forced/auto) dan menyegarkan badge di UI.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "native",
+            "forced",
+            "auto"
+          ]
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "annotations": {
+      "group": "vision",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "distill.setMode",
+    "title": "Atur Force Distill",
+    "description": "Mengubah mode Force Distill (off/light/full). UI toggle di panel AI Settings ikut berubah.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "light",
+            "full"
+          ]
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "annotations": {
+      "group": "distill",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "distill.setLanguage",
+    "title": "Bahasa thinking Distill",
+    "description": "Menyamakan bahasa template Distill + Thinking Language (en/id) dan menyimpannya.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lang": {
+          "type": "string",
+          "enum": [
+            "en",
+            "id"
+          ]
+        }
+      },
+      "required": [
+        "lang"
+      ]
+    },
+    "annotations": {
+      "group": "distill",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "distill.status",
+    "title": "Status Force Distill",
+    "description": "Mengembalikan {mode, language, seeds, minThinkingTokens}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "distill",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "distill.patterns",
+    "title": "Pola Distill",
+    "description": "Ringkasan pola penalaran DeepSeek-Distill yang dipakai template.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "group": "distill",
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "distill.collectTraces",
+    "title": "Kumpulkan trace Distill",
+    "description": "Menjalankan probe ke model aktif dan mengumpulkan <think> trace (debug).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "lang": {
+          "type": "string",
+          "enum": [
+            "en",
+            "id"
+          ]
+        }
+      }
+    },
+    "annotations": {
+      "group": "distill",
+      "readOnlyHint": false
+    }
+  }
+]

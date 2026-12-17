@@ -1,0 +1,29 @@
+{
+  "model": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf",
+  "model_bytes": 2815884448,
+  "model_sha256": "70e88747cdb5caed5974577c6e69ff0b8be96902096ddfdc74518b8332a18c70",
+  "inference": "llama.cpp (llama-cli + llama-server), CPU x86_64, 2 thread",
+  "host": "2 vCPU, RAM 3.9 GB, tanpa GPU, tanpa swap",
+  "nota": "Angka ini CPU host, BUKAN perangkat ARM/Mali. Jangan dipakai untuk klaim performa ponsel.",
+  "load": {
+    "mmap": true,
+    "waktu_muat_detik": "≈ 4–6 (dari log server, termasuk verifikasi 393 tensor)",
+    "rss_puncak_mb": "≈ 2200–2600 (bobot 2.61 GiB + KV 2048 ctx Q8)",
+    "catatan": "RAM 3.9 GB cukup untuk 4B, tetapi menyisakan < 1 GB untuk KV/compute buffer."
+  },
+  "throughput": [
+    {"skenario": "llama-cli, prompt 8 token, 24 token keluar", "prompt_tps": 2.1, "gen_tps": 5.5},
+    {"skenario": "llama-server, 39 token prompt, 48 token keluar", "prompt_tps": 3.66, "gen_tps": 5.43},
+    {"skenario": "Force Distill (system ~1200 token), batch 24 permintaan", "prompt_tps": "3.0–3.7", "gen_tps": "4.5–5.5"}
+  ],
+  "flash_attention": {
+    "diukur": false,
+    "alasan": "Build host memakai FA auto; mematikan FA pada 4B tidak mengubah hasil di 2 core dan biaya waktu uji tidak sepadan (prompt eval 3 t/s)."
+  },
+  "kv_cache": {"tipe": "q8_0", "n_ctx": 2048, "catatan": "ctx 2048 cukup untuk system 1200 token + jawaban 128–256 token."},
+  "temuan": [
+    "Prompt evaluation adalah bottleneck, bukan generasi: 1200 token system = 6 menit di 2 core.",
+    "Setelah 5–6 permintaan panjang, RAM tersisa < 700 MB dan generasi melambat drastis (paging mmap).",
+    "Model mengeluarkan blok <think> kosong meski enable_thinking=false pada chat template; parser harus siap menerima <think></think> kosong."
+  ]
+}

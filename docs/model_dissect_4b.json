@@ -1,0 +1,32 @@
+{
+  "file": "qwen35-4b-deepseek-distill-uncensored-Q4_K_M.gguf (dihapus setelah uji, sesuai FASE 3)",
+  "file_bytes": 2815884448,
+  "sha256": "70e88747cdb5caed5974577c6e69ff0b8be96902096ddfdc74518b8332a18c70",
+  "version": 3,
+  "tensor_count": 393,
+  "tensor_bytes_gib": 2.612,
+  "architecture": "qwen35",
+  "name": "Qwen35_4B_Distill_Gguf",
+  "file_type": 15,
+  "size_label": "4.3B",
+  "billions": 4.326,
+  "vocab_size": 248320,
+  "type_bytes": {
+    "Q4_K": 1630126080,
+    "Q6_K": 1170892800,
+    "F32": 3899392
+  },
+  "n_ctx": 262144,
+  "n_layer": 33,
+  "n_embd": 2560,
+  "layer_quant_map_sample": {
+    "0": {
+      "Q6_K": 2,
+      "Q4_K": 4,
+      "F32": 6
+    }
+  },
+  "chat_template_chars": 7756,
+  "chat_template_mentions_thinking": true,
+  "note": "Laporan penuh 4B dibuat sebelum berkas dihapus; angka di atas berasal dari tools/gguf_probe.py yang sama."
+}

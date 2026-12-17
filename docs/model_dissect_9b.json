@@ -1,0 +1,3447 @@
+{
+  "file": "/home/user/models/qwen35-9b-shrunk-outq6k.gguf",
+  "file_bytes": 3742559520,
+  "version": 3,
+  "tensor_count": 427,
+  "kv_count": 63,
+  "data_start": 10970392,
+  "tensor_bytes": 3731589120,
+  "tensor_bytes_gib": 3.475,
+  "architecture": "qwen35",
+  "name": "Qwen3.5 9B DS9 USS Defiant NM",
+  "file_type": 29,
+  "size_label": "9B",
+  "quantization_version": 2,
+  "tokenizer_model": "gpt2",
+  "chat_template": "{%- set image_count = namespace(value=0) %}\n{%- set video_count = namespace(value=0) %}\n{%- macro render_content(content, do_vision_count, is_system_content=false) %}\n    {%- if content is string %}\n        {{- content }}\n    {%- elif content is iterable and content is not mapping %}\n        {%- for item in content %}\n            {%- if 'image' in item or 'image_url' in item or item.type == 'image' %}\n                {%- if is_system_content %}\n                    {{- raise_exception('System message cannot contain images.') }}\n                {%- endif %}\n                {%- if do_vision_count %}\n                    {%- set image_count.value = image_count.value + 1 %}\n                {%- endif %}\n                {%- if add_vision_id %}\n                    {{- 'Picture ' ~ image_count.value ~ ': ' }}\n                {%- endif %}\n                {{- '<|vision_start|><|image_pad|><|vision_end|>' }}\n            {%- elif 'video' in item or item.type == 'video' %}\n                {%- if is_system_content %}\n                    {{- raise_exception('System message cannot contain videos.') }}\n                {%- endif %}\n                {%- if do_vision_count %}\n                    {%- set video_count.value = video_count.value + 1 %}\n                {%- endif %}\n                {%- if add_vision_id %}\n                    {{- 'Video ' ~ video_count.value ~ ': ' }}\n                {%- endif %}\n                {{- '<|vision_start|><|video_pad|><|vision_end|>' }}\n            {%- elif 'text' in item %}\n                {{- item.text }}\n            {%- else %}\n                {{- raise_exception('Unexpected item type in content.') }}\n            {%- endif %}\n        {%- endfor %}\n    {%- elif content is none or content is undefined %}\n        {{- '' }}\n    {%- else %}\n        {{- raise_exception('Unexpected content type.') }}\n    {%- endif %}\n{%- endmacro %}\n{%- if not messages %}\n    {{- raise_exception('No messages provided.') }}\n{%- endif %}\n{%- if tools and tools is iterable and tools is not mapping %}\n    {{- '<|im_start|>system\\n' }}\n    {{- \"# Tools\\n\\nYou have access to the following functions:\\n\\n<tools>\" }}\n    {%- for tool in tools %}\n        {{- \"\\n\" }}\n        {{- tool | tojson }}\n    {%- endfor %}\n    {{- \"\\n</tools>\" }}\n    {{- '\\n\\nIf you choose to call a function ONLY reply in the following format with NO suffix:\\n\\n<tool_call>\\n<function=example_function_name>\\n<parameter=example_parameter_1>\\nvalue_1\\n</parameter>\\n<parameter=example_parameter_2>\\nThis is the value for the second parameter\\nthat can span\\nmultiple lines\\n</parameter>\\n</function>\\n</tool_call>\\n\\n<IMPORTANT>\\nReminder:\\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\\n- Required parameters MUST be specified\\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\\n</IMPORTANT>' }}\n    {%- if messages[0].role == 'system' %}\n        {%- set content = render_content(messages[0].content, false, true)|trim %}\n        {%- if content %}\n            {{- '\\n\\n' + content }}\n        {%- endif %}\n    {%- endif %}\n    {{- '<|im_end|>\\n' }}\n{%- else %}\n    {%- if messages[0].role == 'system' %}\n        {%- set content = render_content(messages[0].content, false, true)|trim %}\n        {{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}\n    {%- endif %}\n{%- endif %}\n{%- set ns = namespace(multi_step_tool=true, last_query_index=messages|length - 1) %}\n{%- for message in messages[::-1] %}\n    {%- set index = (messages|length - 1) - loop.index0 %}\n    {%- if ns.multi_step_tool and message.role == \"user\" %}\n        {%- set content = render_content(message.content, false)|trim %}\n        {%- if not(content.startswith('<tool_response>') and content.endswith('</tool_response>')) %}\n            {%- set ns.multi_step_tool = false %}\n            {%- set ns.last_query_index = index %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- if ns.multi_step_tool %}\n    {{- raise_exception('No user query found in messages.') }}\n{%- endif %}\n{%- for message in messages %}\n    {%- set content = render_content(message.content, true)|trim %}\n    {%- if message.role == \"system\" %}\n        {%- if not loop.first %}\n            {{- raise_exception('System message must be at the beginning.') }}\n        {%- endif %}\n    {%- elif message.role == \"user\" %}\n        {{- '<|im_start|>' + message.role + '\\n' + content + '<|im_end|>' + '\\n' }}\n    {%- elif message.role == \"assistant\" %}\n        {%- set reasoning_content = '' %}\n        {%- if message.reasoning_content is string %}\n            {%- set reasoning_content = message.reasoning_content %}\n        {%- else %}\n            {%- if '</think>' in content %}\n                {%- set reasoning_content = content.split('</think>')[0].rstrip('\\n').split('<think>')[-1].lstrip('\\n') %}\n                {%- set content = content.split('</think>')[-1].lstrip('\\n') %}\n            {%- endif %}\n        {%- endif %}\n        {%- set reasoning_content = reasoning_content|trim %}\n        {%- if loop.index0 > ns.last_query_index %}\n            {{- '<|im_start|>' + message.role + '\\n<think>\\n' + reasoning_content + '\\n</think>\\n\\n' + content }}\n        {%- else %}\n            {{- '<|im_start|>' + message.role + '\\n' + content }}\n        {%- endif %}\n        {%- if message.tool_calls and message.tool_calls is iterable and message.tool_calls is not mapping %}\n            {%- for tool_call in message.tool_calls %}\n                {%- if tool_call.function is defined %}\n                    {%- set tool_call = tool_call.function %}\n                {%- endif %}\n                {%- if loop.first %}\n                    {%- if content|trim %}\n                        {{- '\\n\\n<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                    {%- else %}\n                        {{- '<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                    {%- endif %}\n                {%- else %}\n                    {{- '\\n<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                {%- endif %}\n                {%- if tool_call.arguments is defined %}\n                    {%- for args_name, args_value in tool_call.arguments|items %}\n                        {{- '<parameter=' + args_name + '>\\n' }}\n                        {%- set args_value = args_value | tojson | safe if args_value is mapping or (args_value is sequence and args_value is not string) else args_value | string %}\n                        {{- args_value }}\n                        {{- '\\n</parameter>\\n' }}\n                    {%- endfor %}\n                {%- endif %}\n                {{- '</function>\\n</tool_call>' }}\n            {%- endfor %}\n        {%- endif %}\n        {{- '<|im_end|>\\n' }}\n    {%- elif message.role == \"tool\" %}\n        {%- if loop.previtem and loop.previtem.role != \"tool\" %}\n            {{- '<|im_start|>user' }}\n        {%- endif %}\n        {{- '\\n<tool_response>\\n' }}\n        {{- content }}\n        {{- '\\n</tool_response>' }}\n        {%- if not loop.last and loop.nextitem.role != \"tool\" %}\n            {{- '<|im_end|>\\n' }}\n        {%- elif loop.last %}\n            {{- '<|im_end|>\\n' }}\n        {%- endif %}\n    {%- else %}\n        {{- raise_exception('Unexpected message role.') }}\n    {%- endif %}\n{%- endfor %}\n{%- if add_generation_prompt %}\n    {{- '<|im_start|>assistant\\n' }}\n    {%- if enable_thinking is defined and enable_thinking is false %}\n        {{- '<think>\\n\\n</think>\\n\\n' }}\n    {%- else %}\n        {{- '<think>\\n' }}\n    {%- endif %}\n{%- endif %}",
+  "vocab_size": 248320,
+  "billions": 8.954,
+  "type_bytes": {
+    "IQ2_S": 1839906816,
+    "Q6_K": 834355200,
+    "IQ3_S": 581222400,
+    "Q4_K": 471859200,
+    "F32": 4245504
+  },
+  "top_tensors": [
+    {
+      "name": "output.weight",
+      "dims": [
+        4096,
+        248320
+      ],
+      "type": "Q6_K",
+      "bytes": 834355200
+    },
+    {
+      "name": "token_embd.weight",
+      "dims": [
+        4096,
+        248320
+      ],
+      "type": "IQ3_S",
+      "bytes": 437043200
+    },
+    {
+      "name": "blk.0.ffn_down.weight",
+      "dims": [
+        12288,
+        4096
+      ],
+      "type": "IQ3_S",
+      "bytes": 21626880
+    },
+    {
+      "name": "blk.1.ffn_down.weight",
+      "dims": [
+        12288,
+        4096
+      ],
+      "type": "IQ3_S",
+      "bytes": 21626880
+    },
+    {
+      "name": "blk.2.ffn_down.weight",
+      "dims": [
+        12288,
+        4096
+      ],
+      "type": "IQ3_S",
+      "bytes": 21626880
+    },
+    {
+      "name": "blk.3.ffn_down.weight",
+      "dims": [
+        12288,
+        4096
+      ],
+      "type": "IQ3_S",
+      "bytes": 21626880
+    },
+    {
+      "name": "blk.0.attn_qkv.weight",
+      "dims": [
+        4096,
+        8192
+      ],
+      "type": "Q4_K",
+      "bytes": 18874368
+    },
+    {
+      "name": "blk.1.attn_qkv.weight",
+      "dims": [
+        4096,
+        8192
+      ],
+      "type": "Q4_K",
+      "bytes": 18874368
+    },
+    {
+      "name": "blk.2.attn_qkv.weight",
+      "dims": [
+        4096,
+        8192
+      ],
+      "type": "Q4_K",
+      "bytes": 18874368
+    },
+    {
+      "name": "blk.4.attn_qkv.weight",
+      "dims": [
+        4096,
+        8192
+      ],
+      "type": "Q4_K",
+      "bytes": 18874368
+    },
+    {
+      "name": "blk.5.attn_qkv.weight",
+      "dims": [
+        4096,
+        8192
+      ],
+      "type": "Q4_K",
+      "bytes": 18874368
+    },
+    {
+      "name": "blk.6.attn_qkv.weight",
+      "dims": [
+        4096,
+        8192
+      ],
+      "type": "Q4_K",
+      "bytes": 18874368
+    }
+  ],
+  "layers": {
+    "output": {
+      "bytes": 834355200,
+      "tensors": 1,
+      "types": {
+        "Q6_K": 1
+      }
+    },
+    "token_embd": {
+      "bytes": 437043200,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.0.ffn_down": {
+      "bytes": 21626880,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.1.ffn_down": {
+      "bytes": 21626880,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.2.ffn_down": {
+      "bytes": 21626880,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.3.ffn_down": {
+      "bytes": 21626880,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.0.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.1.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.2.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.4.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.5.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.6.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.8.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.9.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.10.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.12.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.13.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.14.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.16.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.17.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.18.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.20.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.21.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.22.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.24.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.25.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.26.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.28.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.29.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.30.attn_qkv": {
+      "bytes": 18874368,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.0.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.0.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.1.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.1.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.2.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.2.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.3.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.3.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.4.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.4.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.4.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.5.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.5.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.5.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.6.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.6.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.6.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.7.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.7.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.7.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.8.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.8.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.8.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.9.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.9.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.9.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.10.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.10.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.10.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.11.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.11.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.11.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.12.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.12.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.12.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.13.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.13.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.13.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.14.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.14.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.14.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.15.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.15.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.15.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.16.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.16.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.16.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.17.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.17.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.17.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.18.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.18.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.18.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.19.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.19.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.19.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.20.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.20.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.20.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.21.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.21.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.21.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.22.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.22.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.22.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.23.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.23.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.23.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.24.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.24.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.24.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.25.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.25.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.25.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.26.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.26.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.26.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.27.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.27.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.27.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.28.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.28.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.28.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.29.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.29.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.29.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.30.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.30.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.30.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.31.ffn_down": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.31.ffn_gate": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.31.ffn_up": {
+      "bytes": 16121856,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.3.attn_q": {
+      "bytes": 10747904,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.7.attn_q": {
+      "bytes": 10747904,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.11.attn_q": {
+      "bytes": 10747904,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.15.attn_q": {
+      "bytes": 10747904,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.19.attn_q": {
+      "bytes": 10747904,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.23.attn_q": {
+      "bytes": 10747904,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.27.attn_q": {
+      "bytes": 10747904,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.31.attn_q": {
+      "bytes": 10747904,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.3.attn_output": {
+      "bytes": 7208960,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.7.attn_output": {
+      "bytes": 7208960,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.11.attn_output": {
+      "bytes": 7208960,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.15.attn_output": {
+      "bytes": 7208960,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.19.attn_output": {
+      "bytes": 7208960,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.23.attn_output": {
+      "bytes": 7208960,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.27.attn_output": {
+      "bytes": 7208960,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.31.attn_output": {
+      "bytes": 7208960,
+      "tensors": 1,
+      "types": {
+        "IQ3_S": 1
+      }
+    },
+    "blk.0.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.0.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.1.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.1.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.2.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.2.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.4.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.4.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.5.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.5.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.6.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.6.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.8.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.8.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.9.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.9.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.10.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.10.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.12.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.12.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.13.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.13.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.14.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.14.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.16.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.16.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.17.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.17.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.18.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.18.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.20.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.20.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.21.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.21.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.22.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.22.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.24.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.24.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.25.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.25.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.26.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.26.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.28.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.28.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.29.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.29.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.30.attn_gate": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.30.ssm_out": {
+      "bytes": 5373952,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.3.attn_v": {
+      "bytes": 2359296,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.7.attn_v": {
+      "bytes": 2359296,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.11.attn_v": {
+      "bytes": 2359296,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.15.attn_v": {
+      "bytes": 2359296,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.19.attn_v": {
+      "bytes": 2359296,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.23.attn_v": {
+      "bytes": 2359296,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.27.attn_v": {
+      "bytes": 2359296,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.31.attn_v": {
+      "bytes": 2359296,
+      "tensors": 1,
+      "types": {
+        "Q4_K": 1
+      }
+    },
+    "blk.3.attn_k": {
+      "bytes": 1343488,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.7.attn_k": {
+      "bytes": 1343488,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.11.attn_k": {
+      "bytes": 1343488,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.15.attn_k": {
+      "bytes": 1343488,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.19.attn_k": {
+      "bytes": 1343488,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.23.attn_k": {
+      "bytes": 1343488,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.27.attn_k": {
+      "bytes": 1343488,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.31.attn_k": {
+      "bytes": 1343488,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.0.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.1.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.2.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.4.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.5.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.6.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.8.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.9.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.10.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.12.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.13.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.14.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.16.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.17.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.18.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.20.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.21.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.22.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.24.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.25.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.26.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.28.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.29.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.30.ssm_conv1d": {
+      "bytes": 131072,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.0.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.0.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.1.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.1.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.2.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.2.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.4.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.4.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.5.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.5.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.6.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.6.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.8.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.8.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.9.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.9.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.10.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.10.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.12.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.12.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.13.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.13.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.14.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.14.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.16.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.16.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.17.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.17.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.18.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.18.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.20.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.20.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.21.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.21.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.22.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.22.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.24.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.24.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.25.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.25.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.26.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.26.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.28.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.28.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.29.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.29.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.30.ssm_alpha": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "blk.30.ssm_beta": {
+      "bytes": 41984,
+      "tensors": 1,
+      "types": {
+        "IQ2_S": 1
+      }
+    },
+    "output_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.0.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.0.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.1.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.1.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.2.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.2.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.3.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.3.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.4.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.4.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.5.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.5.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.6.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.6.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.7.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.7.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.8.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.8.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.9.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.9.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.10.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.10.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.11.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.11.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.12.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.12.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.13.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.13.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.14.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.14.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.15.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.15.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.16.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.16.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.17.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.17.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.18.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.18.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.19.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.19.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.20.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.20.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.21.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.21.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.22.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.22.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.23.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.23.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.24.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.24.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.25.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.25.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.26.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.26.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.27.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.27.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.28.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.28.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.29.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.29.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.30.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.30.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.31.attn_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.31.post_attention_norm": {
+      "bytes": 16384,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.3.attn_k_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.3.attn_q_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.7.attn_k_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.7.attn_q_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.11.attn_k_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.11.attn_q_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.15.attn_k_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.15.attn_q_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.19.attn_k_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.19.attn_q_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.23.attn_k_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.23.attn_q_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.27.attn_k_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.27.attn_q_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.31.attn_k_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.31.attn_q_norm": {
+      "bytes": 1024,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.0.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.1.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.2.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.4.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.5.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.6.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.8.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.9.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.10.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.12.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.13.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.14.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.16.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.17.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.18.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.20.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.21.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.22.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.24.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.25.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.26.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.28.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.29.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.30.ssm_norm": {
+      "bytes": 512,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.0": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.0.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.1": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.1.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.2": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.2.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.4": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.4.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.5": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.5.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.6": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.6.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.8": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.8.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.9": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.9.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.10": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.10.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.12": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.12.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.13": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.13.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.14": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.14.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.16": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.16.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.17": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.17.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.18": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.18.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.20": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.20.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.21": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.21.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.22": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.22.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.24": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.24.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.25": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.25.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.26": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.26.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.28": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.28.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.29": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.29.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.30": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    },
+    "blk.30.ssm_dt": {
+      "bytes": 128,
+      "tensors": 1,
+      "types": {
+        "F32": 1
+      }
+    }
+  },
+  "metadata": {
+    "general.architecture": "qwen35",
+    "general.type": "model",
+    "general.name": "Qwen3.5 9B DS9 USS Defiant NM",
+    "general.finetune": "DS9-USS-Defiant-NM",
+    "general.basename": "Qwen3.5",
+    "general.size_label": "9B",
+    "general.license": "apache-2.0",
+    "general.base_model.count": 6,
+    "general.base_model.0.name": "Qwen3.5 9B TNG PKD Qwopus Coder",
+    "general.base_model.0.organization": "Nightmedia",
+    "general.base_model.0.repo_url": "https://huggingface.co/nightmedia/Qwen3.5-9B-TNG-PKD-Qwopus-Coder",
+    "general.base_model.1.name": "Qwen3.5 9B TNG PKD Qwopus Coder Fable Polaris Writer V4 ANDR2B",
+    "general.base_model.1.version": "V4",
+    "general.base_model.1.organization": "Nightmedia",
+    "general.base_model.1.repo_url": "https://huggingface.co/nightmedia/Qwen3.5-9B-TNG-PKD-Qwopus-Coder-Fable-Polaris-Writer-V4-ANDR2B",
+    "general.base_model.2.name": "Qwen3.5 9B TNG PKD Qwopus Writer Bradbury F451 Orwell 1984",
+    "general.base_model.2.version": "1984",
+    "general.base_model.2.organization": "Nightmedia",
+    "general.base_model.2.repo_url": "https://huggingface.co/nightmedia/Qwen3.5-9B-TNG-PKD-Qwopus-Writer-Bradbury-F451-Orwell-1984",
+    "general.base_model.3.name": "Qwen3.5 9B Pro Writer 1984 Orwell Uncensored Heretic",
+    "general.base_model.3.version": "1984",
+    "general.base_model.3.organization": "DavidAU",
+    "general.base_model.3.repo_url": "https://huggingface.co/DavidAU/Qwen3.5-9B-Pro-Writer-1984-Orwell-Uncensored-Heretic",
+    "general.base_model.4.name": "Qwen3.5 9B The Bradbury F451 Pro Writer Uncensored Heretic",
+    "general.base_model.4.organization": "DavidAU",
+    "general.base_model.4.repo_url": "https://huggingface.co/DavidAU/Qwen3.5-9B-The-Bradbury-F451-Pro-Writer-Uncensored-Heretic",
+    "general.base_model.5.name": "Qwen3.5 9B Polar Rev1 Uncensored Heretic",
+    "general.base_model.5.organization": "DavidAU",
+    "general.base_model.5.repo_url": "https://huggingface.co/DavidAU/Qwen3.5-9B-Polar-Rev1-Uncensored-Heretic",
+    "general.tags": [
+      "unsloth",
+      "nightmedia",
+      "fine tune",
+      "heretic",
+      "abliterated",
+      "uncensored",
+      "creative",
+      "creative writing",
+      "fiction writing",
+      "plot generation",
+      "sub-plot generation",
+      "fiction writing",
+      "story generation",
+      "scene continue",
+      "storytelling",
+      "fiction story",
+      "science fiction",
+      "romance",
+      "all genres",
+      "story",
+      "writing",
+      "vivid prosing",
+      "vivid writing",
+      "fiction",
+      "roleplaying",
+      "bfloat16",
+      "all use cases",
+      "mxfp8",
+      "merge",
+      "mergekit",
+      "mlx",
+      "image-text-to-text"
+    ],
+    "general.languages": [
+      "en",
+      "zh"
+    ],
+    "qwen35.block_count": 32,
+    "qwen35.context_length": 262144,
+    "qwen35.embedding_length": 4096,
+    "qwen35.attention.head_count": 16,
+    "qwen35.attention.head_count_kv": 4,
+    "qwen35.rope.freq_base": 10000000.0,
+    "tokenizer.ggml.model": "gpt2",
+    "tokenizer.ggml.pre": "qwen35",
+    "tokenizer.ggml.eos_token_id": 248046,
+    "tokenizer.ggml.padding_token_id": 248044,
+    "tokenizer.chat_template": "{%- set image_count = namespace(value=0) %}\n{%- set video_count = namespace(value=0) %}\n{%- macro render_content(content, do_vision_count, is_system_content=false) %}\n    {%- if content is string %}\n        {{- content }}\n    {%- elif content is iterable and content is not mapping %}\n        {%- for item in content %}\n            {%- if 'image' in item or 'image_url' in item or item.type == 'image' %}\n                {%- if is_system_content %}\n                    {{- raise_exception('System message cannot contain images.') }}\n                {%- endif %}\n                {%- if do_vision_count %}\n                    {%- set image_count.value = image_count.value + 1 %}\n                {%- endif %}\n                {%- if add_vision_id %}\n                    {{- 'Picture ' ~ image_count.value ~ ': ' }}\n                {%- endif %}\n                {{- '<|vision_start|><|image_pad|><|vision_end|>' }}\n            {%- elif 'video' in item or item.type == 'video' %}\n                {%- if is_system_content %}\n                    {{- raise_exception('System message cannot contain videos.') }}\n                {%- endif %}\n                {%- if do_vision_count %}\n                    {%- set video_count.value = video_count.value + 1 %}\n                {%- endif %}\n                {%- if add_vision_id %}\n                    {{- 'Video ' ~ video_count.value ~ ': ' }}\n                {%- endif %}\n                {{- '<|vision_start|><|video_pad|><|vision_end|>' }}\n            {%- elif 'text' in item %}\n                {{- item.text }}\n            {%- else %}\n                {{- raise_exception('Unexpected item type in content.') }}\n            {%- endif %}\n        {%- endfor %}\n    {%- elif content is none or content is undefined %}\n        {{- '' }}\n    {%- else %}\n        {{- raise_exception('Unexpected content type.') }}\n    {%- endif %}\n{%- endmacro %}\n{%- if not messages %}\n    {{- raise_exception('No messages provided.') }}\n{%- endif %}\n{%- if tools and tools is iterable and tools is not mapping %}\n    {{- '<|im_start|>system\\n' }}\n    {{- \"# Tools\\n\\nYou have access to the following functions:\\n\\n<tools>\" }}\n    {%- for tool in tools %}\n        {{- \"\\n\" }}\n        {{- tool | tojson }}\n    {%- endfor %}\n    {{- \"\\n</tools>\" }}\n    {{- '\\n\\nIf you choose to call a function ONLY reply in the following format with NO suffix:\\n\\n<tool_call>\\n<function=example_function_name>\\n<parameter=example_parameter_1>\\nvalue_1\\n</parameter>\\n<parameter=example_parameter_2>\\nThis is the value for the second parameter\\nthat can span\\nmultiple lines\\n</parameter>\\n</function>\\n</tool_call>\\n\\n<IMPORTANT>\\nReminder:\\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\\n- Required parameters MUST be specified\\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\\n</IMPORTANT>' }}\n    {%- if messages[0].role == 'system' %}\n        {%- set content = render_content(messages[0].content, false, true)|trim %}\n        {%- if content %}\n            {{- '\\n\\n' + content }}\n        {%- endif %}\n    {%- endif %}\n    {{- '<|im_end|>\\n' }}\n{%- else %}\n    {%- if messages[0].role == 'system' %}\n        {%- set content = render_content(messages[0].content, false, true)|trim %}\n        {{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}\n    {%- endif %}\n{%- endif %}\n{%- set ns = namespace(multi_step_tool=true, last_query_index=messages|length - 1) %}\n{%- for message in messages[::-1] %}\n    {%- set index = (messages|length - 1) - loop.index0 %}\n    {%- if ns.multi_step_tool and message.role == \"user\" %}\n        {%- set content = render_content(message.content, false)|trim %}\n        {%- if not(content.startswith('<tool_response>') and content.endswith('</tool_response>')) %}\n            {%- set ns.multi_step_tool = false %}\n            {%- set ns.last_query_index = index %}\n        {%- endif %}\n    {%- endif %}\n{%- endfor %}\n{%- if ns.multi_step_tool %}\n    {{- raise_exception('No user query found in messages.') }}\n{%- endif %}\n{%- for message in messages %}\n    {%- set content = render_content(message.content, true)|trim %}\n    {%- if message.role == \"system\" %}\n        {%- if not loop.first %}\n            {{- raise_exception('System message must be at the beginning.') }}\n        {%- endif %}\n    {%- elif message.role == \"user\" %}\n        {{- '<|im_start|>' + message.role + '\\n' + content + '<|im_end|>' + '\\n' }}\n    {%- elif message.role == \"assistant\" %}\n        {%- set reasoning_content = '' %}\n        {%- if message.reasoning_content is string %}\n            {%- set reasoning_content = message.reasoning_content %}\n        {%- else %}\n            {%- if '</think>' in content %}\n                {%- set reasoning_content = content.split('</think>')[0].rstrip('\\n').split('<think>')[-1].lstrip('\\n') %}\n                {%- set content = content.split('</think>')[-1].lstrip('\\n') %}\n            {%- endif %}\n        {%- endif %}\n        {%- set reasoning_content = reasoning_content|trim %}\n        {%- if loop.index0 > ns.last_query_index %}\n            {{- '<|im_start|>' + message.role + '\\n<think>\\n' + reasoning_content + '\\n</think>\\n\\n' + content }}\n        {%- else %}\n            {{- '<|im_start|>' + message.role + '\\n' + content }}\n        {%- endif %}\n        {%- if message.tool_calls and message.tool_calls is iterable and message.tool_calls is not mapping %}\n            {%- for tool_call in message.tool_calls %}\n                {%- if tool_call.function is defined %}\n                    {%- set tool_call = tool_call.function %}\n                {%- endif %}\n                {%- if loop.first %}\n                    {%- if content|trim %}\n                        {{- '\\n\\n<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                    {%- else %}\n                        {{- '<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                    {%- endif %}\n                {%- else %}\n                    {{- '\\n<tool_call>\\n<function=' + tool_call.name + '>\\n' }}\n                {%- endif %}\n                {%- if tool_call.arguments is defined %}\n                    {%- for args_name, args_value in tool_call.arguments|items %}\n                        {{- '<parameter=' + args_name + '>\\n' }}\n                        {%- set args_value = args_value | tojson | safe if args_value is mapping or (args_value is sequence and args_value is not string) else args_value | string %}\n                        {{- args_value }}\n                        {{- '\\n</parameter>\\n' }}\n                    {%- endfor %}\n                {%- endif %}\n                {{- '</function>\\n</tool_call>' }}\n            {%- endfor %}\n        {%- endif %}\n        {{- '<|im_end|>\\n' }}\n    {%- elif message.role == \"tool\" %}\n        {%- if loop.previtem and loop.previtem.role != \"tool\" %}\n            {{- '<|im_start|>user' }}\n        {%- endif %}\n        {{- '\\n<tool_response>\\n' }}\n        {{- content }}\n        {{- '\\n</tool_response>' }}\n        {%- if not loop.last and loop.nextitem.role != \"tool\" %}\n            {{- '<|im_end|>\\n' }}\n        {%- elif loop.last %}\n            {{- '<|im_end|>\\n' }}\n        {%- endif %}\n    {%- else %}\n        {{- raise_exception('Unexpected message role.') }}\n    {%- endif %}\n{%- endfor %}\n{%- if add_generation_prompt %}\n    {{- '<|im_start|>assistant\\n' }}\n    {%- if enable_thinking is defined and enable_thinking is false %}\n        {{- '<think>\\n\\n</think>\\n\\n' }}\n    {%- else %}\n        {{- '<think>\\n' }}\n    {%- endif %}\n{%- endif %}",
+    "general.quantization_version": 2,
+    "general.file_type": 29
+  },
+  "metadata_all_keys": [
+    "general.architecture",
+    "general.base_model.0.name",
+    "general.base_model.0.organization",
+    "general.base_model.0.repo_url",
+    "general.base_model.1.name",
+    "general.base_model.1.organization",
+    "general.base_model.1.repo_url",
+    "general.base_model.1.version",
+    "general.base_model.2.name",
+    "general.base_model.2.organization",
+    "general.base_model.2.repo_url",
+    "general.base_model.2.version",
+    "general.base_model.3.name",
+    "general.base_model.3.organization",
+    "general.base_model.3.repo_url",
+    "general.base_model.3.version",
+    "general.base_model.4.name",
+    "general.base_model.4.organization",
+    "general.base_model.4.repo_url",
+    "general.base_model.5.name",
+    "general.base_model.5.organization",
+    "general.base_model.5.repo_url",
+    "general.base_model.count",
+    "general.basename",
+    "general.file_type",
+    "general.finetune",
+    "general.languages",
+    "general.license",
+    "general.name",
+    "general.quantization_version",
+    "general.size_label",
+    "general.tags",
+    "general.type",
+    "quantize.imatrix.chunks_count",
+    "quantize.imatrix.dataset",
+    "quantize.imatrix.entries_count",
+    "quantize.imatrix.file",
+    "qwen35.attention.head_count",
+    "qwen35.attention.head_count_kv",
+    "qwen35.attention.key_length",
+    "qwen35.attention.layer_norm_rms_epsilon",
+    "qwen35.attention.value_length",
+    "qwen35.block_count",
+    "qwen35.context_length",
+    "qwen35.embedding_length",
+    "qwen35.feed_forward_length",
+    "qwen35.full_attention_interval",
+    "qwen35.rope.dimension_count",
+    "qwen35.rope.dimension_sections",
+    "qwen35.rope.freq_base",
+    "qwen35.ssm.conv_kernel",
+    "qwen35.ssm.group_count",
+    "qwen35.ssm.inner_size",
+    "qwen35.ssm.state_size",
+    "qwen35.ssm.time_step_rank",
+    "tokenizer.chat_template",
+    "tokenizer.ggml.eos_token_id",
+    "tokenizer.ggml.merges",
+    "tokenizer.ggml.model",
+    "tokenizer.ggml.padding_token_id",
+    "tokenizer.ggml.pre",
+    "tokenizer.ggml.token_type",
+    "tokenizer.ggml.tokens"
+  ],
+  "layer_quant_map": {
+    "0": {
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "IQ2_S": 6,
+      "F32": 6
+    },
+    "1": {
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "IQ2_S": 6,
+      "F32": 6
+    },
+    "2": {
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "IQ2_S": 6,
+      "F32": 6
+    },
+    "3": {
+      "IQ3_S": 2,
+      "IQ2_S": 4,
+      "Q4_K": 1,
+      "F32": 4
+    },
+    "4": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "5": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "6": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "7": {
+      "IQ2_S": 5,
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "F32": 4
+    },
+    "8": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "9": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "10": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "11": {
+      "IQ2_S": 5,
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "F32": 4
+    },
+    "12": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "13": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "14": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "15": {
+      "IQ2_S": 5,
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "F32": 4
+    },
+    "16": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "17": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "18": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "19": {
+      "IQ2_S": 5,
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "F32": 4
+    },
+    "20": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "21": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "22": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "23": {
+      "IQ2_S": 5,
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "F32": 4
+    },
+    "24": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "25": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "26": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "27": {
+      "IQ2_S": 5,
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "F32": 4
+    },
+    "28": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "29": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "30": {
+      "Q4_K": 1,
+      "IQ2_S": 7,
+      "F32": 6
+    },
+    "31": {
+      "IQ2_S": 5,
+      "IQ3_S": 1,
+      "Q4_K": 1,
+      "F32": 4
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "model": "Qwen3.5-9B-shrunk-outQ6K.gguf",
+  "model_bytes": 3742559520,
+  "model_sha256": "0e3522e7eb6136b0c85a2d48f3babd22675b0884928caf3e34e29648bedee044",
+  "status": "TIDAK BISA DIJALANKAN di mesin ini",
+  "blocker": {
+    "ram_total_mb": 3994,
+    "bobot_gib": 3.475,
+    "kv_512_ctx_mb": "≈ 220 (32 layer, 8 KV head, 128 dim, Q8)",
+    "error_llama_cpp": "llama_model_load: error loading model: mmap failed: Cannot allocate memory",
+    "perintah": "ulimit -v 3500000; llama-cli -m qwen35-9b-shrunk-outq6k.gguf -c 512 -n 16 -t 2"
+  },
+  "yang_berhasil": {
+    "metadata": "427 tensor, 8.95 B parameter, vocab 248.320, n_ctx 262.144, n_layer 32, n_embd 4096",
+    "skema_quant": "output.weight Q6_K (795.7 MiB); dominan IQ2_S 1.71 GiB; Q6_K 795.7 MiB; Q4_K 450 MiB; F32 4 MiB",
+    "chat_template": "7.756 karakter, mendukung <think> dan tool call",
+    "validasi": "header + tabel tensor konsisten; total byte per tipe = 3.475 GiB = ukuran berkas"
+  },
+  "konsekuensi_untuk_aplikasi": [
+    "budget.rs harus menolak lebih awal dengan pesan jelas: 9B butuh ≈ 4.0–4.3 GB bebas (bobot + KV 2048 + buffer compute).",
+    "Di perangkat 6 GB (target sebenarnya) model ini masuk; di perangkat 4 GB tidak.",
+    "Perilaku 'macet di <think>' belum bisa diverifikasi di sini — perlu perangkat ≥6 GB."
+  ]
+}
