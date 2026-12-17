@@ -98,7 +98,10 @@
      */
     function grammar(opts) {
         var o = opts || {};
-        var budget = Math.max(32, Math.min(1024, o.budget || DEFAULT_BUDGET));
+        // BH-83: batas bawah 32 terlalu tinggi untuk jendela token kecil.
+        // ToolCallEngine sudah memotong anggaran ke sisa jendela; di sini nilai
+        // itu tidak boleh dinaikkan lagi, cukup dijaga tetap > 0.
+        var budget = Math.max(8, Math.min(1024, o.budget || DEFAULT_BUDGET));
         var maxChars = budget * 4;
         // Saat mode wajib, pikirkan minimal beberapa karakter. Tanpa batas bawah,
         // model kecil sering mengirim "<think>\n\n</think>" kosong lalu langsung JSON.
@@ -162,9 +165,9 @@
         var chunk = this.pending + String(piece == null ? '' : piece);
         this.pending = '';
         var self = this;
-
-        // Deteksi pembuka <think> /  thinking
         var openRe = /<think(?:ing)?>/i;
+        var closeRe = /<\/think(?:ing)?>/i;
+
         if (this.phase === 'start') {
             var mo = openRe.exec(chunk);
             if (mo) {
@@ -172,40 +175,56 @@
                 if (head) { this.answer += head; self.emit('answer', head); }
                 chunk = chunk.slice(mo.index + mo[0].length);
                 this.phase = 'think';
-            } else if (chunk.length > 12 && !/^<\s*t?h?i?n?k?$/i.test(chunk.trim())) {
-                this.phase = 'answer';
             } else {
+                var holdOpen = partialSuffix(chunk, ['<think>', '<thinking>']);
+                var probe = holdOpen ? chunk.slice(0, chunk.length - holdOpen.length) : chunk;
+                if (probe.length > 12) {
+                    this.answer += probe;
+                    self.emit('answer', probe);
+                    this.phase = 'answer';
+                    if (holdOpen) this.pending = holdOpen;
+                    return this.snapshot();
+                }
                 this.pending = chunk;
                 return this.snapshot();
             }
         }
 
-        if (this.phase === 'think') {
-            var mc = /<\/think(?:ing)?>/i.exec(chunk);
-            if (!mc) {
-                // Token bisa terbelah di tengah tag: simpan ekor yang mirip
-                // awal '</think>' agar tidak ikut masuk panel pikir.
-                var hold = partialSuffix(chunk, ['</think>', '</thinking>']);
-                if (hold) {
-                    this.pending = hold;
-                    chunk = chunk.slice(0, chunk.length - hold.length);
+        // Model distill bisa mengirim beberapa blok <think> berurutan; fase
+        // harus bisa kembali dari 'answer' ke 'think' (BH-87). Tanpa itu blok
+        // kedua tampil mentah di gelembung jawaban.
+        while (chunk) {
+            if (this.phase === 'think') {
+                var mc = closeRe.exec(chunk);
+                if (!mc) {
+                    var hold = partialSuffix(chunk, ['</think>', '</thinking>']);
+                    if (hold) { chunk = chunk.slice(0, chunk.length - hold.length); this.pending = hold; }
+                    if (this.think === '') chunk = chunk.replace(/^\s+/, '');
+                    if (chunk) { this.think += chunk; self.emit('think', chunk); }
+                    return this.snapshot();
                 }
-            }
-            if (mc) {
                 var part = chunk.slice(0, mc.index);
+                if (this.think === '') part = part.replace(/^\s+/, '');
                 if (part) { this.think += part; self.emit('think', part); }
+                chunk = chunk.slice(mc.index + mc[0].length).replace(/^\s+/, '');
                 this.phase = 'answer';
-                var rest = chunk.slice(mc.index + mc[0].length).replace(/^\s+/, '');
-                if (rest) { this.answer += rest; self.emit('answer', rest); }
-            } else {
-                this.think += chunk;
-                self.emit('think', chunk);
+                continue;
             }
+
+            var mo2 = openRe.exec(chunk);
+            if (mo2) {
+                var before = chunk.slice(0, mo2.index);
+                if (before.trim()) { this.answer += before; self.emit('answer', before); }
+                chunk = chunk.slice(mo2.index + mo2[0].length);
+                this.phase = 'think';
+                continue;
+            }
+            var hold2 = partialSuffix(chunk, ['<think>', '<thinking>']);
+            if (hold2) { this.pending = hold2; chunk = chunk.slice(0, chunk.length - hold2.length); }
+            if (this.answer === '') chunk = chunk.replace(/^\s+/, '');
+            if (chunk) { this.answer += chunk; self.emit('answer', chunk); }
             return this.snapshot();
         }
-
-        this.answer += chunk;
-        this.emit('answer', chunk);
         return this.snapshot();
     };
 

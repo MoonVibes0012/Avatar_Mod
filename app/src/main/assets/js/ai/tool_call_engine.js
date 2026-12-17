@@ -322,30 +322,52 @@
         var LG = loops();
 
         var thinkMode = TH ? TH.resolveMode(params.thinking || 'off', params.prompt, { toolCount: tools.length }) : 'off';
-        var thinkBudget = params.thinkBudget || TH.DEFAULT_BUDGET;
 
-        var grammar = '';
-        if (mode === 'forced') {
-            grammar = grammarForTools(tools, { strictArgs: !!params.strictArgs });
-            if (thinkMode !== 'off' && TH) grammar = TH.grammar({ budget: thinkBudget, tailGrammar: grammar, required: true });
+        /* BH-83: anggaran pikir WAJIB dipotong ke sisa jendela token.
+         * Ditemukan pada uji 4B: thinkBudget 192 dengan max_tokens 128 membuat
+         * model menghabiskan seluruh jendela untuk <think> lalu terpotong
+         * sebelum JSON — tool call kosong, retry, akhirnya NLU. Gejalanya
+         * "model bodoh", padahal anggarannya yang mustahil. Sisa 80 token
+         * cukup untuk satu objek {"name":…,"args":{…}}. */
+        var maxTokens = Number(params.maxTokens) || 256;
+        var wanted = Number(params.thinkBudget) || (TH ? TH.DEFAULT_BUDGET : 0);
+        var RESERVE_FOR_JSON = 80;
+
+        function budgetFor(attempt) {
+            var b = attempt > 0 ? Math.min(wanted, Math.round(wanted / 2)) : wanted;
+            return Math.max(24, Math.min(b, maxTokens - RESERVE_FOR_JSON));
+        }
+
+        var toolGrammar = mode === 'forced' ? grammarForTools(tools, { strictArgs: !!params.strictArgs }) : '';
+
+        function grammarFor(attempt) {
+            if (mode !== 'forced') return '';
+            if (thinkMode === 'off' || !TH) return toolGrammar;
+            return TH.grammar({ budget: budgetFor(attempt), tailGrammar: toolGrammar, required: true });
         }
 
         var baseSystem = mode === 'forced'
             ? buildForcedSystem(tools, { strict: false, maxTools: params.maxTools })
             : buildNativeSystem(tools, cap.format, { maxTools: params.maxTools });
-        if (thinkMode !== 'off' && TH) baseSystem = TH.buildSystem(baseSystem, { mode: 'always', budget: thinkBudget, json: true });
+        if (thinkMode !== 'off' && TH) baseSystem = TH.buildSystem(baseSystem, { mode: 'always', budget: budgetFor(0), json: true });
 
         var attempts = [];
+        var lastGrammar = '';
         var maxRetry = params.maxRetry == null ? 2 : params.maxRetry;
         var lastText = '';
         var lastErrors = [];
 
         for (var attempt = 0; attempt <= maxRetry; attempt++) {
             var system = baseSystem;
+            var grammar = grammarFor(attempt);
+            lastGrammar = grammar;
             if (attempt > 0) {
                 if (mode === 'forced') system = buildForcedSystem(tools, { strict: true, maxTools: params.maxTools });
                 else system += '\nPERCOBAAN ULANG: keluarkan tool call dalam format yang benar, tanpa penjelasan.';
-                if (thinkMode !== 'off' && TH) system = TH.buildSystem(system, { mode: 'always', budget: thinkBudget, json: true });
+                if (thinkMode !== 'off' && TH) {
+                    system = TH.buildSystem(system, { mode: 'always', budget: budgetFor(attempt), json: true }) +
+                        '\nPercobaan sebelumnya kehabisan token di blok pikir: pikir MAKSIMAL 2 kalimat lalu tutup dengan </think>.';
+                }
             }
             // Hook eksternal (Force Distill DeepSeek, js/ai/distill_engine.js).
             // Dipanggil setiap percobaan supaya retry bisa memakai template yang
@@ -356,7 +378,7 @@
                     if (hooked && typeof hooked === 'string') system = hooked;
                 } catch (e) { /* biarkan system apa adanya */ }
             }
-            var body = { system: system, prompt: params.prompt, grammar: grammar || undefined, attempt: attempt };
+            var body = { system: system, prompt: params.prompt, grammar: grammar || undefined, attempt: attempt, max_tokens: maxTokens };
             var out;
             try {
                 out = await params.generate(body);
@@ -391,7 +413,7 @@
                 return {
                     ok: true, mode: mode, capability: cap, calls: parsedResult.calls,
                     reply: parsedResult.reply, think: parsedResult.think,
-                    repaired: parsedResult.repaired, attempts: attempts, grammar: grammar,
+                    repaired: parsedResult.repaired, attempts: attempts, grammar: lastGrammar,
                     lastText: text
                 };
             }
@@ -412,7 +434,7 @@
         }
         return {
             ok: false, mode: mode, capability: cap, calls: [], reply: '',
-            think: '', repaired: false, attempts: attempts, grammar: grammar,
+            think: '', repaired: false, attempts: attempts, grammar: lastGrammar,
             error: lastErrors.join('; ') || 'model tidak menghasilkan tool call',
             lastText: lastText
         };

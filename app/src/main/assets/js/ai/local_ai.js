@@ -286,7 +286,21 @@
         return 'nlu';
     }
 
-    var provider = detectProvider();
+    /* BH-77: deteksi provider TIDAK boleh dibekukan saat skrip dimuat.
+     * `local_ai.js` dimuat sebelum `ui/ai_models_ui.js` (yang membuat
+     * `window.VtfLlm`), jadi nilai yang dihitung sekali di sini selalu 'nlu'.
+     * Akibatnya model .gguf yang sudah dimuat tidak pernah dipanggil dari chat:
+     * tidak ada tool call LLM, tidak ada blok <think>, dan panel "Proses
+     * berpikir" mustahil muncul — persis keluhan "Thinking UI belum terlihat".
+     * Sekarang hasil deteksi di-cache hanya bila sudah pasti, dan diulang
+     * setiap kali masih 'nlu'. */
+    var providerCache = null;
+
+    function provider() {
+        if (providerCache && providerCache !== 'nlu') return providerCache;
+        providerCache = detectProvider();
+        return providerCache;
+    }
 
     // Prompt untuk provider LLM: minta keluaran JSON tool-call (format MCP).
     // Sejak 2.1.1 prompt ini hanya dipakai sebagai cadangan; jalur utama
@@ -343,7 +357,7 @@
         var prefs = guardPrefs();
         var perf = perfPrefs();
         var prompt = req.system ? (req.system + '\n\n' + req.prompt) : req.prompt;
-        if (provider === 'native-llm' && window.VtfLlm && window.VtfLlm.available()) {
+        if (provider() === 'native-llm' && window.VtfLlm && window.VtfLlm.available()) {
             var r = await window.VtfLlm.generate(prompt, {
                 max_tokens: req.max_tokens || 256,
                 temperature: req.temperature == null ? 0.4 : req.temperature,
@@ -356,7 +370,7 @@
             });
             return { ok: !!(r && r.ok), text: (r && r.text) || '', error: r && r.error, tokens: r && r.tokens };
         }
-        if (provider === 'browser-llm') {
+        if (provider() === 'browser-llm') {
             try {
                 var cap = await window.ai.languageModel.capabilities();
                 if (cap && cap.available !== 'no') {
@@ -409,6 +423,11 @@
             mode: prefs.toolMode || 'auto',
             thinking: prefs.thinking || 'off',
             thinkBudget: prefs.thinkBudget,
+            // BH-83: satu sumber angka untuk jendela token. ToolCallEngine
+            // memotong anggaran pikir ke sisa jendela ini, dan `generate`
+            // memakainya apa adanya — dulu keduanya bisa berbeda sehingga
+            // model menghabiskan seluruh token di <think> lalu terpotong.
+            maxTokens: 256,
             maxRetry: prefs.strict ? (prefs.maxRetry == null ? 2 : prefs.maxRetry) : 0,
             model: modelInfo,
             generate: generate,
@@ -477,7 +496,7 @@
         var skillsBlock = (window.VtfSkills && window.VtfSkills.promptBlock) ? window.VtfSkills.promptBlock(12) : '';
         var prompt = V.buildPrompt(question, features, null, skillsBlock);
 
-        if (provider === 'nlu' || !window.VtfLlm || !window.VtfLlm.available()) {
+        if (provider() === 'nlu' || !window.VtfLlm || !window.VtfLlm.available()) {
             // Tanpa model: laporkan metrik apa adanya (jujur, bukan mengarang).
             var desc = V.describe(features, null);
             return {
@@ -548,12 +567,18 @@
         var replyText = '';
         var think = '', thinkMeta = null;
 
-        // 1) LLM (bila ada) untuk niat yang tidak dikenali NLU dengan yakin
+        // 1) LLM (bila ada) untuk niat yang tidak dikenali NLU dengan yakin.
+        // BH-78: mode berpikir "always" juga harus memaksa jalur LLM. Tanpa
+        // ini, pengguna yang sudah menekan tombol Think → Always tetap melihat
+        // jawaban NLU tanpa panel "Proses berpikir", karena kalimat pendek
+        // seperti "buat avatar dasar" tidak pernah sampai ke model.
         var llm = null;
-        if (provider !== 'nlu') {
+        if (provider() !== 'nlu') {
             var nluGuess = plan(clean);
             var looksComplex = clean.split(/\s+/).length > 7 && nluGuess.length === 0;
-            if (looksComplex || guardPrefs().toolMode === 'forced') llm = await askLlm(clean);
+            var prefsNow = guardPrefs();
+            var wantsThink = String(prefsNow.thinking || '').toLowerCase() === 'always';
+            if (looksComplex || wantsThink || prefsNow.toolMode === 'forced') llm = await askLlm(clean);
         }
 
         if (llm && llm.calls && llm.calls.length) {
@@ -613,10 +638,10 @@
         chat: chat,
         chatWithImage: chatWithImage,
         plan: plan,
-        provider: function () { return provider; },
+        provider: function () { return provider(); },
         providerLabel: function () {
-            return provider === 'browser-llm' ? 'LLM perangkat'
-                : provider === 'native-llm' ? 'LLM native'
+            return provider() === 'browser-llm' ? 'LLM perangkat'
+                : provider() === 'native-llm' ? 'LLM native'
                 : 'NLU lokal';
         },
         history: function () { return history.slice(); },
@@ -641,5 +666,5 @@
         clear: function () { history = []; }
     };
 
-    console.log('[ai] engine lokal siap: ' + provider);
+    console.log('[ai] engine lokal siap: ' + provider());
 })();

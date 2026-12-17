@@ -207,6 +207,14 @@
         d.innerHTML = '<summary>Proses berpikir' +
             (tags.length ? ' <span class="t">' + esc(tags.join(', ')) + '</span>' : '') +
             '</summary><div class="vtf-think-body">' + esc(body) + '</div>';
+        // BH-79: tanpa ini, panel yang dibuka di akhir riwayat "terpotong" di
+        // batas baris chip. Isi pikir memang berada di DOM, tetapi pengguna
+        // hanya melihat judulnya dan menyimpulkan fitur tidak ada.
+        d.addEventListener('toggle', function () {
+            if (!d.open) return;
+            try { d.scrollIntoView({ block: 'nearest' }); } catch (e) { /* WebView lama */ }
+            scrollDown();
+        });
         logEl.appendChild(d);
         scrollDown();
         return d;

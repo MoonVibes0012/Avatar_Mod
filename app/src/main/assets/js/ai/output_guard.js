@@ -438,12 +438,34 @@
      */
     function splitThink(text) {
         var s = String(text == null ? '' : text);
-        var m = /<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>|$)/i.exec(s);
-        if (!m) return { think: '', answer: s.trim(), hadThink: false, open: false };
-        var closed = /<\/think(?:ing)?>/i.test(s);
-        var think = m[1].trim();
-        var answer = s.replace(m[0], '').replace(/<\/think(?:ing)?>/gi, '').trim();
-        return { think: think, answer: answer, hadThink: true, open: !closed };
+        // Model distill nyata mengirim LEBIH DARI SATU blok, biasanya blok
+        // pertama kosong: `<think>\n\n</think><think>isi</think>{json}`.
+        // Versi lama hanya mengambil blok pertama → panel "Proses Berpikir"
+        // kosong dan blok kedua bocor ke jawaban (BH-87).
+        var re = /<think(?:ing)?>([\s\S]*?)(?:<\/think(?:ing)?>|$)/gi;
+        var thinks = [], spans = [], open = false, m;
+        while ((m = re.exec(s)) !== null) {
+            if (!m[0]) { re.lastIndex++; continue; }
+            spans.push([m.index, m.index + m[0].length]);
+            var body = m[1].trim();
+            if (body) thinks.push(body);
+            if (!/<\/think(?:ing)?>$/.test(m[0])) open = true;
+        }
+        if (!spans.length) {
+            return { think: '', answer: s.replace(/<\/think(?:ing)?>/gi, '').trim(), hadThink: /<\/think(?:ing)?>/i.test(s), open: false };
+        }
+        var parts = [], last = 0;
+        for (var i = 0; i < spans.length; i++) {
+            parts.push(s.slice(last, spans[i][0]));
+            last = spans[i][1];
+        }
+        parts.push(s.slice(last));
+        return {
+            think: thinks.join('\n\n'),
+            answer: parts.join('').replace(/<\/think(?:ing)?>/gi, '').trim(),
+            hadThink: true,
+            open: open
+        };
     }
 
 
