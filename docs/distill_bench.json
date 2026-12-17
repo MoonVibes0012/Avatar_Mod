@@ -1,0 +1,257 @@
+{
+  "generatedAt": "2026-12-16T18:30:22.835Z",
+  "source": "harness-simulated",
+  "model": "none",
+  "lang": "id",
+  "prompts": 10,
+  "modes": [
+    {
+      "mode": "off",
+      "lang": "id",
+      "prompts": [
+        {
+          "id": "p1",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 16,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"scene.create\",\"args\":{\"type\":\"box\"}}]}"
+        },
+        {
+          "id": "p2",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 20,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"avatar.pose\",\"args\":{\"side\":\"right\",\"angle\":75"
+        },
+        {
+          "id": "p3",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 24,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"avatar.pose\",\"args\":{\"side\":\"r"
+        },
+        {
+          "id": "p4",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 12,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"anim.procedural\",\"args\":{\"kind\":\"walk\",\"on\":true}}]}"
+        },
+        {
+          "id": "p5",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 20,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"material.set\",\"args\":{\"color\":\"#e04b5a\"}}]}"
+        },
+        {
+          "id": "p6",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 16,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"avatar.expression\",\"args\":{\"preset\":\"happy\"}}]}"
+        },
+        {
+          "id": "p7",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 12,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"scene.create\",\"args\":{\"type\":\"box\"}}]}"
+        },
+        {
+          "id": "p8",
+          "hit": false,
+          "jsonOk": false,
+          "thinkTokens": 24,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"avatar.pose\",\"args\":{}]}"
+        },
+        {
+          "id": "p9",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 20,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"scene.list\",\"args\":{}}]}"
+        },
+        {
+          "id": "p10",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 20,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah</think>\n{\"calls\":[{\"name\":\"anim.procedural\",\"args\":{\"kind\":\"walk\",\"on\":tr"
+        }
+      ],
+      "pass": 9,
+      "jsonOk": 9,
+      "avgThink": 18,
+      "passRate": 0.9,
+      "jsonRate": 0.9
+    },
+    {
+      "mode": "light",
+      "lang": "id",
+      "prompts": [
+        {
+          "id": "p1",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 96,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p2",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 92,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p3",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 100,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p4",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 72,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p5",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 76,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p6",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 80,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p7",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 76,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p8",
+          "hit": false,
+          "jsonOk": false,
+          "thinkTokens": 52,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p9",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 92,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p10",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 60,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        }
+      ],
+      "pass": 9,
+      "jsonOk": 9,
+      "avgThink": 80,
+      "passRate": 0.9,
+      "jsonRate": 0.9
+    },
+    {
+      "mode": "full",
+      "lang": "id",
+      "prompts": [
+        {
+          "id": "p1",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p2",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p3",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p4",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p5",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p6",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p7",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p8",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p9",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        },
+        {
+          "id": "p10",
+          "hit": true,
+          "jsonOk": true,
+          "thinkTokens": 128,
+          "sample": "<think>rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana langkah rencana l"
+        }
+      ],
+      "pass": 10,
+      "jsonOk": 10,
+      "avgThink": 128,
+      "passRate": 1,
+      "jsonRate": 1
+    }
+  ],
+  "verdict": {
+    "fullNotWorseThanOff": true,
+    "lightOrFullImproved": true
+  },
+  "note": "HARNESS: menguji pipa ukur & pengaruh template, BUKAN kualitas model. Jalankan dengan VTF_MODEL_PATH untuk angka nyata."
+}
