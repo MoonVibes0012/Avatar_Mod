@@ -196,6 +196,21 @@ enum ThinkMode {
 const OPEN: &str = "<think>";
 const CLOSE: &str = "</think>";
 
+/// Panjang ekor `buf` yang mungkin merupakan awal `OPEN` (0 bila tidak ada).
+/// Dipakai mode `Outside` supaya tag yang terbelah antar token tidak lolos ke
+/// jawaban, tanpa menahan teks biasa.
+fn open_prefix_len(buf: &str) -> usize {
+    let max = OPEN.len().saturating_sub(1).min(buf.len());
+    for n in (1..=max).rev() {
+        if let Some(tail) = buf.get(buf.len() - n..) {
+            if OPEN.starts_with(tail) {
+                return n;
+            }
+        }
+    }
+    0
+}
+
 impl ThinkSplitter {
     pub fn new() -> Self {
         Self::default()
@@ -229,7 +244,9 @@ impl ThinkSplitter {
                     if let Some(i) = self.buf.find(CLOSE) {
                         let inner: String = self.buf.drain(..i + CLOSE.len()).collect();
                         let text = inner[..inner.len() - CLOSE.len()].to_string();
-                        if !text.is_empty() {
+                        // Blok kosong atau hanya spasi (`<think>\n\n</think>`)
+                        // tidak menambah apa pun ke panel.
+                        if !text.trim().is_empty() {
                             self.thought.push_str(&text);
                             out.push(Segment::Thought(text));
                         }
@@ -253,9 +270,42 @@ impl ThinkSplitter {
                     if self.buf.is_empty() {
                         break;
                     }
-                    let text = std::mem::take(&mut self.buf);
-                    self.answer.push_str(&text);
-                    out.push(Segment::Answer(text));
+                    // Model distill (Qwen3.5-4B-DeepSeek) sering mengirim DUA
+                    // blok: `<think>\n\n</think>` kosong lalu `<think>isi</think>`.
+                    // Setelah blok pertama ditutup kita berada di `Outside`,
+                    // jadi tanpa cabang ini blok kedua bocor ke jawaban dan
+                    // panel "Proses Berpikir" tampil kosong (BH-87).
+                    if let Some(i) = self.buf.find(OPEN) {
+                        if i > 0 {
+                            let text: String = self.buf.drain(..i).collect();
+                            // Spasi di antara dua blok pikir bukan jawaban.
+                            if !text.trim().is_empty() {
+                                self.answer.push_str(&text);
+                                out.push(Segment::Answer(text));
+                            }
+                        }
+                        self.buf.drain(..OPEN.len());
+                        self.mode = ThinkMode::Inside;
+                        continue;
+                    }
+                    // Tahan hanya bila ekor buffer benar-benar bisa menjadi awal
+                    // tag (`<`, `<t`, `<th`, …). Tanpa syarat ini jawaban biasa
+                    // tertunda 6 karakter tanpa alasan.
+                    let keep = open_prefix_len(&self.buf);
+                    if self.buf.len() > keep {
+                        let cut = floor_char_boundary(&self.buf, self.buf.len() - keep);
+                        let text: String = self.buf.drain(..cut).collect();
+                        // Spasi tepat setelah `</think>` bukan bagian jawaban.
+                        let text = if self.answer.is_empty() {
+                            text.trim_start().to_string()
+                        } else {
+                            text
+                        };
+                        if !text.is_empty() {
+                            self.answer.push_str(&text);
+                            out.push(Segment::Answer(text));
+                        }
+                    }
                     break;
                 }
             }
@@ -363,6 +413,47 @@ mod tests {
         let segs = sp.flush();
         assert!(segs[0].is_thought());
         assert!(sp.thought.contains("masih mikir"));
+    }
+
+    #[test]
+    fn second_think_block_after_empty_one_is_still_thought() {
+        // Bentuk keluaran nyata p06 (Qwen3.5-4B-DeepSeek-Distill, T=0.2):
+        // <think>\n\n</think>\n<think>1) Pahami …</think>\n{"name":…}
+        let mut sp = ThinkSplitter::new();
+        let mut segs = Vec::new();
+        for piece in [
+            "<think>", "\n\n", "</think>", "\n", "<think>", "rencana: ", "satu tool",
+            "</think>", "\n", "{\"name\":\"anim.procedural\"}",
+        ] {
+            segs.extend(sp.push(piece));
+        }
+        segs.extend(sp.flush());
+        assert_eq!(sp.thought, "rencana: satu tool");
+        assert_eq!(sp.answer, "{\"name\":\"anim.procedural\"}");
+        assert!(segs.iter().any(|s| s.is_thought()), "blok kedua harus jadi Thought");
+    }
+
+    #[test]
+    fn open_tag_split_after_answer_is_still_detected() {
+        // Tag pembuka kedua terbelah antar potongan, tepat setelah jawaban awal.
+        let mut sp = ThinkSplitter::new();
+        sp.push("<think>a</think>");
+        sp.push("Halo<thi");
+        sp.push("nk>lagi</think>!");
+        sp.flush();
+        assert_eq!(sp.thought, "alagi");
+        assert_eq!(sp.answer, "Halo!");
+    }
+
+    #[test]
+    fn literal_think_tag_in_long_answer_keeps_short_holdback() {
+        // Ekor yang bukan tag harus tetap keluar (tidak hilang) saat flush.
+        let mut sp = ThinkSplitter::new();
+        let mut segs = sp.push("jawaban panjang tanpa tag apa pun");
+        segs.extend(sp.flush());
+        let joined: String = segs.iter().map(|s| s.text()).collect();
+        assert_eq!(joined, "jawaban panjang tanpa tag apa pun");
+        assert!(sp.thought.is_empty());
     }
 
     #[test]
