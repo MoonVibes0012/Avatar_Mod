@@ -203,8 +203,18 @@ for f in "${FILES[@]}"; do
         elif [ "${llamas:-0}" -gt 0 ]; then
             bad "hanya $llamas simbol llama_/ggml_ (C=$c_llamas) — backend LLM kemungkinan stub/terpotong"
         else
-            if printf '%s\n' "$dyn" | grep -q 'Java_com_onisonge_vtuberforge.*LLM'; then
-                bad "0 simbol llama_/ggml_ padahal ini .so LLM — stub ikut terpaket"
+            # BH-73: .so rilis di-strip (tidak ada symtab), jadi nm buta
+            # meski llama.cpp benar-benar tertaut. Bukti ketiga: string statis
+            # khas ggml/llama (pesan assert, nama backend) yang hanya bisa
+            # berasal dari objek C++ yang ikut ditautkan.
+            ggml_str="$(strings -a "$f" 2>/dev/null | grep -Ec 'ggml_backend|llama_model_load|GGUF V3|ggml_abort|llama_sampler' || true)"
+            # Nama method JNI: ..._LocalLlmBridge_nativeRequest (bukan "LLM").
+            if printf '%s\n' "$dyn" | grep -qE 'Java_com_onisonge_vtuberforge.*[Ll][Ll]m'; then
+                if [ "${ggml_str:-0}" -ge 5 ]; then
+                    ok "backend llama.cpp terdeteksi lewat string ($ggml_str penanda ggml/llama; simbol di-strip)"
+                else
+                    bad "0 simbol llama_/ggml_ dan hanya $ggml_str penanda string — backend LLM kemungkinan stub"
+                fi
             else
                 warn "0 simbol llama_/ggml_ — pastikan ini bukan libvtf_llm.so"
             fi
