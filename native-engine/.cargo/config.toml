@@ -3,11 +3,21 @@
 # ============================================================================
 # Android 64-bit: NEON + fp-armv8 selalu tersedia (ARMv8-A mewajibkannya).
 # `-C target-cpu=generic` membuat rustc tidak memakai instruksi host.
+#
+# CATATAN libc++ (BH-68): build.rs menautkan `dylib=c++`, dan crate `cc`
+# menambahkan `c++_shared` untuk shim C++ llama.cpp. Tanpa penanganan khusus
+# .so hasilnya punya NEEDED `libc++_shared.so` yang TIDAK ikut masuk APK →
+# `dlopen failed: library "libc++_shared.so" not found`.
+# Dua lapis pertahanan:
+#   1. `-static-libstdc++` di bawah  → libc++ ikut ke dalam .so (self-contained)
+#   2. `tools/stage_native_libs.sh`  → menyalin libc++_shared.so NDK ke jniLibs
+#      bila .so masih menyatakan NEEDED (diverifikasi tools/check_needed_libs.sh)
 [target.aarch64-linux-android]
 rustflags = [
   "-C", "target-feature=+neon,+fp-armv8,+dotprod",
   "-C", "link-arg=-Wl,--gc-sections",
   "-C", "link-arg=-Wl,--exclude-libs,ALL",
+  "-C", "link-arg=-static-libstdc++",
   # Android 15+ memakai halaman 16 KB: LOAD segment wajib p_align >= 0x4000,
   # kalau tidak .so gagal dipetakan di perangkat baru.
   "-C", "link-arg=-Wl,-z,max-page-size=16384",
@@ -20,6 +30,7 @@ rustflags = [
   "-C", "target-cpu=cortex-a53",
   "-C", "target-feature=+neon,+vfp4",
   "-C", "link-arg=-Wl,--gc-sections",
+  "-C", "link-arg=-static-libstdc++",
   "-C", "link-arg=-Wl,-z,max-page-size=16384",
 ]
 
