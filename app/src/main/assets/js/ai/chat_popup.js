@@ -78,6 +78,8 @@
             '  <div class="vtf-chat-avatar">AI</div>',
             '  <div class="vtf-chat-title"><b>Forge AI</b><small id="vtfAiEngine">lokal, offline</small></div>',
             '  <button type="button" class="vtf-think-btn" id="vtfThinkBtn" data-tip="Mode berpikir: Off, Auto, Always" aria-label="Mode berpikir"><span class="k">Think</span><span class="v" id="vtfThinkVal">Auto</span></button>',
+            '  <button type="button" class="vtf-chat-btn vtf-vision-hdr" data-vision-pick="header" data-tip="Upload gambar untuk dianalisis (Forced Vision)" aria-label="Upload gambar">' +
+            '    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg></button>',
             '  <button type="button" class="vtf-chat-btn" data-act="min" data-tip="Perkecil jendela chat" aria-label="Perkecil">' +
             '    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>',
             '  <button type="button" class="vtf-chat-btn" data-act="clear" data-tip="Bersihkan riwayat chat" aria-label="Bersihkan">' +
@@ -94,9 +96,17 @@
             '  <button type="button" class="vtf-chip" data-q="ekspor obj">Ekspor</button>',
             '</div>',
             '<div class="vtf-chat-foot">',
-            '  <textarea class="vtf-chat-input" id="vtfChatInput" rows="1" placeholder="Perintah… mis. buat 3 box biru"></textarea>',
-            '  <button type="button" class="vtf-chat-send" id="vtfChatSend" data-tip="Kirim perintah" aria-label="Kirim">' +
-            '    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></button>',
+            '  <div id="vtfVisionPreview" class="vtf-vp" hidden></div>',
+            '  <div class="vtf-foot-bar">',
+            '    <button type="button" class="vtf-upload-btn" data-vision-pick="input" data-tip="Upload gambar (SAF: JPG/PNG/WEBP)" aria-label="Upload gambar">',
+            '      <span aria-hidden="true">📷</span><span class="lb">Upload</span></button>',
+            '    <textarea class="vtf-chat-input" id="vtfChatInput" rows="1" placeholder="Perintah… mis. buat 3 box biru"></textarea>',
+            '    <button type="button" class="vtf-chat-send" id="vtfChatSend" data-tip="Kirim perintah" aria-label="Kirim">' +
+            '      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></button>',
+            '  </div>',
+            '  <div class="vtf-foot-meta">',
+            '    <span class="vtf-vbadge" data-vision-badge="1" data-mode="auto" role="status">Vision: Auto</span>',
+            '  </div>',
             '</div>',
             '<div class="vtf-resize" data-resize="1" aria-hidden="true"></div>'
         ].join('');
@@ -121,6 +131,7 @@
         applyGeom();
         bindThinking();
         applyLanguage();
+        paintVisionBadge();
         seed();
     }
 
@@ -148,6 +159,30 @@
         return d;
     }
     function addBot(t) { return addMsg('bot', t); }
+
+    /**
+     * Bubble AI + penanda Force Distill. Badge hanya muncul saat mode aktif
+     * (light/full), supaya pengguna tahu kenapa jawabannya lebih panjang.
+     */
+    function addBotRich(t, meta) {
+        var el = addBot(t);
+        var m = meta || {};
+        var mode = m.distill;
+        if (mode === 'light' || mode === 'full') {
+            var b = document.createElement('span');
+            b.className = 'vtf-dbadge';
+            b.setAttribute('data-distill', mode);
+            b.textContent = '🧠 Distill ' + (mode === 'full' ? 'Full' : 'Light');
+            el.insertBefore(b, el.firstChild);
+        }
+        if (m.distillFallback) {
+            var n = document.createElement('small');
+            n.className = 'vtf-dfallback';
+            n.textContent = 'Distill fallback: normal thinking';
+            el.appendChild(n);
+        }
+        return el;
+    }
     function addUser(t) { return addMsg('user', t); }
     function addSys(t) { return addMsg('sys', t); }
 
@@ -286,14 +321,82 @@
 
     var lastStepText = '';
 
+    // ------------------------------------------------------------ vision UI
+    // Forced Vision: gambar dianalisis di perangkat (js/ai/vision_upload.js),
+    // metriknya ikut dikirim ke chat sebagai konteks. Panel analisis hanya
+    // ditampilkan pada mode Forced — model native tidak butuh metrik kanvas.
+
+    var analyzingEl = null;
+    function showAnalyzing(on, label) {
+        if (on) {
+            if (analyzingEl) { if (label) analyzingEl.querySelector('span.s').textContent = label; return; }
+            analyzingEl = document.createElement('div');
+            analyzingEl.className = 'vtf-analyzing';
+            analyzingEl.innerHTML = '<i class="vtf-spin" aria-hidden="true"></i><span class="s">' +
+                (label || 'Menganalisis gambar…') + '</span>';
+            logEl.appendChild(analyzingEl);
+            scrollDown();
+        } else if (analyzingEl) {
+            analyzingEl.remove();
+            analyzingEl = null;
+        }
+    }
+
+    function paintVisionBadge() {
+        if (window.VtfVisionUpload) window.VtfVisionUpload.paintBadge();
+    }
+
+    function visionState() {
+        return (window.VtfVisionUpload && typeof window.VtfVisionUpload.state === 'function')
+            ? window.VtfVisionUpload.state() : null;
+    }
+
+    function visionModeEffective() {
+        if (!window.VtfVisionUpload) return 'auto';
+        try { return window.VtfVisionUpload.effectiveMode(); } catch (e) { return 'auto'; }
+    }
+
+    /** Tempel thumbnail ke bubble pengguna + panel analisis bila mode Forced. */
+    function decorateUserBubble(bubble, img) {
+        if (!bubble || !img || !img.hasImage) return null;
+        var srcUrl = img.dataUrl || img.objectUrl;
+        if (srcUrl) {
+            var thumb = document.createElement('img');
+            thumb.className = 'vtf-msg-img';
+            thumb.src = srcUrl;
+            thumb.alt = 'Gambar dikirim: ' + (img.name || 'gambar');
+            thumb.width = 96; thumb.height = 96;
+            bubble.appendChild(thumb);
+        }
+        var mode = visionModeEffective();
+        if (mode !== 'forced' || !img.features) return null;
+        var panel = window.VtfVisionUpload.panelHtml(img.features);
+        if (!panel) return null;
+        var holder = document.createElement('div');
+        holder.innerHTML = panel;
+        var node = holder.firstElementChild;
+        bubble.insertAdjacentElement('afterend', node);
+        scrollDown();
+        return node;
+    }
+
     async function send(text) {
+        var img = visionState();
+        var hasImg = !!(img && img.hasImage);
         var msg = (text === undefined ? (inputEl ? inputEl.value : '') : text).trim();
-        if (!msg || busy) return;
+        if (!msg && !hasImg) return;
+        if (busy) return;
+        if (!msg && hasImg) msg = 'Analisis gambar ini dan beri saran perbaikan.';
         busy = true;
         if (sendBtn) sendBtn.disabled = true;
-        if (inputEl) { inputEl.value = ''; inputEl.style.height = '36px'; }
-        addUser(msg);
-        showTyping(true);
+        if (inputEl) { inputEl.value = ''; inputEl.style.height = '36px'; inputEl.disabled = true; }
+        var bubble = addUser(msg);
+        if (hasImg) {
+            decorateUserBubble(bubble, img);
+            showAnalyzing(true, 'Menganalisis gambar…');
+        } else {
+            showTyping(true);
+        }
 
         try {
             if (!window.VtfLocalAi) throw new Error('Mesin AI belum dimuat.');
@@ -304,20 +407,26 @@
                 showTyping(false);
                 lastStepText = step.text || '';
                 addTool(step);
-                showTyping(true);
-            });
+                if (!hasImg) showTyping(true);
+            }, hasImg ? { image: img.features, imageName: img.name } : undefined);
             showTyping(false);
-            if (res.reply && res.reply.trim() !== lastStepText.trim()) addBot(res.reply);
+            showAnalyzing(false);
+            if (res.reply && res.reply.trim() !== lastStepText.trim()) addBotRich(res.reply, res.thinkMeta);
             // Transparansi: bila model berpikir, tampilkan panelnya (tertutup).
             if (res.think) addThink(res.think, res.thinkMeta);
+            // Panel analisis sudah ditempel saat bubble dibuat; kalau mode
+            // berubah setelah kirim, tempel sekarang supaya tidak hilang.
+            if (hasImg && !logEl.querySelector('[data-vision-panel]')) decorateUserBubble(bubble, img);
+            if (window.VtfVisionUpload) window.VtfVisionUpload.reset();
         } catch (err) {
             showTyping(false);
+            showAnalyzing(false);
             addBot('⚠ ' + (err.message || err));
         } finally {
             busy = false;
             if (sendBtn) sendBtn.disabled = false;
             showTyping(false);
-            if (inputEl && !isMobile()) inputEl.focus();
+            if (inputEl) { inputEl.disabled = false; if (!isMobile()) inputEl.focus(); }
         }
     }
 
@@ -461,7 +570,10 @@
         applyLanguage: applyLanguage, setLanguage: setLanguage,
         language: currentLang, thinkMode: currentThinkMode,
         // Dipakai local_ai saat model mengirim blok <think>, dan oleh test UI.
-        renderThink: addThink
+        renderThink: addThink,
+        renderBot: addBotRich,
+        // Forced Vision (js/ai/vision_upload.js) memakai shell chat ini.
+        visionMode: visionModeEffective,
     };
 
     window.addEventListener('resize', function () { if (root && !root.classList.contains('vtf-hidden')) applyGeom(); });

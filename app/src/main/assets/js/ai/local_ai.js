@@ -376,13 +376,33 @@
      * ThinkingEngine (opsional) → Guardrails (repair, loop, breaker).
      * @returns {Promise<{calls:Array, reply:string, think:string, meta:object}|null>}
      */
-    async function askLlm(text) {
+    async function askLlm(text, opts) {
         if (!window.VtfToolCall) return null;
         if (breaker && breaker.isOpen()) return null;
 
         var prefs = guardPrefs();
         var tools = toolsForAi();
         var modelInfo = { name: currentModelName(), tools: undefined };
+        var distill = window.VtfDistill || null;
+        var distillUsed = false;
+        var distillFellBack = false;
+
+        // Force Distill: sisipkan template pola DeepSeek ke system prompt.
+        // Mode off → hook tetap ada tapi tidak mengubah apa pun, kecuali
+        // retry (fallback) diizinkan dan percobaan sebelumnya gagal.
+        function systemHook(system, info) {
+            if (!distill) return system;
+            var use = distill.shouldUse(text, { failed: info.attempt > 0 });
+            if (!use) return system;
+            distillUsed = true;
+            if (info.attempt > 0 && distill.mode() === 'off') distillFellBack = true;
+            return distill.applySystem(system, {
+                mode: distill.mode() === 'off' ? 'light' : distill.mode(),
+                lang: distill.language(),
+                withSeeds: distill.withSeeds({ mode: distill.mode() })
+            });
+        }
+
         var res = await window.VtfToolCall.execute({
             prompt: text,
             tools: tools,
@@ -392,6 +412,7 @@
             maxRetry: prefs.strict ? (prefs.maxRetry == null ? 2 : prefs.maxRetry) : 0,
             model: modelInfo,
             generate: generate,
+            systemHook: systemHook,
             nluFallback: function (t) { return plan(t); }
         });
 
@@ -406,7 +427,9 @@
                     attempts: (res.attempts || []).length,
                     repaired: res.repaired,
                     thinkMode: prefs.thinking,
-                    level: res.mode === 'nlu' ? 'NLU' : 'LLM'
+                    level: res.mode === 'nlu' ? 'NLU' : 'LLM',
+                    distill: distillUsed ? distill.mode() : 'off',
+                    distillFallback: distillFellBack
                 }
             };
         }
@@ -419,6 +442,75 @@
             }
         }
         return null;
+    }
+
+    /**
+     * Forced Vision: pertanyaan + metrik gambar (bukan piksel) dikirim ke model.
+     * Dipakai chat popup saat pengguna mengirim gambar.
+     * @param {string} question
+     * @param {object} features hasil VtfVision.analyze
+     * @param {object} [opts]
+     */
+    async function chatWithImage(question, features, opts) {
+        var o = opts || {};
+        var steps = [];
+        var V = window.VtfVision;
+        if (!V) return { reply: '⚠ Modul vision belum dimuat.', steps: [], vision: null };
+        var mode = 'forced';
+        try {
+            if (window.VtfVisionUpload) mode = window.VtfVisionUpload.effectiveMode();
+        } catch (e) {}
+        var vres = { mode: mode, features: features, reply: '', skill: null };
+
+        // Model multimodal: serahkan ke lapisan native kalau tersedia.
+        if (mode === 'native' && typeof window.VtfNativeVision === 'function') {
+            try {
+                var nv = await window.VtfNativeVision({ image: features, question: question });
+                if (nv && nv.reply) {
+                    return { reply: String(nv.reply), steps: steps, vision: { mode: 'native', features: features } };
+                }
+            } catch (e) { /* jatuh ke forced */ }
+            mode = 'forced';
+            vres.mode = 'forced';
+        }
+
+        var skillsBlock = (window.VtfSkills && window.VtfSkills.promptBlock) ? window.VtfSkills.promptBlock(12) : '';
+        var prompt = V.buildPrompt(question, features, null, skillsBlock);
+
+        if (provider === 'nlu' || !window.VtfLlm || !window.VtfLlm.available()) {
+            // Tanpa model: laporkan metrik apa adanya (jujur, bukan mengarang).
+            var desc = V.describe(features, null);
+            return {
+                reply: 'Saya belum memuat model .gguf, jadi saya laporkan hasil ukur kanvas:\n\n' + desc +
+                    '\n\nImpor model di Pengaturan → AI Lokal untuk analisis bahasa alami.',
+                steps: steps,
+                vision: vres
+            };
+        }
+
+        var gen = await generate({ system: '', prompt: prompt, max_tokens: 256, temperature: 0.3 });
+        if (!gen || !gen.ok) {
+            return {
+                reply: '⚠ Model gagal menjawab (' + ((gen && gen.error) || 'tidak diketahui') + ').\n\n' + V.describe(features, null),
+                steps: steps,
+                vision: vres
+            };
+        }
+        var parsed = V.parseReply(gen.text);
+        vres.reply = parsed.reply;
+        vres.skill = parsed.skill;
+        var reply = parsed.reply || 'Gambar sudah dianalisis.';
+        if (parsed.skill) {
+            try {
+                var out = await window.VtfMcp.callTool(parsed.skill, parsed.args || {});
+                var txt = (out && out.content && out.content[0] && out.content[0].text) || '';
+                steps.push({ name: parsed.skill, text: txt, error: !!(out && out.isError) });
+                reply += '\n\n✓ ' + txt;
+            } catch (e) {
+                steps.push({ name: parsed.skill, text: String(e.message || e), error: true });
+            }
+        }
+        return { reply: reply, steps: steps, vision: vres };
     }
 
     function currentModelName() {
@@ -439,10 +531,18 @@
      * @param {string} text
      * @param {(step:object)=>void} onStep dipanggil untuk tiap tool selesai
      */
-    async function chat(text, onStep) {
+    async function chat(text, onStep, opts) {
         var clean = String(text || '').trim();
         if (!clean) return { reply: 'Tulis perintah dulu, misalnya "buat avatar dasar".', steps: [] };
         history.push({ role: 'user', text: clean });
+
+        // 0) Gambar dilampirkan → jalur vision (tidak menebak tool dulu).
+        if (opts && opts.image) {
+            var vr = await chatWithImage(clean, opts.image, opts);
+            (vr.steps || []).forEach(function (s) { if (onStep) onStep(s); });
+            history.push({ role: 'assistant', text: vr.reply });
+            return { reply: vr.reply, steps: vr.steps || [], think: '', thinkMeta: null, vision: vr.vision };
+        }
 
         var steps = [];
         var replyText = '';
@@ -511,6 +611,7 @@
 
     window.VtfLocalAi = {
         chat: chat,
+        chatWithImage: chatWithImage,
         plan: plan,
         provider: function () { return provider; },
         providerLabel: function () {

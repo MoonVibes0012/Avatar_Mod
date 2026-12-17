@@ -1357,6 +1357,137 @@
             (r.sameDominant ? 'sama' : 'berbeda'), r);
     });
 
+    tool('vision.upload', {
+        title: 'Analisis gambar dari data URI', group: 'vision', readOnly: true,
+        description: 'Menerima gambar (data URI base64 atau elemen <img>) dan menjalankan pipeline Forced Vision: resolusi, 5 warna dominan, grid 3×3, tone. Jalur UI tetap tombol 📷; tool ini untuk model .gguf.',
+        inputSchema: {
+            type: 'object',
+            properties: { dataUrl: { type: 'string' }, selector: { type: 'string' }, maxColors: { type: 'integer' } }
+        }
+    }, async function (a) {
+        var v = vision();
+        if (!v) return fail('Vision agent belum dimuat.');
+        var img = null;
+        if (a.dataUrl) {
+            if (!/^data:image\//.test(a.dataUrl)) return fail('dataUrl harus data:image/...');
+            img = await new Promise(function (resolve, reject) {
+                var el = new Image();
+                el.onload = function () { resolve(el); };
+                el.onerror = function () { reject(new Error('gambar tidak bisa dibaca')); };
+                el.src = a.dataUrl;
+            }).catch(function (e) { return { error: String(e && e.message || e) }; });
+            if (img && img.error) return fail(img.error);
+        } else if (a.selector) {
+            img = document.querySelector(a.selector);
+            if (!img) return fail('Elemen ' + a.selector + ' tidak ditemukan.');
+        } else {
+            return fail('Sebutkan dataUrl atau selector.');
+        }
+        var info = v.analyze(img);
+        var n = Math.max(1, Number(a.maxColors) || 5);
+        var colors = (info.dominant || []).slice(0, n);
+        return ok(v.describe ? v.describe(info, n) : (info.width + '×' + info.height), {
+            width: info.width, height: info.height, aspect: info.aspect,
+            dominant: colors, grid: info.grid || null, tone: info.tone
+        });
+    });
+
+    tool('vision.setMode', {
+        title: 'Atur mode Vision', group: 'vision',
+        description: 'Mengubah mode Vision (native/forced/auto) dan menyegarkan badge di UI.',
+        inputSchema: {
+            type: 'object',
+            properties: { mode: { type: 'string', enum: ['native', 'forced', 'auto'] } },
+            required: ['mode']
+        }
+    }, function (a) {
+        var U = window.VtfVisionUpload;
+        if (!U || typeof U.setMode !== 'function') return fail('Modul unggah gambar belum dimuat.');
+        if (['native', 'forced', 'auto'].indexOf(a.mode) < 0) return fail('mode harus native/forced/auto');
+        U.setMode(a.mode);
+        return ok('Mode Vision: ' + a.mode, { mode: U.readMode() });
+    });
+
+    /* --- Force Distill DeepSeek (🧠) ----------------------------------- */
+
+    function distill() {
+        return (window.VtfDistill && typeof window.VtfDistill.status === 'function') ? window.VtfDistill : null;
+    }
+
+    tool('distill.setMode', {
+        title: 'Atur Force Distill', group: 'distill',
+        description: 'Mengubah mode Force Distill (off/light/full). UI toggle di panel AI Settings ikut berubah.',
+        inputSchema: {
+            type: 'object',
+            properties: { mode: { type: 'string', enum: ['off', 'light', 'full'] } },
+            required: ['mode']
+        }
+    }, function (a) {
+        var D = distill();
+        if (!D) return fail('Distill engine belum dimuat.');
+        if (['off', 'light', 'full'].indexOf(a.mode) < 0) return fail('mode harus off/light/full');
+        D.setMode(a.mode);
+        if (typeof D.paint === 'function') D.paint();
+        document.dispatchEvent(new CustomEvent('vtf:distill-mode', { detail: { mode: a.mode } }));
+        return ok('Distill: ' + a.mode, D.status());
+    });
+
+    tool('distill.setLanguage', {
+        title: 'Bahasa thinking Distill', group: 'distill',
+        description: 'Menyamakan bahasa template Distill + Thinking Language (en/id) dan menyimpannya.',
+        inputSchema: {
+            type: 'object',
+            properties: { lang: { type: 'string', enum: ['en', 'id'] } },
+            required: ['lang']
+        }
+    }, function (a) {
+        var D = distill();
+        if (!D) return fail('Distill engine belum dimuat.');
+        D.setLanguage(a.lang === 'en' ? 'en' : 'id');
+        document.dispatchEvent(new CustomEvent('vtf:distill-lang', { detail: { lang: a.lang } }));
+        return ok('Bahasa thinking: ' + (a.lang === 'en' ? 'English' : 'Indonesia'), D.status());
+    });
+
+    tool('distill.status', {
+        title: 'Status Force Distill', group: 'distill', readOnly: true,
+        description: 'Mengembalikan {mode, language, seeds, minThinkingTokens}.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var D = distill();
+        if (!D) return fail('Distill engine belum dimuat.');
+        var st = D.status();
+        return ok('Distill ' + st.mode + ' · ' + st.language + ' · ' + st.seeds + ' few-shot', st);
+    });
+
+    tool('distill.patterns', {
+        title: 'Pola Distill', group: 'distill', readOnly: true,
+        description: 'Ringkasan pola penalaran DeepSeek-Distill yang dipakai template.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var D = distill();
+        if (!D) return fail('Distill engine belum dimuat.');
+        var ptn = D.patterns();
+        return ok(ptn.heading + ' — ' + (ptn.phases || []).join(' → '), ptn);
+    });
+
+    tool('distill.collectTraces', {
+        title: 'Kumpulkan trace Distill', group: 'distill',
+        description: 'Menjalankan probe ke model aktif dan mengumpulkan <think> trace (debug).',
+        inputSchema: {
+            type: 'object',
+            properties: { count: { type: 'integer' }, lang: { type: 'string', enum: ['en', 'id'] } }
+        }
+    }, async function (a) {
+        var D = distill();
+        if (!D || typeof D.collectTraces !== 'function') return fail('Distill engine belum dimuat.');
+        var gen = window.VtfLocalAi && typeof window.VtfLocalAi.generate === 'function'
+            ? function (p) { return window.VtfLocalAi.generate(p); }
+            : null;
+        if (!gen) return fail('Model lokal tidak aktif — buka panel AI Lokal dulu.');
+        var traces = await D.collectTraces({ count: Math.max(1, Number(a.count) || 10), lang: a.lang, generate: gen });
+        return ok(traces.length + ' trace terkumpul', { count: traces.length, traces: traces.slice(0, 3) });
+    });
+
     // ------------------------------------------------ resources & prompts
 
     resources['scene://graph'] = {

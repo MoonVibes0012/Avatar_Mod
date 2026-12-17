@@ -347,6 +347,15 @@
                 else system += '\nPERCOBAAN ULANG: keluarkan tool call dalam format yang benar, tanpa penjelasan.';
                 if (thinkMode !== 'off' && TH) system = TH.buildSystem(system, { mode: 'always', budget: thinkBudget, json: true });
             }
+            // Hook eksternal (Force Distill DeepSeek, js/ai/distill_engine.js).
+            // Dipanggil setiap percobaan supaya retry bisa memakai template yang
+            // lebih tegas; kalau hook error, prompt lama tetap dipakai.
+            if (typeof params.systemHook === 'function') {
+                try {
+                    var hooked = params.systemHook(system, { attempt: attempt, mode: mode, thinkMode: thinkMode });
+                    if (hooked && typeof hooked === 'string') system = hooked;
+                } catch (e) { /* biarkan system apa adanya */ }
+            }
             var body = { system: system, prompt: params.prompt, grammar: grammar || undefined, attempt: attempt };
             var out;
             try {
