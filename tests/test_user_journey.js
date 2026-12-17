@@ -29,7 +29,31 @@ const INSPECTOR_SECTIONS = [
 
 const MENU_FEATURES = ['Alat & Proyek', 'Riwayat & Autosave', 'Ekspor, Impor, Cadangan', 'Diagnostik', 'Tampilan'];
 
-const AI_SECTIONS = ['Model', 'Performa LLM', 'Paksa Tool Call', 'Guardrails'];
+const AI_SECTIONS = ['Model', 'Performa LLM', 'Force Distill DeepSeek', 'Paksa Tool Call', 'Vision (Foto)', 'Guardrails'];
+
+
+/** BMP 24-bit kecil: cukup untuk menguji jalur decode → canvas → analyze. */
+function bmpSolid(w, h, r, g, b) {
+    const rowSize = Math.ceil((w * 3) / 4) * 4;
+    const dataSize = rowSize * h;
+    const buf = Buffer.alloc(54 + dataSize);
+    buf.write('BM', 0, 'ascii');
+    buf.writeUInt32LE(54 + dataSize, 2);
+    buf.writeUInt32LE(54, 10);
+    buf.writeUInt32LE(40, 14);
+    buf.writeInt32LE(w, 18);
+    buf.writeInt32LE(h, 22);
+    buf.writeUInt16LE(1, 26);
+    buf.writeUInt16LE(24, 28);
+    buf.writeUInt32LE(dataSize, 34);
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            const o = 54 + y * rowSize + x * 3;
+            buf[o] = b; buf[o + 1] = g; buf[o + 2] = r;
+        }
+    }
+    return buf;
+}
 
 function report(pass, vp, surface, msg) {
     console.log((pass ? 'OK   ' : 'FAIL ') + vp + ' / ' + surface.padEnd(14) + ' ' + msg);
@@ -159,7 +183,7 @@ async function checkViewport(browser, vp, outDir) {
             bodyScrollable: body ? body.scrollHeight > body.clientHeight : false,
             bodyOverflowX: body ? body.scrollWidth - body.clientWidth : 0,
             missing: wanted.filter((w) => text.indexOf(w) === -1),
-            hasLang: text.indexOf('Bahasa jawaban') > -1,
+            hasLang: text.indexOf('Bahasa berpikir') > -1,
             hasIndo: text.indexOf('Indonesia') > -1,
             hasEng: text.indexOf('English') > -1
         };
@@ -179,7 +203,7 @@ async function checkViewport(browser, vp, outDir) {
             report(false, vp.name, 'ai-lokal', bad.join('; '));
         } else {
             report(true, vp.name, 'ai-lokal', 'kartu ' + ai.card.w + 'x' + ai.card.h +
-                ', isi bisa digulir, 4 section + pemilih bahasa');
+                ', isi bisa digulir, 6 section + pemilih bahasa');
         }
     }
     await assertClean('ai-lokal');
@@ -199,6 +223,69 @@ async function checkViewport(browser, vp, outDir) {
         report(false, vp.name, 'ai-scroll', JSON.stringify(aiEnd));
     } else {
         report(true, vp.name, 'ai-scroll', 'blok terakhir (Guardrails) terlihat');
+    }
+
+    // ------------------------------ Force Distill di panel AI (FASE 6C)
+    const distill = await page.evaluate(async () => {
+        const D = window.VtfDistill;
+        if (!D) return { ok: false, reason: 'VtfDistill tidak ada' };
+        const sec = document.querySelector('[data-role="distill-sec"]');
+        if (!sec) return { ok: false, reason: 'section distill tidak dirender' };
+        const lightBtn = sec.querySelector('[data-distill-seg="light"]');
+        const fullBtn = sec.querySelector('[data-distill-seg="full"]');
+        const slider = sec.querySelector('input[data-distill="min"]');
+        if (!lightBtn || !fullBtn || !slider) return { ok: false, reason: 'kontrol tidak lengkap' };
+
+        lightBtn.click();
+        await new Promise((r) => setTimeout(r, 60));
+        const lightReadout = sec.querySelector('[data-role="distill-readout"]').textContent;
+        const sliderDisabledLight = slider.disabled;
+
+        fullBtn.click();
+        await new Promise((r) => setTimeout(r, 60));
+        const fullReadout = sec.querySelector('[data-role="distill-readout"]').textContent;
+        const sliderEnabledFull = !slider.disabled;
+
+        const patternsBtn = sec.querySelector('[data-act="distill-patterns"]');
+        if (patternsBtn) patternsBtn.click();
+        await new Promise((r) => setTimeout(r, 120));
+        const modal = document.getElementById('vtfDistillModal');
+        const modalOk = !!modal && (modal.textContent || '').indexOf('Contoh trace') > -1;
+        if (modal) modal.querySelector('[data-close]').click();
+        const modalClosed = !document.getElementById('vtfDistillModal');
+
+        const collectBtn = sec.querySelector('[data-act="distill-collect"]');
+        const hasCollect = !!collectBtn;
+
+        // kembalikan ke Off agar viewport berikutnya netral
+        sec.querySelector('[data-distill-seg="off"]').click();
+        await new Promise((r) => setTimeout(r, 40));
+        const stored = JSON.parse(localStorage.getItem('vtf.distill.v1') || 'null');
+        return {
+            ok: true, lightReadout, fullReadout, sliderDisabledLight, sliderEnabledFull,
+            storedMode: stored && stored.mode, modalOk, modalClosed, hasCollect,
+            sliders: !!sec.querySelector('input[data-distill="min"]'),
+            langText: (sec.querySelector('[data-role="distill-lang"]') || {}).textContent || ''
+        };
+    });
+    const distillBad = [];
+    if (!distill.ok) distillBad.push(distill.reason || 'gagal');
+    else {
+        if (!/Light/.test(distill.lightReadout)) distillBad.push('readout Light salah: ' + distill.lightReadout);
+        if (!/Full/.test(distill.fullReadout)) distillBad.push('readout Full salah: ' + distill.fullReadout);
+        if (!distill.sliderDisabledLight) distillBad.push('slider min thinking aktif di mode Light');
+        if (!distill.sliderEnabledFull) distillBad.push('slider min thinking mati di mode Full');
+        if (distill.storedMode !== 'off') distillBad.push('mode tidak tersimpan (stored=' + distill.storedMode + ')');
+        if (!distill.modalOk) distillBad.push('modal "Lihat pola" tidak berisi contoh trace');
+        if (!distill.modalClosed) distillBad.push('modal tidak bisa ditutup');
+        if (!distill.hasCollect) distillBad.push('tombol "Kumpulkan trace" tidak ada');
+        if (!/Bahasa thinking/.test(distill.langText)) distillBad.push('indikator bahasa thinking tidak ada');
+    }
+    if (distillBad.length) {
+        failures++;
+        report(false, vp.name, 'distill-ui', distillBad.join('; '));
+    } else {
+        report(true, vp.name, 'distill-ui', 'Off/Light/Full + slider + modal pola + tombol trace, bahasa tersinkron');
     }
 
     await page.evaluate(() => {
@@ -273,6 +360,102 @@ async function checkViewport(browser, vp, outDir) {
     } else {
         report(true, vp.name, 'chat-bahasa', 'English aktif, tersimpan di localStorage (lang=' + lang.storedLang + ')');
     }
+
+    // ------------------------------------------- vision upload (FASE 3)
+    // Tiga titik masuk harus ada, dan alur pilih → pratinjau → kirim →
+    // panel analisis harus berjalan tanpa error.
+    const visionLoc = await page.evaluate(() => {
+        const q = (sel) => document.querySelectorAll(sel).length;
+        return {
+            input: q('[data-vision-pick="input"]'),
+            header: q('[data-vision-pick="header"]'),
+            badge: q('[data-vision-badge]'),
+            badgeText: (document.querySelector('[data-vision-badge]') || {}).textContent || '',
+            uploadSize: (() => {
+                const b = document.querySelector('[data-vision-pick="input"]');
+                if (!b) return { w: 0, h: 0 };
+                const r = b.getBoundingClientRect();
+                return { w: Math.round(r.width), h: Math.round(r.height) };
+            })()
+        };
+    });
+    const visBad = [];
+    if (!visionLoc.input) visBad.push('tombol upload di input tidak ada');
+    if (!visionLoc.header) visBad.push('tombol upload di header tidak ada');
+    if (!visionLoc.badge) visBad.push('badge vision tidak ada');
+    if (visionLoc.uploadSize.h < 36) visBad.push('target sentuh upload hanya ' + visionLoc.uploadSize.h + 'px');
+    if (!/Vision:/.test(visionLoc.badgeText)) visBad.push('teks badge aneh: ' + visionLoc.badgeText);
+
+    // pilih gambar solid merah lewat input file (jalur yang sama dengan SAF)
+    let uploadResult = { ok: false };
+    try {
+        await page.setInputFiles('#vtfVisionInput', {
+            name: 'uji-merah.bmp', mimeType: 'image/bmp', buffer: bmpSolid(32, 32, 220, 30, 30)
+        });
+        await page.waitForFunction(() => {
+            const st = window.VtfVisionUpload && window.VtfVisionUpload.state();
+            return st && (st.hasImage || st.error);
+        }, null, { timeout: 8000 });
+        uploadResult = await page.evaluate(() => {
+            const st = window.VtfVisionUpload.state();
+            const prev = document.getElementById('vtfVisionPreview');
+            return {
+                ok: !!st.hasImage,
+                error: st.error,
+                dominant: st.features ? (st.features.dominant || []).map((c) => c.name) : [],
+                previewVisible: !!(prev && !prev.hidden && prev.querySelector('img')),
+                hasClear: !!(prev && prev.querySelector('[data-vision-clear]')),
+                sizeText: prev ? prev.textContent.replace(/\s+/g, ' ').trim().slice(0, 60) : ''
+            };
+        });
+    } catch (e) {
+        visBad.push('upload gagal: ' + (e.message || e));
+    }
+    if (uploadResult.error) visBad.push('error upload: ' + uploadResult.error);
+    if (!uploadResult.ok) visBad.push('state tidak berisi gambar');
+    if (uploadResult.ok && uploadResult.dominant.indexOf('merah') === -1) {
+        visBad.push('warna dominan bukan merah: ' + uploadResult.dominant.join(','));
+    }
+    if (!uploadResult.previewVisible) visBad.push('thumbnail pratinjau tidak muncul');
+    if (!uploadResult.hasClear) visBad.push('tombol batal gambar tidak ada');
+
+    if (visBad.length) {
+        failures++;
+        report(false, vp.name, 'vision-upload', visBad.join('; '));
+    } else {
+        report(true, vp.name, 'vision-upload', '3 titik masuk, pratinjau 64px + batal, dominan merah');
+    }
+
+    // mode forced → badge berubah, lalu kirim → panel analisis muncul
+    const visionSend = await page.evaluate(async () => {
+        if (window.VtfVisionUpload) window.VtfVisionUpload.setMode('forced');
+        const badge = document.querySelector('[data-vision-badge]');
+        const badgeText = badge ? badge.textContent : '';
+        const badgeMode = badge ? badge.getAttribute('data-mode') : '';
+        await window.VtfChat.send('apa warna dominan gambar ini?');
+        const panel = document.querySelector('[data-vision-panel]');
+        const img = document.querySelector('.vtf-msg-img');
+        return {
+            badgeText, badgeMode,
+            panel: !!panel,
+            panelText: panel ? panel.textContent.replace(/\s+/g, ' ').slice(0, 120) : '',
+            bubbleImg: !!img,
+            cleared: !window.VtfVisionUpload.state().hasImage
+        };
+    });
+    const vsBad = [];
+    if (!/Forced/.test(visionSend.badgeText)) vsBad.push('badge tidak berubah ke Forced: ' + visionSend.badgeText);
+    if (!visionSend.panel) vsBad.push('panel "Analisis gambar" tidak muncul di mode Forced');
+    if (!visionSend.bubbleImg) vsBad.push('thumbnail tidak menempel di bubble pengguna');
+    if (!visionSend.cleared) vsBad.push('state gambar tidak dibersihkan setelah kirim');
+    if (vsBad.length) {
+        failures++;
+        report(false, vp.name, 'vision-kirim', vsBad.join('; '));
+    } else {
+        report(true, vp.name, 'vision-kirim', 'badge Forced, panel analisis + thumbnail di bubble');
+    }
+    await shot('05b-vision');
+    await page.evaluate(() => { if (window.VtfVisionUpload) window.VtfVisionUpload.setMode('auto'); });
 
     await assertClean('chat');
     await shot('05-chat');

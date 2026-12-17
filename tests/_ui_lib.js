@@ -11,7 +11,13 @@ const path = require('path');
 const fs = require('fs');
 
 const ROOT = path.join(__dirname, '..');
-const APP = 'file://' + path.join(ROOT, 'app/src/main/assets/app.html');
+/* VTF_ASSETS memaksa uji memakai aset hasil ekstraksi APK rilis
+ * (tools/release_asset_check.js). Ini gerbang anti-regresi BH-67: build dev
+ * lulus bukan bukti, yang diuji harus aset yang benar-benar dikirim. */
+const ASSET_DIR = process.env.VTF_ASSETS
+    ? path.resolve(ROOT, process.env.VTF_ASSETS)
+    : path.join(ROOT, 'app/src/main/assets');
+const APP = 'file://' + path.join(ASSET_DIR, 'app.html');
 
 const VIEWPORTS = [
     { name: '360x640', width: 360, height: 640 },
@@ -26,9 +32,20 @@ const BRIDGES = `
     (function () {
         var models = JSON.stringify({ ok: true, models: [], libs: [] });
         window.VtfLocalLlm = {
-            call: function (json, cb) {
+            /* Kontrak nyata: call(json, id) lalu host memanggil
+               window.VtfLlmHost._resolve(id, jsonString). Versi lama memanggil
+               'cb(...)' sehingga janji request() tidak pernah selesai dan
+               "Kumpulkan trace" menggantung. */
+            call: function (json, id) {
                 setTimeout(function () {
-                    if (cb) { try { cb(JSON.stringify({ ok: true, text: '' })); } catch (e) {} }
+                    var host = window.VtfLlmHost;
+                    if (host && typeof host._resolve === 'function') {
+                        var op = {};
+                        try { op = JSON.parse(json); } catch (e) {}
+                        var payload = { ok: true, text: '', tokens: 0, ms: 1, backend: 'test' };
+                        if (op && op.op === 'info') payload = { ok: true, backend: { backend: 'test' }, session: { loaded: false } };
+                        try { host._resolve(id, JSON.stringify(payload)); } catch (e) {}
+                    }
                 }, 0);
             },
             listModels: function () { return models; },
@@ -181,4 +198,4 @@ function shotDir(sub) {
     return dir;
 }
 
-module.exports = { ROOT, APP, VIEWPORTS, launch, boot, setPanel, measure, scrollPanelToEnd, shotDir };
+module.exports = { ROOT, APP, ASSET_DIR, VIEWPORTS, launch, boot, setPanel, measure, scrollPanelToEnd, shotDir };

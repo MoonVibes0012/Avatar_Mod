@@ -3,14 +3,16 @@
  * bisa di-update di atas versi lama (Android menolak tanda tangan berbeda).
  *
  * Yang diperiksa:
- *   1. sidik jari SHA-256 sertifikat = D7:C9:F2:…:66:14 (dari user_keystore.md)
+ *   1. sidik jari SHA-256 sertifikat = docs/security/release_cert.sha256
  *   2. alias `vtuberforge` ada dan bertipe PrivateKeyEntry
  *   3. hanya satu entri (tidak ada kunci nyasar)
  *   4. `keystore.properties` menunjuk berkas absolut & tidak ikut ter-commit
+ *   5. TIDAK ADA password keystore di berkas mana pun yang di-track git
+ *      (regresi insiden 2026-12-17 — BH-67)
  *
- * Keystore TIDAK ada di repo (gitignored). Uji ini mencari di
- * VTF_KEYSTORE atau /home/user/build-assets/release.keystore; kalau tidak ada,
- * bagian sertifikat dilewati dengan pesan jelas.
+ * Keystore TIDAK ada di repo (gitignored). Uji ini mencari di VTF_KEYSTORE
+ * atau /home/user/build-assets/vtuber-forge-release.jks; kalau tidak ada,
+ * bagian sertifikat dilewati dengan pesan jelas (bukan gagal).
  */
 'use strict';
 
@@ -26,13 +28,16 @@ function ok(cond, msg) {
 }
 
 const ROOT = path.resolve(__dirname, '..');
-const EXPECTED = 'D7:C9:F2:B5:B8:32:16:C4:8C:6E:6A:D2:E8:35:29:A4:15:AD:1E:5D:E1:88:A7:34:AB:22:DB:52:C6:2D:66:14';
-const STOREPASS = process.env.VTF_STOREPASS || 'VtuberForge2024!';
+const SHA_FILE = path.join(ROOT, 'docs', 'security', 'release_cert.sha256');
+const EXPECTED = (process.env.VTF_CERT_SHA256
+  || (fs.existsSync(SHA_FILE) ? fs.readFileSync(SHA_FILE, 'utf8') : ''))
+  .trim().toUpperCase();
+const STOREPASS = process.env.VTF_STOREPASS || '';
 
 // ------------------------------------------------------------- bagian statis
 
 const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
-for (const pattern of ['*.keystore', '*.jks', 'keystore.properties', 'user_keystore.md']) {
+for (const pattern of ['*.keystore', '*.jks', 'keystore.properties', 'user_keystore*.md', '*.b64']) {
   ok(gitignore.includes(pattern), '.gitignore memblokir ' + pattern);
 }
 
@@ -46,8 +51,58 @@ const example = path.join(ROOT, 'keystore.properties.example');
 if (fs.existsSync(example)) {
   const txt = fs.readFileSync(example, 'utf8');
   ok(txt.includes('storeFile') && txt.includes('keyAlias'), 'contoh keystore.properties lengkap');
-  ok(!txt.includes('VtuberForge2024'), 'contoh properties tidak memuat password asli');
+  ok(txt.includes('CHANGE_ME'), 'contoh memakai placeholder CHANGE_ME');
 }
+
+// ---------------------------------------- anti-regresi kebocoran password
+// Pola generik (bukan literal) supaya berkas ini sendiri tidak jadi tempat
+// menyimpan rahasia. Password rilis lama berpola "VtuberForge20xx!".
+const LEAK_RE = /vtf|vtuberforge/i;
+function looksLikeSecret(line) {
+  if (!LEAK_RE.test(line)) return false;
+  // pola: nama aplikasi + 4 digit tahun + '!'  → bentuk password rilis lama
+  return /vtuberforge\W{0,3}20\d\d\s*!/i.test(line);
+}
+
+function trackedTextFiles() {
+  const r = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' });
+  if (r.status !== 0) return [];
+  return r.stdout.split('\n').filter((f) => f && /\.(md|js|json|kts|txt|yml|yaml|sh|xml|properties|example)$/.test(f));
+}
+
+const leaks = [];
+for (const rel of trackedTextFiles()) {
+  const abs = path.join(ROOT, rel);
+  let txt = '';
+  try { txt = fs.readFileSync(abs, 'utf8'); } catch (e) { continue; }
+  const lines = txt.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (looksLikeSecret(lines[i])) leaks.push(rel + ':' + (i + 1));
+  }
+}
+ok(leaks.length === 0, 'tidak ada password keystore di berkas ter-track' +
+  (leaks.length ? ' → ' + leaks.join(', ') : ''));
+
+// git history juga tidak boleh memuatnya
+// Pindai ISI setiap blob di semua revisi dengan regex berpola — bukan
+// `git log -S<nama>` yang akan selalu cocok dengan baris pencarian ini sendiri
+// (BH-72: hasil "kotor" palsu karena string kunci ada di berkas uji).
+const revs = (spawnSync('git', ['rev-list', '--all'], { cwd: ROOT, encoding: 'utf8' }).stdout || '')
+    .split('\n').filter(Boolean);
+let hits = '';
+for (let i = 0; i < revs.length; i += 100) {
+    const batch = revs.slice(i, i + 100);
+    const r = spawnSync('git', ['grep', '-I', '-E', '-l', 'Vtuber[Ff]orge20[0-9][0-9]'].concat(batch, ['--']),
+        { cwd: ROOT, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+    if (r.status === 0 && (r.stdout || '').trim()) hits += r.stdout;
+}
+ok(hits.trim() === '', 'git history bersih dari password rilis lama' + (hits ? ' → ' + hits.trim().split('\n').slice(0, 3).join(', ') : ''));
+
+// Berkas kunci: tidak boleh ada di pohon revisi mana pun.
+const names = (spawnSync('git', ['log', '--all', '--name-only', '--format='], { cwd: ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).stdout || '')
+    .split('\n').map((x) => x.trim()).filter(Boolean);
+const leakedFiles = Array.from(new Set(names.filter((n) => /(\.jks|\.keystore|keystore\.properties|user_keystore.*\.md|\.b64)$/i.test(n))));
+ok(leakedFiles.length === 0, 'tidak ada berkas keystore di git history' + (leakedFiles.length ? ' → ' + leakedFiles.join(', ') : ''));
 
 // ------------------------------------------------------------- sertifikat
 
@@ -55,7 +110,7 @@ function findKeytool() {
   const candidates = [
     process.env.KEYTOOL,
     process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'keytool') : null,
-    '/home/user/opt/jdk17/bin/keytool',
+    '/home/user/tools/jdk/bin/keytool',
     'keytool'
   ].filter(Boolean);
   for (const c of candidates) {
@@ -65,7 +120,7 @@ function findKeytool() {
   return null;
 }
 
-const ksPath = process.env.VTF_KEYSTORE || '/home/user/build-assets/release.keystore';
+const ksPath = process.env.VTF_KEYSTORE || '/home/user/build-assets/vtuber-forge-release.jks';
 const keytool = findKeytool();
 
 if (!fs.existsSync(ksPath)) {
@@ -73,6 +128,8 @@ if (!fs.existsSync(ksPath)) {
   console.log('   (keystore memang gitignored; set VTF_KEYSTORE untuk memverifikasi)');
 } else if (!keytool) {
   console.log('… skip sertifikat: keytool tidak ditemukan (set JAVA_HOME)');
+} else if (!STOREPASS) {
+  console.log('… skip sertifikat: VTF_STOREPASS tidak diset (password tidak disimpan di repo)');
 } else {
   const res = spawnSync(keytool, ['-list', '-v', '-keystore', ksPath, '-storepass', STOREPASS], { encoding: 'utf8' });
   const out = (res.stdout || '') + (res.stderr || '');
@@ -83,9 +140,11 @@ if (!fs.existsSync(ksPath)) {
   ok(aliases.length === 1, 'tepat satu entri di keystore (' + aliases.length + ')');
   ok(/Alias name:\s*vtuberforge/.test(out), 'alias vtuberforge ada');
   ok(/Entry type:\s*PrivateKeyEntry/.test(out), 'entri bertipe PrivateKeyEntry');
+  ok(/4096 bit RSA|\(4096\)/i.test(out) || /Signature algorithm name:\s*SHA384withRSA/i.test(out), 'kunci RSA 4096-bit');
 
   const sha = (out.match(/SHA256:\s*([0-9A-F:]{95})/i) || [])[1] || '';
-  ok(sha.toUpperCase() === EXPECTED, 'SHA-256 sertifikat cocok dengan user_keystore.md');
+  ok(!!EXPECTED, 'sidik jari acuan tersedia (docs/security/release_cert.sha256)');
+  ok(sha.toUpperCase() === EXPECTED, 'SHA-256 sertifikat cocok dengan berkas acuan');
   if (sha && sha.toUpperCase() !== EXPECTED) {
     console.log('   ditemukan : ' + sha.toUpperCase());
     console.log('   diharapkan: ' + EXPECTED);
