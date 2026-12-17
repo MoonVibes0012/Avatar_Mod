@@ -860,3 +860,78 @@ packaging, UI). 32 bug sesi sebelumnya tetap berlaku; di bawah ini yang **baru**
   diklaim selesai: uji runtime di perangkat/emulator (§5 `HANDOFF.md`).
 - Model 0.1B yang tetap menghasilkan JSON tak utuh **bukan** bug backend:
   grammar memaksa awalan dan menjaga kurung, selebihnya tugas repair+retry.
+
+### BH-68 — `dlopen failed: library "libc++_shared.so" not found` (release APK)
+
+- **Gejala**: di HP, `System.loadLibrary("playcanvas_mali_gles3")` gagal tepat
+  setelah APK rilis dipasang. Panel AI menolak naik ke engine native.
+- **Akar masalah**: `build.rs` menautkan `dylib=c++` dan crate `cc` memakai
+  `c++_shared`, jadi `.so` punya `NEEDED libc++_shared.so`. cargo-ndk hanya
+  menyalin `.so` hasil Rust — `libc++_shared.so` tidak pernah masuk APK.
+  Percobaan `-C link-arg=-static-libstdc++` **tidak menolong**: clang melaporkan
+  `argument unused during compilation`, artinya flag itu diabaikan dan
+  dependensi dinamis tetap ada.
+- **Perbaikan**: `tools/stage_native_libs.sh` menyalin `libc++_shared.so` dari
+  NDK untuk setiap ABI yang punya `.so`, lalu memverifikasi seluruh `NEEDED`.
+  Dipanggil otomatis di akhir `buildRustNdk`, dan `verifyNativeLibs` menolak
+  `assembleRelease` bila `lib/<abi>/libc++_shared.so` tidak ada.
+- **Bukti**: `unzip -l app-arm64-v8a-release.apk` → `lib/arm64-v8a/libc++_shared.so`
+  (1.292.904 B) dan `lib/armeabi-v7a/libc++_shared.so` di APK v7a.
+  `llvm-readelf -d` kedua `.so` → `NEEDED libc++_shared.so` dan berkasnya ada.
+- **Test pengunci**: `tests/test_r8_safety.js` (cek per-ABI, termasuk
+  `libc++_shared.so`), `tools/stage_native_libs.sh --check`.
+- **Status**: FIXED.
+
+### BH-69 — Tautan unduhan model di brief 404 (`Entry not found`)
+
+- **Gejala**: URL
+  `…/resolve/main/Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4KM-GGUF`
+  mengembalikan 15 byte berisi `Entry not found`.
+- **Akar masalah**: nama berkas di repo memakai `Q4_K_M`
+  (`Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf`), bukan `Q4KM`.
+  Tautan di brief menghilangkan garis bawah. Repo & commit tetap sama
+  (`f369cce4a4ca87838ba2223ef0c9b34426987b40`).
+- **Perbaikan**: mengunduh nama berkas yang benar dari repo yang sama
+  (bukan model lain). Ukuran 2.815.884.448 B sesuai harapan (~2,82 GB),
+  magic bytes `47 47 55 46` = `GGUF`.
+- **Status**: FIXED (dengan catatan; tidak mengganti model).
+
+### BH-70 — Daftar kelas di uji R8 menyebut kelas yang tidak ada
+
+- **Gejala**: `test_r8_safety.js` melaporkan `LlamaBridge` hilang dari dex.
+- **Akar masalah**: daftar wajib memuat `LlamaBridge`, `VtfNativeBridge`,
+  `VlmBridge` — ketiganya tidak pernah ada di `app/src/main/java`.
+  Kelas nyata: `LocalLlmBridge`, `WebViewBridge`, `FileIoBridge`, `VmcBridge`,
+  `JsNativeBridge` (inner `MainActivity`), `MainActivity`, `PermissionGate`,
+  `DebugBridge`.
+- **Perbaikan**: daftar disesuaikan dengan sumber; ditambah pemeriksaan nama
+  method `@JavascriptInterface` (`pickModel`, `listModels`, …) karena itulah
+  yang benar-benar dipanggil JS lewat string.
+- **Status**: FIXED.
+
+### BH-71 — `mergeReleaseResources` gagal: ikon adaptif duplikat
+
+- **Gejala**: `assembleRelease` berhenti di `:app:mergeReleaseResources`
+  dengan `Duplicate resources` untuk `mipmap-hdpi/ic_launcher.png` vs
+  `ic_launcher.xml`.
+- **Akar masalah**: XML `<adaptive-icon>` diletakkan di `mipmap-hdpi/`
+  bercampur PNG, dan `@mipmap/ic_launcher_foreground` /
+  `@color/ic_launcher_background` yang dirujuknya tidak ada — build debug
+  selamat karena jarang menyentuh resource ikon.
+- **Perbaikan**: XML dipindah ke `mipmap-anydpi-v26/`, foreground 108dp
+  (konten 66% di tengah) dibuat untuk 5 densitas dari `docs/logo_1024.png`,
+  `values/colors.xml` menambahkan `ic_launcher_background = #1B1430`.
+  PNG lama tetap sebagai cadangan.
+- **Status**: FIXED.
+
+### BH-72 — Uji anti-bocor memberi "kotor" palsu pada riwayat yang sudah bersih
+
+- **Gejala**: `test_keystore.js` gagal di `git history bersih dari password`
+  meski `git log --all --name-only` tidak memuat satu pun berkas kunci.
+- **Akar masalah**: pemeriksaan memakai `git log -S"vtuberforge20"`, dan berkas
+  uji itu sendiri memuat string tersebut sebagai argumen — setiap commit yang
+  menambahkan uji selalu cocok dengan dirinya sendiri.
+- **Perbaikan**: pindai isi blob dengan regex `Vtuber[Ff]orge20[0-9][0-9]`
+  lewat `git grep` per 100 revisi, plus daftar nama berkas kunci dari
+  `git log --name-only`.
+- **Status**: FIXED.

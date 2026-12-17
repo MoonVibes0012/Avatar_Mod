@@ -42,7 +42,7 @@ Editor avatar Android offline yang mengutamakan perangkat seluler. Editor ini di
 
 - **APK ter-sign benar-benar ada.** `app-arm64-v8a-release.apk` (4,25 MiB) dan
   `app-armeabi-v7a-release.apk` (4,04 MiB), skema v2+v3, sertifikat
-  `D7:C9:…:66:14`. `.so` berisi llama.cpp statis: audit menemukan **5.044**
+  `C0:B1:…:A3:2E` (kunci baru). `.so` berisi llama.cpp statis: audit menemukan **5.044**
   (arm64) / **5.030** (armv7) simbol `llama_*`/`ggml_*`.
 - **Modul LLM high-level baru**: `native-engine/src/llm/llama.rs` + submodul
   (`context`, `session`, `streaming`, `grammar`, `sampling`, `metrics`).

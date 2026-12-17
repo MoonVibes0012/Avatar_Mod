@@ -1,0 +1,150 @@
+# DISTILL_PATTERNS.md — Pola `<think>` Qwen3.5-4B-DeepSeek-Distill
+
+**Model acuan:** `PeterPetir/Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4KM-GGUF`
+commit `f369cce4a4ca87838ba2223ef0c9b34426987b40`, berkas
+`Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf` (2.815.884.448 B, ~2,82 GB,
+magic `GGUF`).
+**Korpus:** `/tmp/thinking_corpus/` (JSONL), skrip `tools/collect_thinking_corpus.sh`.
+
+> ## Batas sampel — baca ini dulu
+>
+> Mesin uji sesi ini hanya 2 vCPU / 4 GB RAM sementara bobotnya 2,61 GiB.
+> Throughput terukur **0,16–0,67 token/detik** (swap), satu generasi 40 token
+> memakan ~4 menit, dan proses berikutnya dibunuh OOM. Jadi korpus yang
+> benar-benar tertangkap = **1 trace parsial** (tersimpan di
+> `docs/distill_sample.jsonl`) + 1 generasi utuh dari smoke test.
+> Target 20–30 prompt **tidak tercapai di mesin ini** — bukan karena skripnya
+> gagal, tapi karena hardware. Jalankan di perangkat ≥8 GB:
+>
+> ```bash
+> VTF_LLAMA_COMPLETION=/path/llama-completion \
+> VTF_MODEL=/path/Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf \
+> tools/collect_thinking_corpus.sh 30
+> ```
+>
+> Pola di bawah karena itu dipisah tegas: **(A) yang benar-benar teramati**,
+> **(B) yang dirancang dari pola tersebut** untuk template aktif.
+
+---
+
+## A. Yang teramati langsung
+
+### A.1 Blok `<think>` kosong pada pertanyaan sepele
+
+Smoke test (`llama-completion`, `-n 48`, prompt "Halo, siapa kamu?"):
+
+```
+Halo, siapa kamu?
+
+<think>
+
+</think>
+
+Halo! Saya Qwen3.5, model bahasa buatan Alibaba Cloud. Tidak perlu disamakan
+dengan "AI" generik — saya adalah model besar bahasa yang dilatih oleh tim
+Alibaba.
+```
+
+**Pelajaran:** model ini **tidak memaksa** isi `<think>`; untuk sapaan ia
+menutup blok kosong lalu menjawab. Artinya template Force Distill tidak boleh
+mengandalkan "model pasti berpikir sendiri" — panjang minimum thinking harus
+diminta eksplisit (lihat `minThinking` di `distill_engine.js`).
+
+### A.2 Penalaran berbahasa Inggris walau prompt Indonesia
+
+Trace tersimpan (`docs/distill_sample.jsonl`), prompt
+*"Buat 3 box biru di depan kamera."*, system prompt meminta satu JSON tool call:
+
+```
+<think>
+This is a straightforward technical question about computer vision or video processing. The user wants to know
+```
+
+Dua hal nyata di sini:
+
+1. **Bahasa thinking mengikuti bahasa latih penalaran (Inggris), bukan bahasa
+   prompt.** Ini alasan dropdown **Thinking Language** ada: kalau pengguna ingin
+   penalaran Indonesia, bahasa harus diminta di system prompt, bukan diasumsikan.
+2. **Kalimat pertama adalah klasifikasi tugas, bukan langkah aksi.**
+   "This is a straightforward technical question about…" = model menamai jenis
+   masalah lebih dulu, baru (akan) merencanakan. Itu pola yang layak ditiru
+   template: *klasifikasi → rencana → aksi*.
+
+3. **Salah tafsir domain itu mungkin.** Prompt avatar (box di scene 3D) dibaca
+   sebagai "computer vision / video processing". Model 4B ini kuat pada
+   motion/animasi, tetapi tanpa konteks scene ia menebak domain. Karena itu
+   template menyebut objek & angka secara eksplisit di Langkah 1, bukan
+   menyerahkan tafsir ke model.
+
+### A.3 Overhead & kecepatan (dari run yang sama)
+
+| Metrik | Nilai | Catatan |
+|---|---|---|
+| Load (mmap) | 2,24 s | 2,61 GiB, disk lokal |
+| Prompt eval | 373 ms/token (2,68 t/s) | prefill 6 token, halaman dingin |
+| Generate | 2.688 ms/token (0,37 t/s) | RAM 4 GB → swap |
+| `llama-bench` pp64 | 12,55 t/s | `-fa 0`, 2 thread |
+| `llama-bench` tg16 | 0,67 t/s | idem |
+
+Angka ini **bukan** gambaran ponsel; ia hanya bukti model bisa dimuat dan
+mengeluarkan token di lingkungan 2 vCPU.
+
+---
+
+## B. Pola yang dipakai template (`distill_engine.js`, TEMPLATE_VERSION `v1`)
+
+Lima fase, masing-masing punya penanda yang bisa dicari di trace:
+
+| Fase | Penanda ID | Penanda EN | Yang dicegah |
+|---|---|---|---|
+| 1 Pahami | "Langkah 1 — Pahami" | "Step 1 — Understand" | salah tafsir domain (kasus A.2.3) |
+| 2 Rencana | "Langkah 2 — Rencana" | "Step 2 — Plan" | memilih dua tool sekaligus |
+| 3 Cek ulang | "Langkah 3 — Cek ulang" | "Step 3 — Verify" | tool karangan, tipe argumen salah |
+| 4 Koreksi | "Langkah 4 — Koreksi" | "Step 4 — Correct" | meneruskan rencana yang gagal |
+| 5 Keluarkan | "Langkah 5 — Keluarkan" | "Step 5 — Emit" | prosa di luar blok pikir |
+
+Aturan tambahan di template (bukan sekadar gaya, ini penangkal bug nyata):
+
+- **"Jangan memakai `{` atau `}` di dalam blok pikir."** Kurung kurawal di
+  dalam `<think>` membuat `output_guard` melihat JSON "setengah jadi" dan
+  memicu repair yang salah (BH-45).
+- **"Jangan mengulang kalimat yang sama."** Loop detector memotong generasi
+  saat frasa berulang; meminta model tidak mengulang menurunkan frekuensi
+  `FinishReason::Filter` (BH-63).
+- **Panjang minimum thinking** (default 96 token, rentang 0–256, hanya mode
+  Full) menangkal kasus A.1: blok kosong.
+
+### B.1 Few-shot
+
+Mode **Full** menyertakan 2–4 seed pendek (bentuk `pengguna: … / <think>…</think>
+/ {json}`), mode **Light** hanya satu kalimat ajakan, mode **Off** nol token
+tambahan. Seed diambil dari `PROBES`, bukan dari trace 4B yang tidak sempat
+dikumpulkan — dan itu dinyatakan terbuka di sini supaya tidak dikira hasil distilasi.
+
+### B.2 Kenapa "light" tetap ada
+
+Model 0.1B–1B tidak sanggup mengikuti lima langkah; template penuh justru
+menghabiskan konteks dan meningkatkan JSON invalid. Light = satu kalimat, cukup
+untuk memaksa satu langkah rencana sebelum JSON.
+
+---
+
+## C. Cara memverifikasi pola ini berlaku
+
+```bash
+# 1. Template benar-benar berubah per mode & bahasa
+node tests/test_distill_engine.js
+
+# 2. UI (Off/Light/Full, slider, modal pola, kumpulkan trace) di aset APK rilis
+node tools/release_asset_check.js
+VTF_ASSETS=.release-assets node tests/test_user_journey.js
+
+# 3. Dampak ke kualitas (harness tanpa model, atau model nyata bila tersedia)
+node tests/test_distill_quality.js
+VTF_LLAMA_CLI=/path/llama-cli VTF_MODEL_PATH=/path/model.gguf \
+  node tests/test_distill_quality.js    # angka nyata → docs/distill_bench.json
+```
+
+`docs/distill_bench.json` yang ada sekarang bertanda `"source":
+"harness-simulated"` — ia membuktikan pipa ukur dan perbedaan prompt antar mode,
+**bukan** kualitas model. Jangan mengutipnya sebagai hasil benchmark model.

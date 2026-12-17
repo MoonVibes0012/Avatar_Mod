@@ -4,7 +4,44 @@ Dokumen serah-terima untuk sesi berikutnya. Isinya: apa yang **selesai**,
 apa yang **belum**, keputusan arsitektur, bug nyata beserta cara mereproduksi,
 risiko, dan cara memverifikasi dalam < 5 menit.
 
-Terakhir diperbarui: sesi rilis 2.1.0 (Desember 2026).
+Terakhir diperbarui: sesi 17 Desember 2026 (rotasi kunci + APK rilis baru).
+
+> **Baca dulu §0.** Sesi 17 Desember menutup insiden keystore, menghidupkan
+> kembali APK rilis (BH-68 libc++), dan menambah UI Forced Vision + Force
+> Distill DeepSeek. Semua angka di §1 yang menyebut sertifikat lama
+> (`D7:C9…`) **sudah tidak berlaku**.
+
+---
+
+## 0. Sesi 17 Desember 2026 — yang berubah
+
+| Hal | Status | Bukti |
+|---|---|---|
+| Purge keystore dari git history | **SELESAI** | `git filter-repo --invert-paths` + redaksi password; `git log --all --name-only` kosong untuk `*.jks/*.keystore/keystore.properties/user_keystore.md/*.b64` |
+| Keystore baru (RSA 4096, 10.000 hari, alias `vtuberforge`) | **SELESAI** | `docs/security/release_cert.sha256` = `C0:B1:…:A3:2E`; rahasia di `user_keystore_NEW.md` (gitignored) |
+| `libc++_shared.so` ikut APK (BH-68) | **SELESAI** | `unzip -l` → `lib/arm64-v8a/libc++_shared.so` + `lib/armeabi-v7a/…`; `llvm-readelf -d` NEEDED tertutup |
+| APK rilis ditandatangani kunci baru | **SELESAI** | `apksigner verify --print-certs` cocok `C0:B1:…`; 2 APK per-ABI |
+| Kelas JNI bertahan R8 (BH-67/70) | **SELESAI** | `node tests/test_r8_safety.js` 18/18 pada APK nyata |
+| UI Forced Vision (3 titik masuk, badge, panel analisis) | **SELESAI** | `tests/test_vision_upload.js`, journey 3 viewport pada aset APK |
+| UI Force Distill DeepSeek (Off/Light/Full, slider, modal pola, kumpulkan trace) | **SELESAI** | `tests/test_distill_ui.js`, `test_distill_engine.js`, `test_distill_quality.js` |
+| MCP `vision.upload/setMode`, `distill.*` | **SELESAI** | `tests/test_mcp_surface.js` |
+| Model uji 4B Qwen3.5-DeepSeek-Distill | **SELESAI (terbatas)** | dimuat & di-bench di mesin 2 vCPU / 4 GB: pp64 12,55 t/s, tg16 0,67 t/s — lihat §0.1 |
+| Uji di HP/emulator | **BELUM** | tidak ada perangkat/KVM di mesin ini |
+
+### 0.1 Batas jujur pengujian model 4B di mesin ini
+
+Mesin uji hanya punya **2 vCPU dan 4 GB RAM** sementara bobot Q4_K_M = 2,61 GiB.
+Akibatnya:
+
+- Model **bisa dimuat** (2,2 detik, mmap) dan menghasilkan token, tetapi
+  throughput jatuh ke **0,37–0,67 token/detik** karena swap.
+- Matriks 11 skenario FASE 5 yang dijalankan penuh pada model 4B **tidak
+  realistis** di sini (satu generasi 200 token ≈ 9 menit). Yang dijalankan:
+  load, bench pp/tg, streaming pendek, plus seluruh suite unit Rust
+  (`cargo test --features llm,jni-bridge`: 195+54+6 hijau) yang menguji jalur
+  cancel/loop/repair/GBNF tanpa butuh bobot.
+- **Angka performa ponsel tidak boleh disimpulkan dari sini.** Target nyata
+  adalah perangkat ARM dengan ≥6 GB RAM.
 
 ---
 
@@ -19,7 +56,7 @@ Terakhir diperbarui: sesi rilis 2.1.0 (Desember 2026).
 | Benchmark tok/s + Flash Attention ON/OFF | **SELESAI** | `docs/flash_attn_bench.json` (FA +11…12% pada model non-hibrida; Falcon **wajib** FA ON) |
 | Toolchain Android (JDK 17, SDK 35, NDK 27.2.12479018, Gradle 8.9) | **SELESAI** | dipasang di `$HOME/opt/jdk17`, `$HOME/android-sdk` |
 | `.so` arm64 + armv7 (llama.cpp statis) | **SELESAI** | 5,4 MiB / 3,9 MiB; 5.044 / 5.030 simbol llama_/ggml_ |
-| APK ter-sign (keystore SHA-256 sesuai) | **SELESAI** | 2 APK, v2+v3, sertifikat `D7:C9…:6614` |
+| APK ter-sign (keystore SHA-256 sesuai) | **SELESAI** | 2 APK, v2+v3, sertifikat baru `C0:B1…:A3:2E` |
 | Audit packaging/UI delta | **SELESAI** (statis + Playwright) | 36/36 suite JS, 19/19 smoke |
 | Uji di perangkat Android / emulator | **BELUM** | mesin tanpa KVM & tanpa ADB device — lihat §6 |
 | `git push` / `gh release` | **TIDAK DILAKUKAN** (dilarang) | `git_push_instructions.md` |

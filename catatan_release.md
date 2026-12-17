@@ -2,7 +2,7 @@
 
 **Tanggal:** 16 Desember 2026 · **Build:** 210 (`com.onisonge.vtuberforge`) ·
 **APK:** `app-arm64-v8a-release.apk` (4,25 MiB, utama), `app-armeabi-v7a-release.apk` (4,04 MiB) ·
-**Sertifikat SHA-256:** `D7:C9:F2:B5:B8:32:16:C4:8C:6E:6A:D2:E8:35:29:A4:15:AD:1E:5D:E1:88:A7:34:AB:22:DB:52:C6:2D:66:14`
+**Sertifikat SHA-256:** `C0:B1:90:4A:66:C4:EB:03:61:5F:92:AF:E6:12:C4:91:77:75:0D:04:5F:04:E6:52:62:DD:D3:4C:1D:EE:A3:2E`
 
 Rilis ini menutup siklus 2.1 dengan empat hal yang benar-benar mengubah
 pengalaman memakai model kecil di HP: **Flash Attention + KV cache
@@ -152,7 +152,7 @@ Catatan penting:
 - `cargo test --lib` — **135 uji lulus** (sebelumnya 87): GGUF, quantizer, optimizer, SIMD vs skalar,
   cache uniform, skin scratch, tuning CPU, KV type, validasi grammar.
 - `./gradlew assembleRelease` — **BUILD SUCCESSFUL**, APK per ABI tertandatangani
-  (RSA 4096, alias `vtuberforge`, SHA-256 sertifikat `D7:C9:…:66:14`).
+  (RSA 4096, alias `vtuberforge`, SHA-256 sertifikat `C0:B1:…:A3:2E` (kunci baru)).
 
 ## 📦 8. Berkas Rilis
 
@@ -514,7 +514,7 @@ Mesin uji tidak memiliki Android SDK/NDK maupun Gradle cache, jadi:
 - `./gradlew assembleRelease` + `apksigner verify` dijalankan di mesin Anda;
   `verifyNativeLibs` akan menolak rilis tanpa `.so`.
 - Keystore rilis **sudah dibuat** (`release.keystore`, alias `vtuberforge`,
-  password `VtuberForge2024!`) dan diserahkan terpisah lewat `user_keystore.md`.
+  password `[REDACTED-KEYSTORE-PASSWORD]`) dan diserahkan terpisah lewat `user_keystore.md`.
 
 Semua yang bisa diuji tanpa perangkat sudah diuji dan lulus; tidak ada klaim
 "selesai" untuk langkah yang belum dijalankan.
@@ -525,7 +525,7 @@ Semua yang bisa diuji tanpa perangkat sudah diuji dan lulus; tidak ada klaim
 
 **Tanggal:** 16 Desember 2026 · **Paket:** `VTuberForge-2.1.0-release-files.zip`
 (APK) + `VTuberForge-2.1.0-source.zip` (source only) ·
-**Sertifikat:** `D7:C9:F2:B5:B8:32:16:C4:8C:6E:6A:D2:E8:35:29:A4:15:AD:1E:5D:E1:88:A7:34:AB:22:DB:52:C6:2D:66:14`
+**Sertifikat:** `C0:B1:90:4A:66:C4:EB:03:61:5F:92:AF:E6:12:C4:91:77:75:0D:04:5F:04:E6:52:62:DD:D3:4C:1D:EE:A3:2E`
 
 Rilis 2.1.0 sudah menghasilkan APK ter-sign. Sesi ini tidak mengulang itu; yang
 dikerjakan adalah **jarak antara "fitur ada di kode" dan "fitur ada di layar"**,

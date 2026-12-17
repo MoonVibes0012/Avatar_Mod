@@ -12,10 +12,18 @@ build/
 *.dll
 
 # kunci rilis — JANGAN pernah di-commit
+# (insiden 2026-12-17: password keystore lama bocor di dokumentasi + test.
+#  Pola di bawah menutup semua varian nama yang mungkin dipakai lagi.)
 keystore.properties
 *.jks
 *.keystore
 local.properties
+user_keystore*.md
+user_keystore*.txt
+*.b64
+*.p12
+*.pem
+release-*.jks
 
 # berkas OS / editor
 .DS_Store
@@ -36,10 +44,9 @@ models/
 /tmp/models/
 
 # rahasia rilis & instruksi push lokal
-user_keystore.md
-git_push_instructions.md
-release.keystore
-*.b64
 
 # state IDE Kotlin yang dulu ikut ter-commit (dummy commit)
 .kotlin/
+
+# aset APK hasil ekstraksi (tools/release_asset_check.js)
+.release-assets/
