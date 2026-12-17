@@ -8,7 +8,7 @@ Batas keras repo ini: **24 MB per file** (margin aman di bawah 25 MB).
 Melampaui batas membuat repo lambat di-clone, merusak riwayat, dan berisiko ditolak GitHub.
 
 ## 2. Larangan Mutlak: File Biner Hasil Build TIDAK BOLEH Di-commit
-Pola berikut **DILARANG masuk Git** (kecil maupun besar):
+Pola berikut **DILARANG masuk Git** **kecuali `.so`**(kecil maupun besar):
 - `*.apk`, `*.aab`, `*.dex`, `*.class`
 - `*.gguf`, `*.safetensors`, `*.bin` (model AI)
 - `*.keystore`, `*.jks`, `keystore.properties`, `user_keystore*.md`, `*.b64`
