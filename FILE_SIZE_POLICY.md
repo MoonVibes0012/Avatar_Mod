@@ -20,7 +20,7 @@ Jika pernah ter-commit → **wajib purge** dengan `git filter-repo --invert-path
 
 ## 3. Batas Keras: Tidak Ada File di Repo > 24 MB
 Berlaku untuk source/aset yang memang harus di-commit (`.rs`, `.js`, `.css`, `.html`,
-`.md`, `.json`, `.woff2`, `.so`, dsb.). Setiap file **wajib ≤ 24 MB**.
+`.md`, `.json`, `.woff2`, `.so`, dsb.). Setiap file **wajib ≤ 24 MB** (jika lebih maka **buat file baru**, **file baru wajib connect ke projek**).
 
 Verifikasi sebelum commit:
 ```bash
