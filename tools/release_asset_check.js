@@ -37,26 +37,40 @@ function findApk() {
 
 const apk = findApk();
 if (!apk || !fs.existsSync(apk)) {
-    console.error('✗ APK rilis tidak ditemukan. Jalankan ./gradlew assembleRelease atau set VTF_APK.');
-    process.exit(1);
-}
-
-fs.rmSync(OUT, { recursive: true, force: true });
-fs.mkdirSync(OUT, { recursive: true });
-const r = spawnSync('unzip', ['-q', '-o', apk, 'assets/*', '-d', OUT], { encoding: 'utf8' });
-if (r.status !== 0) {
-    console.error('✗ gagal mengekstrak assets: ' + (r.stderr || ''));
-    process.exit(1);
-}
-
-// unzip menyimpan prefiks "assets/". Ratakan supaya VTF_ASSETS menunjuk
-// folder yang berisi app.html (itu yang dibaca tests/_ui_lib.js).
-const nested = path.join(OUT, 'assets');
-if (fs.existsSync(nested)) {
-    for (const f of fs.readdirSync(nested)) {
-        fs.renameSync(path.join(nested, f), path.join(OUT, f));
+    /* BH-81: tanpa APK, uji aset rilis sebelumnya langsung mati sehingga
+     * satu-satunya bukti UI adalah folder dev. Mode staging menyalin folder
+     * yang PERSIS ikut ke APK (Gradle menyalin app/src/main/assets apa adanya,
+     * tanpa kompresi ulang atau transformasi), lalu memberi tahu dengan jelas
+     * bahwa ini bukan APK. Jangan pernah menyebutnya "aset APK". */
+    if (process.env.VTF_STAGE === '1' || process.argv.includes('--stage')) {
+        const src = path.join(ROOT, 'app/src/main/assets');
+        fs.rmSync(OUT, { recursive: true, force: true });
+        fs.cpSync(src, OUT, { recursive: true });
+        console.log('⚠ APK tidak ada — memakai mode staging (salinan app/src/main/assets).');
+        console.log('  Ini bukan bukti APK; jalankan ulang dengan VTF_APK=… untuk bukti rilis.');
+    } else {
+        console.error('✗ APK rilis tidak ditemukan. Jalankan ./gradlew assembleRelease, set VTF_APK,');
+        console.error('  atau pakai VTF_STAGE=1 untuk menyiapkan aset staging dari app/src/main/assets.');
+        process.exit(1);
     }
-    fs.rmdirSync(nested);
+} else {
+    fs.rmSync(OUT, { recursive: true, force: true });
+    fs.mkdirSync(OUT, { recursive: true });
+    const r = spawnSync('unzip', ['-q', '-o', apk, 'assets/*', '-d', OUT], { encoding: 'utf8' });
+    if (r.status !== 0) {
+        console.error('✗ gagal mengekstrak assets: ' + (r.stderr || ''));
+        process.exit(1);
+    }
+
+    // unzip menyimpan prefiks "assets/". Ratakan supaya VTF_ASSETS menunjuk
+    // folder yang berisi app.html (itu yang dibaca tests/_ui_lib.js).
+    const nested = path.join(OUT, 'assets');
+    if (fs.existsSync(nested)) {
+        for (const f of fs.readdirSync(nested)) {
+            fs.renameSync(path.join(nested, f), path.join(OUT, f));
+        }
+        fs.rmdirSync(nested);
+    }
 }
 
 const assets = OUT;
