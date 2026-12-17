@@ -935,3 +935,201 @@ packaging, UI). 32 bug sesi sebelumnya tetap berlaku; di bawah ini yang **baru**
   lewat `git grep` per 100 revisi, plus daftar nama berkas kunci dari
   `git log --name-only`.
 - **Status**: FIXED.
+
+---
+
+## Sesi 17 Desember 2026 — v19 (Thinking fix + uji 4B)
+
+Sesi ini dimulai dari keluhan pengguna: **panel "Proses berpikir" tidak pernah
+terlihat di APK rilis**, padahal laporan sebelumnya menyebut Playwright hijau.
+Empat bug pertama di bawah ini menjelaskan kenapa laporan itu bisa hijau
+sekaligus fiturnya mati.
+
+### BH-76 — Uji UI "hijau" padahal Chromium tidak ada (SKIP senyap)
+
+- **Gejala**: `test_thinking_ui.js` lulus dalam 400–500 ms; `test_user_journey.js`
+  juga lulus. Di mesin ini ternyata semua uji Playwright berhenti di baris
+  pertama (`SKIP test_…: chromium tidak tersedia`) dan `run_all.js` menghitung
+  exit code 0 sebagai lulus.
+- **Akar masalah**: paket `playwright` di mesin hanya menyertakan meta-paket;
+  biner `chrome-headless-shell` tidak diunduh. `_ui_lib.launch()` menangkap
+  error itu lalu mengembalikan `{skip}`, dan setiap berkas uji memperlakukannya
+  sebagai sukses. Tidak ada satu pun uji UI yang benar-benar menjalankan
+  browser — jadi seluruh klaim "19/19 Playwright" tidak membuktikan apa pun.
+- **Perbaikan**: `tests/_ui_lib.js` mencoba `VTF_CHROMIUM`, lalu
+  `/usr/local/bin/chromium`, `/usr/bin/chromium`, `chromium-browser`,
+  `google-chrome` sebelum menyerah, dan pesan SKIP kini menyebut cara
+  memperbaikinya. Dengan Chromium sistem, suite yang sama langsung menemukan
+  BH-77…BH-79 dan waktu jalan naik dari ~0,5 s menjadi 10–45 s per berkas
+  (bukti bahwa browser benar-benar dipakai).
+- **Test pengunci**: seluruh suite UI; `test_user_journey.js` (45 s) dan
+  `test_thinking_visible_release.js` kini gagal bila browser hilang dan
+  `VTF_CHROMIUM` salah.
+- **Status**: FIXED.
+
+### BH-77 — Provider LLM dibekukan saat skrip dimuat → model tidak pernah dipanggil
+
+- **Gejala**: di perangkat dengan model `.gguf` dimuat, chat tetap menjawab
+  lewat NLU; tidak ada tool call dari model, tidak ada blok `<think>`, dan
+  panel "Proses berpikir" mustahil muncul.
+- **Lokasi**: `app/src/main/assets/js/ai/local_ai.js` — `var provider =
+  detectProvider();` dievaluasi saat skrip dimuat.
+- **Akar masalah**: urutan `<script>` di `app.html` memuat `local_ai.js`
+  **sebelum** `js/ui/ai_models_ui.js`, yaitu berkas yang membuat
+  `window.VtfLlm`. Pada saat deteksi berjalan, `window.VtfLlm` masih
+  `undefined`, jadi hasilnya selalu `'nlu'` dan tidak pernah dihitung ulang.
+  Bukti terukur (Playwright, model palsu `available()===true`):
+  `VtfLocalAi.provider()` = `"nlu"`, `VtfLlm.generate` dipanggil **0 kali**.
+- **Perbaikan**: deteksi dijadikan fungsi `provider()` dengan cache yang selalu
+  dihitung ulang selama hasilnya masih `'nlu'`; semua pemakaian (`generate`,
+  `chatWithImage`, `chat`, `providerLabel`, log boot) memakai fungsi itu.
+  Setelah perbaikan: `provider()` = `"native-llm"`, model dipanggil.
+- **Test pengunci**: `tests/test_thinking_visible_release.js`
+  (assert `provider() === 'native-llm'` dan `genCalls >= 1`).
+- **Status**: FIXED.
+
+### BH-78 — Mode Think "Always" tidak memaksa jalur LLM untuk kalimat pendek
+
+- **Gejala**: pengguna menekan tombol Think sampai "Always", mengirim
+  "buat avatar dasar", dan tetap tidak melihat panel pikir.
+- **Lokasi**: `local_ai.js` — `chat()` hanya memanggil LLM bila prompt > 7 kata
+  **dan** NLU tidak menemukan rencana, atau `toolMode === 'forced'`.
+- **Akar masalah**: mode berpikir tidak pernah menjadi pemicu. Perintah pendek
+  yang dikenali NLU selalu berhenti di NLU, sehingga `res.think` selalu kosong
+  dan `addThink()` tidak pernah dipanggil.
+- **Perbaikan**: `wantsThink = thinking === 'always'` ikut menjadi syarat
+  memanggil `askLlm()`. Mode `auto` dan `off` tetap memakai perilaku lama
+  (NLU cepat) supaya tidak ada regresi kecepatan.
+- **Test pengunci**: `tests/test_thinking_visible_release.js` mengirim perintah
+  3 kata dengan mode `always` dan mewajibkan panel muncul.
+- **Status**: FIXED.
+
+### BH-79 — Panel pikir terlihat "terpotong" saat dibuka di akhir riwayat
+
+- **Gejala**: setelah BH-77/BH-78, panel muncul tetapi isinya terhenti tepat di
+  baris chip; pengguna hanya melihat judul "Proses berpikir" lalu menyimpulkan
+  fitur belum ada.
+- **Lokasi**: `js/ai/chat_popup.js` — `addThink()`.
+- **Akar masalah**: `<details>` dibuka tanpa menggulir `#vtfChatLog`; karena
+  panel adalah elemen terakhir, tinggi tambahan berada di luar area pandang
+  kontainer scroll.
+- **Perbaikan**: listener `toggle` memanggil `scrollIntoView({block:'nearest'})`
+  + `scrollDown()` saat panel dibuka (dibungkus try/catch untuk WebView lama).
+- **Test pengunci**: `tests/test_thinking_visible_release.js` memeriksa
+  `bodyHOpen > 10`, tidak terpotong kanan, dan tetap di dalam viewport pada
+  3 ukuran layar; screenshot disimpan di `docs/screenshots/user-journey/`.
+- **Status**: FIXED.
+
+### BH-80 — Aset adaptive icon hilang padahal BH-71 mencatatnya selesai
+
+- **Gejala**: `test_packaging_contract.js` gagal
+  (`mipmap-anydpi-v26/ic_launcher.xml hilang`), sehingga suite tidak pernah
+  hijau penuh setelah BH-71.
+- **Akar masalah**: perbaikan BH-71 (XML adaptive icon, foreground 108dp,
+  `values/colors.xml`) tidak ikut ter-commit; yang ada hanya PNG bitmap.
+  Build tidak gagal karena PNG tetap dipakai sebagai ikon cadangan, jadi
+  masalahnya hanya terlihat di uji kontrak.
+- **Perbaikan**: `mipmap-anydpi-v26/ic_launcher.xml` +
+  `ic_launcher_round.xml` (background `@color/ic_launcher_background`,
+  foreground `@mipmap/ic_launcher_foreground`, monochrome), foreground
+  108dp (konten 62% di tengah) untuk 5 densitas dari PNG yang ada, dan
+  `values/colors.xml` dengan `ic_launcher_background = #1B1430` (sama dengan
+  catatan BH-71).
+- **Test pengunci**: `tests/test_packaging_contract.js`
+  ("adaptive icon XML merujuk foreground + background yang ada").
+- **Status**: FIXED.
+
+### BH-81 — `tools/release_asset_check.js` mati total tanpa APK
+
+- **Gejala**: satu-satunya cara menguji "aset yang benar-benar dikirim" hanya
+  jalan bila APK sudah ada; di mesin tanpa SDK/NDK skrip langsung
+  `process.exit(1)`, sehingga semua verifikasi UI jatuh kembali ke folder dev.
+- **Perbaikan**: mode `VTF_STAGE=1` / `--stage` menyalin
+  `app/src/main/assets` ke `.release-assets/` **beserta peringatan eksplisit**
+  bahwa itu bukan bukti APK. Jalur APK tetap default dan tetap memeriksa daftar
+  berkas wajib.
+- **Test pengunci**: `VTF_STAGE=1 node tools/release_asset_check.js` lalu
+  `VTF_ASSETS=.release-assets node tests/test_thinking_visible_release.js`.
+- **Status**: FIXED.
+
+### BH-82 — `tools/*.sh` tidak executable di repo
+
+- **Gejala**: `test_packaging_contract.js` gagal di
+  "skrip audit ARM ada, executable, memeriksa 16 KB & hard-float".
+- **Akar masalah**: berkas `.sh` di-commit dengan mode 644 (tanpa bit +x),
+  sehingga `tools/check_arm_compat.sh` tidak bisa dijalankan langsung dan CI
+  yang memanggilnya lewat `./tools/…` akan gagal.
+- **Perbaikan**: `chmod +x` pada `tools/*.sh` + `gradlew`, mode git diperbarui
+  (`git update-index --chmod=+x`).
+- **Test pengunci**: `tests/test_packaging_contract.js`.
+- **Status**: FIXED.
+
+### BH-83 — Anggaran pikir lebih besar dari jendela token → tool call kosong
+
+- **Gejala**: Force Distill **Full** pada Qwen3.5-4B hanya 5/8 tool call benar
+  (Off 8/8, Light 7/8). Tiga prompt berakhir "tidak ada JSON" setelah dua
+  percobaan, lalu jatuh ke NLU.
+- **Lokasi**: `js/ai/tool_call_engine.js` (`execute`), `js/ai/thinking_engine.js`
+  (`grammar`), `js/ai/local_ai.js` (`askLlm`).
+- **Akar masalah**: `thinkBudget` (192) dan `max_tokens` (128–256) ditentukan di
+  dua tempat berbeda dan tidak pernah saling diperiksa. Grammar pikir
+  mengizinkan `budget × 4` karakter; dengan jendela 128 token model bisa
+  menghabiskan seluruh jendela di dalam `<think>` dan terpotong sebelum `}`.
+  `thinking_engine.grammar()` juga menaikkan batas bawah ke 32 token, sehingga
+  jendela sempit tetap meminta 128 karakter.
+- **Perbaikan**: satu sumber angka (`maxTokens`) di `execute()`;
+  `budgetFor(attempt)` = `min(budget, maxTokens − 80)`, minimum 24, dan pada
+  percobaan ulang dipotong setengah + instruksi "pikir maksimal 2 kalimat";
+  batas bawah grammar diturunkan ke 8 token. `body.max_tokens` kini ikut
+  dikirim ke backend.
+- **Test pengunci**: `tests/test_think_budget_clamp.js` (5 skenario: batas
+  grammar, retry lebih pendek, jendela 48 token, mode off, grammar langsung).
+- **Catatan jujur**: perbaikan ini **belum** membuat p06 lulus di mesin uji
+  (2 core, RAM tersisa < 700 MB saat permintaan ke-6). Kegagalan di sana
+  berlapis dengan tekanan memori; verifikasi akhir butuh perangkat nyata.
+- **Status**: FIXED (logika), terverifikasi unit; verifikasi model terbuka.
+
+### BH-84 — Skema quant selective/mixed tidak pernah terbaca aplikasi
+
+- **Gejala**: model `Qwen3.5-9B-shrunk-outQ6K` (426 tensor disalin apa adanya,
+  hanya `output.weight` Q6_K) tampil di UI seperti satu kuantisasi biasa;
+  anggaran RAM dan ekspektasi kecepatan pengguna salah.
+- **Akar masalah**: `GgufModel::quant_label()` hanya membaca
+  `general.file_type` (satu angka). Untuk 9B itu = 29, sementara komposisi
+  byte sebenarnya: IQ2_S 1,71 GiB, Q6_K 0,80 GiB, Q4_K 0,45 GiB, F32 4 MiB.
+- **Perbaikan**: `QuantScheme` di `gguf.rs` membaca tabel tensor (byte per
+  tipe, tipe dominan, `output.weight`, flag `mixed`) + `label()` untuk UI;
+  `meta_report` mengirim `quant_scheme`, `quant_mixed`, `quant_types`,
+  `output_weight_quant`; `ai_models_ui.js` menampilkan `· Quant: …` di readout
+  setelah metadata dibaca.
+- **Test pengunci**: 3 uji Rust (`quant_scheme_detects_selective_output_q6k`,
+  `_uniform_is_not_mixed`, `_f16_uses_declared_label`), 1 uji meta_report,
+  `tests/test_quant_scheme_compat.js` (rantai gguf → JNI → UI → probe),
+  `tests/test_model_dissect.js` (GGUF sintetis).
+- **Status**: FIXED.
+
+### BH-85 — Model 9B gagal dimuat tanpa pesan yang bisa ditindaklanjuti
+
+- **Gejala**: `llama-cli -m qwen35-9b-shrunk-outq6k.gguf` di mesin 3,9 GB:
+  `error loading model: mmap failed: Cannot allocate memory`.
+- **Akar masalah**: bobot 3,475 GiB + KV 512 ctx ≈ 0,22 GiB + buffer compute
+  melebihi RAM tersedia. `budget.rs` sudah menolak bila estimasi melebihi
+  anggaran, tetapi pesan generik "model terlalu besar" tidak memberi angka
+  yang bisa dipakai pengguna.
+- **Perbaikan**: `docs/llama_bench_9b.json` mencatat angka konkret (butuh
+  ≈4,0–4,3 GB bebas) sebagai acuan pesan; `QuantScheme` memberi komposisi
+  byte sehingga estimasi tidak lagi hanya dari `n_params`.
+- **Test pengunci**: `tests/test_quant_scheme_compat.js`; angka di
+  `docs/llama_bench_9b.json`.
+- **Sisa pekerjaan**: pesan UI "butuh X MB, tersedia Y MB" untuk kasus 9B —
+  butuh perangkat 6 GB untuk verifikasi, belum dikerjakan.
+- **Status**: DOC (terukur, bukan diperbaiki di kode).
+
+### BH-86 — Harness benchmark menyamakan "backend mati" dengan "model gagal"
+
+- **Gejala**: satu baris hasil `p06` tercatat `ok:false, last_text:''`
+  padahal penyebabnya `llama-server` sudah dimatikan.
+- **Perbaikan**: `tools/distill_bench.js` kini menyimpan `last_text` (600
+  karakter pertama) dan mengembalikan `error` dari backend, sehingga kegagalan
+  jaringan bisa dibedakan dari kegagalan model.
+- **Status**: FIXED.

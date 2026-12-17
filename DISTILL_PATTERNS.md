@@ -148,3 +148,61 @@ VTF_LLAMA_CLI=/path/llama-cli VTF_MODEL_PATH=/path/model.gguf \
 `docs/distill_bench.json` yang ada sekarang bertanda `"source":
 "harness-simulated"` — ia membuktikan pipa ukur dan perbedaan prompt antar mode,
 **bukan** kualitas model. Jangan mengutipnya sebagai hasil benchmark model.
+
+---
+
+## C. Hasil pengukuran ulang (sesi 17 Desember 2026, v19)
+
+Sesi ini akhirnya menjalankan **24 permintaan nyata** ke model 4B yang sama
+(8 prompt × 3 mode) lewat `tools/distill_bench.js` + llama.cpp host. Ini
+menggantikan sampel "1 trace parsial" di atas untuk pertanyaan *apakah prompt
+Force Distill mengubah kualitas tool call*.
+
+| Mode | Tool call benar | Repair | Rata-rata percobaan |
+|---|---|---|---|
+| Off | **8/8** | 0 | 1,00 |
+| Light | 7/8 | 0 | 1,00 |
+| Full | 5/8 | 0 | 1,38 |
+
+**Yang berubah dari dugaan awal:** menambah instruksi berpikir ternyata
+**menurunkan**, bukan menaikkan, tingkat keberhasilan tool call pada model
+4B ini. Tiga kegagalan (p06 animasi, p07 ekspor, p08 dua aksi) semuanya
+berakhir dengan "tidak ada JSON" — model menghabiskan jendela token di blok
+pikir, lalu terpotong.
+
+Tiga pola baru yang teramati langsung:
+
+1. **`<think>` kosong tetap dikirim.** Dengan `enable_thinking:false` pun model
+   kadang mengeluarkan `<think>\n\n</think>` lalu JSON. Parser harus
+   memperlakukan blok pikir kosong sebagai "tidak berpikir", bukan error.
+2. **Anggaran pikir harus lebih kecil dari jendela token.** `thinkBudget: 192`
+   dengan `max_tokens: 128` adalah kombinasi mustahil: grammar mengizinkan
+   hingga 768 karakter pikir, sedangkan 128 token hanya ±512 karakter untuk
+   pikir **dan** JSON. Perbaikan ada di `tool_call_engine.js` (BH-83).
+3. **Prompt evaluation, bukan generasi, yang membatasi.** System prompt
+   template Full ≈ 1.200 token; di 2 core itu 6 menit sebelum token pertama.
+   Di perangkat, 1.200 token prompt adalah ~1–2 detik — jadi masalah ini khas
+   mesin uji, bukan khas aplikasi.
+
+**Kesimpulan praktis:** untuk model 4B, biarkan Force Distill **Off** sebagai
+default; tawarkan **Light** hanya untuk prompt bertingkat, dan beri peringatan
+di UI bahwa **Full** memakan 2× token dan bisa memotong jawaban bila
+`max_tokens` kecil. Angka mentah: `docs/distill_bench_4b.json`,
+`docs/distill_progress_4b.jsonl`.
+
+### C.1 Koreksi setelah BH-87 (blok pikir ganda)
+
+Re-run 3 prompt yang tadinya gagal di mode **Full**, setelah pemisah `<think>`
+diperbaiki (mengumpulkan semua blok, bukan hanya yang pertama):
+
+| Prompt | Sebelum | Sesudah | Percobaan |
+|---|---|---|---|
+| p06 animasi | gagal | lulus | 1 |
+| p07 ekspor | gagal | lulus | 1 |
+| p08 dua aksi | gagal | lulus | 1 |
+
+Artinya **Full 5/8 → 8/8**; penyebab kegagalan bukan "model kurang pintar di
+mode Full", melainkan blok pikir kedua yang bocor ke jawaban sehingga parser
+tidak menemukan JSON. Angka lengkap: `docs/distill_bench_4b_after.json`.
+Batas kejujuran: hanya 3 baris yang diuji ulang, bukan seluruh 24; sisa 21 baris
+di `docs/distill_bench_4b.json` tetap dari sebelum perbaikan.

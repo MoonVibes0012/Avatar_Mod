@@ -316,3 +316,73 @@ VTF_RUN_BAD_MATRIX=1 node tests/test_bad_models_matrix.js   # butuh /tmp/models
 bash tools/check_arm_compat.sh
 ./gradlew assembleRelease && apksigner verify --print-certs app/build/outputs/apk/release/app-arm64-v8a-release.apk
 ```
+
+---
+
+## 9. Sesi 17 Desember 2026 — v19 (Thinking fix + 4B/9B + pembedahan)
+
+Bagian ini **melanjutkan** §0. Yang berubah kali ini menyangkut tiga hal yang
+sebelumnya dilaporkan "hijau" tetapi tidak benar-benar bekerja.
+
+### 9.1 Akar masalah "Thinking tidak kelihatan" — empat lapis, bukan satu
+
+| # | Lapisan | Gejala | Akar masalah | Perbaikan |
+|---|---|---|---|---|
+| BH-76 | Test UI | Playwright "hijau" padahal tidak jalan | `_ui_lib.launch()` mengembalikan `{skip}` bila biner browser tidak ada, dan setiap test memperlakukan `skip` sebagai lulus | `VTF_CHROMIUM` + probing kandidat; suite naik dari 0,5 dtk ke 10–45 dtk per berkas = browser benar-benar jalan |
+| BH-77 | `local_ai.js` | Model tidak pernah dipanggil dari chat | `var provider = detectProvider()` dievaluasi saat skrip dimuat, sebelum `VtfLlm` dibuat `ai_models_ui.js` → selamanya `'nlu'` | `provider()` fungsi lazy yang mendeteksi ulang selama cache masih `'nlu'` |
+| BH-78 | `local_ai.js` | Tombol Think "Always" tidak memicu LLM | gerbang `chat()` hanya membuka LLM untuk prompt > 7 kata atau toolMode | `wantsThink` masuk gerbang |
+| BH-79 | `chat_popup.js` | Panel pikir terlihat tetapi terpotong di bawah log | `<details>` dibuka tanpa menggulir | listener `toggle` + `scrollIntoView`/`scrollDown` |
+| **BH-87** | `output_guard.js`, `thinking_engine.js`, `streaming.rs` | Panel kosong **dan** blok `<think>` mentah muncul di jawaban | Model nyata mengirim **dua** blok: `<think>\n\n</think><think>isi…</think>{json}`. Ketiga pemisah hanya mengenali blok pertama | `splitThink` mengumpulkan semua blok; `ThinkingStream` bisa kembali ke fase `think`; `ThinkSplitter` Rust punya cabang `Outside → Inside` + `open_prefix_len` |
+
+**BH-87 adalah jawaban langsung atas keluhan "belum terlihat".** Buktinya bukan
+opini: keluaran mentah model ditangkap dari `llama-server` (`docs/distill_progress_4b.jsonl`
+baris p06 `last_text`) dan memperlihatkan dua blok itu. Dengan perbaikan ini,
+prompt yang sama (mode Full, 256 token) **lulus dalam 1 percobaan**.
+
+Verifikasi visual: `node tests/test_thinking_visible_release.js` — 3 viewport
+(360×640, 412×915, 480×854), screenshot di `docs/screenshots/user-journey/`.
+Test itu memakai jalur pengguna sungguhan: boot → set Think = Always → kirim
+prompt → panel harus `isVisible()` dengan `width>0 && height>0`.
+
+### 9.2 Hasil 4B (nyata, bukan simulasi)
+
+- Berkas `Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf`, 2.815.884.448 B,
+  SHA-256 `70e88747…a18c70`, magic `GGUF`, 393 tensor.
+- Force Distill 8 prompt × 3 mode: **Off 8/8, Light 7/8, Full 5/8** (sebelum BH-83/87),
+  rata-rata percobaan 1,00 / 1,00 / 1,38. Rincian: `docs/distill_bench_4b.json`.
+- Throughput host: prompt 3,0–3,7 tok/s, generasi 4,5–5,5 tok/s (2 core, tanpa GPU).
+- Kesimpulan yang mengubah desain: **instruksi berpikir menurunkan** keberhasilan
+  tool call pada 4B. Default tetap `off`; `full` diberi peringatan biaya token.
+
+### 9.3 Hasil 9B (terukur, tidak bisa dijalankan di sini)
+
+- `Qwen3.5-9B-shrunk-outQ6K.gguf`, 3.742.559.520 B, SHA-256 `0e3522e7…ee044`.
+- 427 tensor, 8,95 B parameter, `n_layer` 32, `n_embd` 4096, vocab 248.320,
+  `n_ctx` 262.144. Komposisi: IQ2_S 1,71 GiB · Q6_K 796 MiB · Q4_K 450 MiB · F32 4 MiB;
+  `output.weight` = Q6_K.
+- Muat **gagal** di mesin 3,9 GB: `mmap failed: Cannot allocate memory`.
+  Butuh ≈ 4,0–4,3 GB bebas. Catatan: `docs/llama_bench_9b.json`.
+- Perilaku "macet di `<think>`" **belum terverifikasi** — butuh perangkat ≥ 6 GB.
+
+### 9.4 Yang berubah di Rust
+
+- `gguf.rs`: `QuantScheme` + `quant_scheme()` — byte per tipe, tipe dominan,
+  `output.weight`, flag `mixed`, `label()` untuk UI.
+- `jni_bridge.rs`: `meta_report` mengirim `quant_scheme`, `quant_mixed`,
+  `quant_types`, `output_weight_quant`.
+- `streaming.rs`: `ThinkSplitter` menangani blok pikir berulang + tag terbelah
+  pada fase `Outside`; spasi antar-blok tidak masuk jawaban.
+- `cargo test --lib` = **183 lulus**, `cargo clippy --all-targets -- -D warnings` bersih.
+- `cargo test --features llm,jni-bridge` **tidak dijalankan** (butuh llama.cpp
+  statis untuk target host; build itu > 30 menit di 2 core).
+
+### 9.5 Yang **tidak** dikerjakan dan alasannya
+
+1. **APK rilis tidak dibangun ulang.** Lingkungan ini tidak punya Android SDK,
+   NDK 27, JDK 17 (hanya JDK 11), Gradle, maupun keystore. Rincian + langkah
+   reproduksi ada di `RELEASE_BUILD_NOTES.md`. Tidak ada klaim "APK sudah diuji".
+2. **Uji runtime perangkat** tidak mungkin (tanpa KVM/ADB).
+3. **Force Distill re-run penuh 24 permintaan** tidak diulang setelah BH-87;
+   hanya 3 permintaan yang sebelumnya gagal yang diuji ulang (lihat laporan).
+   Alasan: satu permintaan ≈ 5 menit di mesin ini, dan server kehabisan RAM
+   setelah 5–6 permintaan panjang.
