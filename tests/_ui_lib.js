@@ -77,6 +77,19 @@ const BRIDGES = `
     })();
 `;
 
+/* Loki Chromium milik distribusi (BH-76): paket `playwright` hanya menyertakan
+ * meta-paket, binernya diunduh terpisah. Di mesin tanpa unduhan itu semua uji
+ * UI berubah jadi SKIP yang tidak terlihat, sehingga laporan "Playwright
+ * hijau" tidak membuktikan apa pun. VTF_CHROMIUM memaksa biner tertentu, dan
+ * kandidat di bawah dicoba berurutan sebelum menyerah. */
+const CHROMIUM_CANDIDATES = [
+    process.env.VTF_CHROMIUM,
+    '/usr/local/bin/chromium',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome'
+].filter(Boolean);
+
 async function launch() {
     let chromium;
     try {
@@ -84,13 +97,25 @@ async function launch() {
     } catch (err) {
         return { skip: 'modul playwright tidak terpasang' };
     }
-    try {
-        return { browser: await chromium.launch({
-            args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox']
-        }) };
-    } catch (err) {
-        return { skip: 'chromium tidak tersedia: ' + String(err.message || err).split('\n')[0] };
+    const args = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'];
+    let lastErr = null;
+    for (const exe of CHROMIUM_CANDIDATES) {
+        if (!fs.existsSync(exe)) continue;
+        try {
+            return { browser: await chromium.launch({ executablePath: exe, args }) };
+        } catch (err) {
+            lastErr = err;
+        }
     }
+    try {
+        return { browser: await chromium.launch({ args }) };
+    } catch (err) {
+        lastErr = lastErr || err;
+    }
+    return {
+        skip: 'chromium tidak tersedia: ' + String((lastErr && lastErr.message) || lastErr || 'tidak ditemukan').split('\n')[0] +
+            ' (set VTF_CHROMIUM=/path/ke/chromium)'
+    };
 }
 
 async function boot(browser, vp) {
