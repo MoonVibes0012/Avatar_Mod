@@ -81,3 +81,42 @@ opt-level = 1
 # kalau tidak dioptimasi).
 [profile.dev.package."*"]
 opt-level = 2
+
+# Target yang hanya bisa dikompilasi dengan backend LLM asli. Tanpa ini,
+# `cargo clippy --all-targets` (fitur default) gagal di E0432 karena
+# `llm::llama::Engine` tidak ada — padahal itu memang disengaja (stub).
+[[example]]
+name = "llm_matrix"
+required-features = ["llm"]
+
+[[example]]
+name = "llm_bad_matrix"
+required-features = ["llm"]
+
+[[test]]
+name = "tests_llama_engine"
+required-features = ["llm"]
+
+[[example]]
+name = "fa_bench"
+required-features = ["llm"]
+
+[[example]]
+name = "gguf_probe"
+required-features = ["llm"]
+
+[[example]]
+name = "gtest"
+required-features = ["llm"]
+
+[[example]]
+name = "gtest2"
+required-features = ["llm"]
+
+[[example]]
+name = "gtest3"
+required-features = ["llm"]
+
+[[example]]
+name = "tokprobe"
+required-features = ["llm"]
