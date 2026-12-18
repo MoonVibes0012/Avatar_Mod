@@ -32,13 +32,14 @@ if command -v zip >/dev/null 2>&1; then
     -x "app/build/*" "build/*" "dist/*" \
     -x "*.so" "*.apk" "*.aab" "*.jks" "*.keystore" \
     -x "keystore.properties" "local.properties" \
+    -x ".release-assets/*" "*/.release-assets/*" \
     -x "*.log" "*/.DS_Store"
 else
   # Fallback tanpa zip: python zipfile dengan filter yang sama.
   python3 - "$ROOT" "$OUT" <<'PY'
 import os, sys, zipfile
 root, out = sys.argv[1], sys.argv[2]
-SKIP_DIRS = {'node_modules', '.git', 'target', 'build', '.gradle', 'dist'}
+SKIP_DIRS = {'node_modules', '.git', 'target', 'build', '.gradle', 'dist', '.release-assets'}
 SKIP_EXT = ('.so', '.apk', '.aab', '.jks', '.keystore', '.log')
 SKIP_FILES = {'keystore.properties', 'local.properties', '.DS_Store'}
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
