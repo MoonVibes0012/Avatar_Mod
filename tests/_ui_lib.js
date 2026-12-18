@@ -95,7 +95,7 @@ async function launch() {
     try {
         chromium = require('playwright').chromium;
     } catch (err) {
-        return { skip: 'modul playwright tidak terpasang' };
+        return noBrowser('modul playwright tidak terpasang');
     }
     const args = ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'];
     let lastErr = null;
@@ -112,10 +112,25 @@ async function launch() {
     } catch (err) {
         lastErr = lastErr || err;
     }
-    return {
-        skip: 'chromium tidak tersedia: ' + String((lastErr && lastErr.message) || lastErr || 'tidak ditemukan').split('\n')[0] +
-            ' (set VTF_CHROMIUM=/path/ke/chromium)'
-    };
+    return noBrowser('chromium tidak tersedia: ' +
+        String((lastErr && lastErr.message) || lastErr || 'tidak ditemukan').split('\n')[0] +
+        ' (set VTF_CHROMIUM=/path/ke/chromium)');
+}
+
+/**
+ * BH-76 kambuh: dulu "browser tidak ada" menjadi SKIP yang dibaca run_all
+ * sebagai LULUS. Sekarang default-nya GAGAL — gerbang UI tanpa piksel yang
+ * diperiksa adalah laporan palsu. VTF_ALLOW_NO_BROWSER=1 hanya untuk mesin
+ * yang mustahil memasang Chromium, dan itu harus disebut di laporan.
+ */
+function noBrowser(reason) {
+    if (process.env.VTF_ALLOW_NO_BROWSER === '1') {
+        console.log('  ! SKIP-DIIZINKAN (' + reason + ') — hasil UI TIDAK terbukti');
+        return { skip: reason };
+    }
+    throw new Error('Uji UI tidak bisa dijalankan: ' + reason +
+        '\n  Pasang: npm i -D playwright && npx playwright install chromium' +
+        '\n  Atau set VTF_CHROMIUM=/path/ke/chromium (dan VTF_ALLOW_NO_BROWSER=1 bila memang mustahil).');
 }
 
 async function boot(browser, vp) {

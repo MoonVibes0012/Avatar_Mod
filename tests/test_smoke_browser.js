@@ -25,8 +25,14 @@ let chromium;
 try {
     ({ chromium } = require('playwright'));
 } catch (e) {
-    console.log('  (dilewati: playwright tidak terpasang — npm i -D playwright)');
-    process.exit(0);
+    // BH-76: "dilewati" bukan "lulus". Tanpa browser, uji ini gagal.
+    if (process.env.VTF_ALLOW_NO_BROWSER === '1') {
+        console.log('  ! SKIP-DIIZINKAN: playwright tidak terpasang — UI TIDAK terbukti');
+        process.exit(0);
+    }
+    console.error('  ✗ playwright tidak terpasang — gerbang UI wajib (BH-76).');
+    console.error('    npm i -D playwright && npx playwright install chromium');
+    process.exit(1);
 }
 
 // Jembatan Android yang di produksi disuntikkan WebView. Di browser harus

@@ -57,9 +57,13 @@ function findApks() {
 
 const apks = findApks();
 if (!apks.length) {
-    console.log('SKIP test_r8_safety: tidak ada APK release.');
-    console.log('     Jalankan `./gradlew assembleRelease` lalu ulangi, atau set VTF_APK=<path>.');
-    process.exit(0);
+    if (process.env.VTF_ALLOW_NO_APK === '1') {
+        console.log('SKIP-DIIZINKAN test_r8_safety: tidak ada APK release (hasil R8 TIDAK terbukti).');
+        process.exit(0);
+    }
+    console.error('✗ test_r8_safety: tidak ada APK release — gerbang R8 tidak bisa lulus tanpa artefak.');
+    console.error('  Jalankan `./gradlew assembleRelease` lalu ulangi, atau set VTF_APK=<path>.');
+    process.exit(1);
 }
 
 // ------------------------------------------------------------- util zip/elf
