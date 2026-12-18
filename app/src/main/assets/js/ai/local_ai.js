@@ -353,6 +353,27 @@
     }
 
     /** Satu pintu generasi: selalu lewat VtfLlm (native) atau API browser. */
+    /**
+     * System prompt untuk jalur PROSA (jawaban naratif / analisis gambar).
+     * Tidak memakai template Distill: itu untuk tool call.
+     */
+    function proseSystem(text, extra) {
+        var base = extra || '';
+        var R = window.VtfReasoning;
+        var F = window.VtfFiction;
+        if (R && typeof R.shouldUse === 'function' && R.shouldUse(text, {})) {
+            base = R.applySystem(base, {
+                mode: 'r1',
+                lang: R.language(),
+                maxTokens: R.effectiveBudget(768)
+            });
+        }
+        if (F && typeof F.shouldUse === 'function' && F.shouldUse(text, {})) {
+            base = F.applySystem(base, { mode: F.mode(), lang: F.language() });
+        }
+        return base;
+    }
+
     async function generate(req) {
         var prefs = guardPrefs();
         var perf = perfPrefs();
@@ -398,23 +419,47 @@
         var tools = toolsForAi();
         var modelInfo = { name: currentModelName(), tools: undefined };
         var distill = window.VtfDistill || null;
+        var reasoning = window.VtfReasoning || null;
+        var fiction = window.VtfFiction || null;
         var distillUsed = false;
         var distillFellBack = false;
+        var reasoningUsed = false;
 
         // Force Distill: sisipkan template pola DeepSeek ke system prompt.
         // Mode off → hook tetap ada tapi tidak mengubah apa pun, kecuali
         // retry (fallback) diizinkan dan percobaan sebelumnya gagal.
+        // Sesudahnya: Force Reasoning (R1) lalu Mode Fiksi — urutan ini
+        // penting, karena Reason mengatur bentuk blok pikir dan Fiksi hanya
+        // mengatur suara jawaban.
         function systemHook(system, info) {
-            if (!distill) return system;
-            var use = distill.shouldUse(text, { failed: info.attempt > 0 });
-            if (!use) return system;
-            distillUsed = true;
-            if (info.attempt > 0 && distill.mode() === 'off') distillFellBack = true;
-            return distill.applySystem(system, {
-                mode: distill.mode() === 'off' ? 'light' : distill.mode(),
-                lang: distill.language(),
-                withSeeds: distill.withSeeds({ mode: distill.mode() })
-            });
+            var out = system;
+            if (distill) {
+                var use = distill.shouldUse(text, { failed: info.attempt > 0 });
+                if (use) {
+                    distillUsed = true;
+                    if (info.attempt > 0 && distill.mode() === 'off') distillFellBack = true;
+                    out = distill.applySystem(out, {
+                        mode: distill.mode() === 'off' ? 'light' : distill.mode(),
+                        lang: distill.language(),
+                        withSeeds: distill.withSeeds({ mode: distill.mode() })
+                    });
+                }
+            }
+            if (reasoning && reasoning.shouldUse(text, { nluOnly: false })) {
+                reasoningUsed = true;
+                out = reasoning.applySystem(out, {
+                    mode: 'r1',
+                    lang: reasoning.language(),
+                    maxTokens: reasoning.effectiveBudget(prefs.thinkBudget ? Math.max(256, prefs.thinkBudget * 4) : 1024)
+                });
+            }
+            // Mode fiksi diletakkan PALING AKHIR supaya tidak menimpa aturan
+            // JSON/guardrail di atasnya. Template-nya sendiri menyatakan bahwa
+            // struktur tool call tetap dipatuhi persis.
+            if (fiction && fiction.shouldUse(text, {})) {
+                out = fiction.applySystem(out, { mode: fiction.mode(), lang: fiction.language() });
+            }
+            return out;
         }
 
         var res = await window.VtfToolCall.execute({
@@ -448,7 +493,9 @@
                     thinkMode: prefs.thinking,
                     level: res.mode === 'nlu' ? 'NLU' : 'LLM',
                     distill: distillUsed ? distill.mode() : 'off',
-                    distillFallback: distillFellBack
+                    distillFallback: distillFellBack,
+                    reasoning: reasoningUsed ? 'r1' : 'off',
+                    fiction: (fiction && fiction.mode && fiction.mode() !== 'off') ? fiction.mode() : 'off'
                 }
             };
         }
@@ -507,7 +554,14 @@
             };
         }
 
-        var gen = await generate({ system: '', prompt: prompt, max_tokens: 256, temperature: 0.3 });
+        // Jalur PROSA (analisis gambar): di sini R1 dan Mode Fiksi benar-benar
+        // dipakai — beda dari jalur tool call yang sudah punya template sendiri.
+        var gen = await generate({
+            system: proseSystem(question),
+            prompt: prompt,
+            max_tokens: 256,
+            temperature: 0.3
+        });
         if (!gen || !gen.ok) {
             return {
                 reply: '⚠ Model gagal menjawab (' + ((gen && gen.error) || 'tidak diketahui') + ').\n\n' + V.describe(features, null),

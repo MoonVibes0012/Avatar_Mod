@@ -1383,7 +1383,11 @@
         } else {
             return fail('Sebutkan dataUrl atau selector.');
         }
-        var info = v.analyze(img);
+        // vision.analyze() menuntut ImageData/typed array — elemen <img> harus
+        // digambar ke kanvas dulu. Tanpa ini tool selalu gagal "ImageData kosong"
+        // walaupun dataUrl valid (BH-88).
+        var frame = v.capture(img, 64, 48);
+        var info = v.analyze(frame);
         var n = Math.max(1, Number(a.maxColors) || 5);
         var colors = (info.dominant || []).slice(0, n);
         return ok(v.describe ? v.describe(info, n) : (info.width + '×' + info.height), {
@@ -1406,6 +1410,179 @@
         if (['native', 'forced', 'auto'].indexOf(a.mode) < 0) return fail('mode harus native/forced/auto');
         U.setMode(a.mode);
         return ok('Mode Vision: ' + a.mode, { mode: U.readMode() });
+    });
+
+    /* --- Image-to-3D (🧊) ---------------------------------------------- */
+
+    function i2d() {
+        return (window.VtfImageTo3d && typeof window.VtfImageTo3d.buildSpec === 'function') ? window.VtfImageTo3d : null;
+    }
+
+    /** Feature gambar dari dataUrl (lewat pipeline unggah yang sudah diuji). */
+    async function featuresFrom(a) {
+        var U = window.VtfVisionUpload;
+        if (!U) return { error: 'Modul unggah gambar belum dimuat.' };
+        if (a.dataUrl) {
+            if (!/^data:image\//.test(String(a.dataUrl))) return { error: 'dataUrl harus data:image/...' };
+            try {
+                var blob = await (await fetch(a.dataUrl)).blob();
+                var f = new File([blob], 'mcp-3d.' + (blob.type.split('/')[1] || 'png'), { type: blob.type });
+                var res = await U.analyzeFile(f);
+                if (!res.ok) return { error: res.error };
+                return { features: res.features };
+            } catch (e) {
+                return { error: 'gambar tidak bisa dibaca: ' + (e && e.message || e) };
+            }
+        }
+        var st = typeof U.state === 'function' ? U.state() : null;
+        if (st && st.features) return { features: st.features };
+        return { error: 'Tidak ada gambar: kirim dataUrl atau unggah lewat 📷 dulu.' };
+    }
+
+    tool('vision.build3dSpec', {
+        title: 'Spec 3D dari gambar', group: 'vision', readOnly: true,
+        description: 'Menghitung spec 3D (bagian, warna, posisi, skala) dari gambar TANPA mengubah scene.',
+        inputSchema: {
+            type: 'object',
+            properties: { dataUrl: { type: 'string' } }
+        }
+    }, async function (a) {
+        var I = i2d();
+        if (!I) return fail('Engine Image-to-3D belum dimuat.');
+        var got = await featuresFrom(a);
+        if (got.error) return fail(got.error);
+        var spec = I.buildSpec(got.features);
+        return ok(I.summaryText(spec) + ' (' + spec.kind + ')', spec);
+    });
+
+    tool('vision.build3d', {
+        title: 'Bangun 3D dari gambar', group: 'vision',
+        description: 'Menjalankan pipeline Forced Vision → primitif 3D di scene. Mengembalikan daftar objek yang dibuat.',
+        inputSchema: {
+            type: 'object',
+            properties: { dataUrl: { type: 'string' }, replaceScene: { type: 'boolean' } }
+        }
+    }, async function (a) {
+        var I = i2d();
+        if (!I) return fail('Engine Image-to-3D belum dimuat.');
+        var got = await featuresFrom(a);
+        if (got.error) return fail(got.error);
+        if (a.replaceScene !== undefined) I.setReplaceScene(!!a.replaceScene);
+        var res = I.build(got.features);
+        if (!res.ok) return fail('Pipeline 3D gagal: ' + (res.errors.join('; ') || 'tidak ada objek'));
+        return ok(res.created.length + ' objek dibuat · ' + res.spec.kind, {
+            created: res.created, errors: res.errors, spec: res.spec
+        });
+    });
+
+    tool('vision.setAutoBuild3d', {
+        title: 'Auto-build 3D saat unggah', group: 'vision',
+        description: 'Menyalakan/mematikan pembangunan 3D otomatis setiap kali gambar diunggah.',
+        inputSchema: {
+            type: 'object',
+            properties: { on: { type: 'boolean' } },
+            required: ['on']
+        }
+    }, function (a) {
+        var I = i2d();
+        if (!I) return fail('Engine Image-to-3D belum dimuat.');
+        var v = I.setAutoBuild(!!a.on);
+        return ok('Auto-build 3D: ' + (v ? 'aktif' : 'mati'), { autoBuild: v });
+    });
+
+    /* --- Force Reasoning R1-Style (🧠🧠) -------------------------------- */
+
+    function reasoning() {
+        return (window.VtfReasoning && typeof window.VtfReasoning.status === 'function') ? window.VtfReasoning : null;
+    }
+
+    tool('reasoning.setMode', {
+        title: 'Atur Force Reasoning', group: 'reasoning',
+        description: 'Mode reasoning: off | r1 (R1-Style, rantai penalaran panjang + verifikasi).',
+        inputSchema: {
+            type: 'object',
+            properties: { mode: { type: 'string', enum: ['off', 'r1'] } },
+            required: ['mode']
+        }
+    }, function (a) {
+        var R = reasoning();
+        if (!R) return fail('Modul reasoning belum dimuat.');
+        var m = R.setMode(a.mode);
+        document.dispatchEvent(new CustomEvent('vtf:reasoning', { detail: R.status() }));
+        return ok('Reasoning: ' + m, R.status());
+    });
+
+    tool('reasoning.setMaxTokens', {
+        title: 'Anggaran penalaran', group: 'reasoning',
+        description: 'Mengatur Max Reasoning Tokens (128–2048, dijepit otomatis).',
+        inputSchema: {
+            type: 'object',
+            properties: { tokens: { type: 'integer' } },
+            required: ['tokens']
+        }
+    }, function (a) {
+        var R = reasoning();
+        if (!R) return fail('Modul reasoning belum dimuat.');
+        var v = R.setMaxTokens(a.tokens);
+        return ok('Max reasoning: ' + v + ' token', { maxTokens: v });
+    });
+
+    tool('reasoning.status', {
+        title: 'Status reasoning', group: 'reasoning', readOnly: true,
+        description: 'Mengembalikan {mode, maxTokens, autoReverify, readout}.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var R = reasoning();
+        if (!R) return fail('Modul reasoning belum dimuat.');
+        return ok(R.status().readout, R.status());
+    });
+
+    tool('reasoning.reverify', {
+        title: 'Verifikasi ulang jawaban', group: 'reasoning',
+        description: 'Meminta model memeriksa ulang jawaban terakhir dengan daftar periksa R1.',
+        inputSchema: { type: 'object', properties: { answer: { type: 'string' } } }
+    }, async function (a) {
+        var R = reasoning();
+        if (!R) return fail('Modul reasoning belum dimuat.');
+        var answer = a.answer || (window.VtfChat && window.VtfChat.lastAnswer ? window.VtfChat.lastAnswer() : '');
+        if (!answer) return fail('Belum ada jawaban untuk diverifikasi.');
+        var gen = (window.VtfLocalAi && typeof window.VtfLocalAi.generate === 'function')
+            ? function (p) { return window.VtfLocalAi.generate(p); } : null;
+        if (!gen) return fail('Model lokal tidak aktif.');
+        var res = await R.reverify({ answer: answer, generate: gen });
+        return ok('Verdikt: ' + res.verdict, res);
+    });
+
+    /* --- Mode Fiksi (📖) ------------------------------------------------ */
+
+    function fiction() {
+        return (window.VtfFiction && typeof window.VtfFiction.status === 'function') ? window.VtfFiction : null;
+    }
+
+    tool('fiction.setMode', {
+        title: 'Mode fiksi', group: 'fiction',
+        description: 'Mode fiksi: off | fiction (cerita) | roleplay. Hanya mengubah gaya; kebijakan keselamatan aplikasi tetap berlaku.',
+        inputSchema: {
+            type: 'object',
+            properties: { mode: { type: 'string', enum: ['off', 'fiction', 'roleplay'] } },
+            required: ['mode']
+        }
+    }, function (a) {
+        var F = fiction();
+        if (!F) return fail('Modul fiksi belum dimuat.');
+        var m = F.setMode(a.mode);
+        document.dispatchEvent(new CustomEvent('vtf:fiction', { detail: F.status() }));
+        return ok('Mode fiksi: ' + m + ' · ' + F.disclaimerText(), F.status());
+    });
+
+    tool('fiction.status', {
+        title: 'Status mode fiksi', group: 'fiction', readOnly: true,
+        description: 'Mengembalikan {mode, badge, readout, disclaimerShown}.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var F = fiction();
+        if (!F) return fail('Modul fiksi belum dimuat.');
+        return ok(F.status().readout, F.status());
     });
 
     /* --- Force Distill DeepSeek (🧠) ----------------------------------- */

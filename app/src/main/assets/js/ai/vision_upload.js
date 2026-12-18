@@ -306,6 +306,14 @@
         paintPreview();
         paintBadge();
         toast('✓ Gambar siap: ' + state.name + ' (' + kb(state.size) + ')');
+        // Auto-build 3D (opsional, default mati): pengguna yang menyalakannya
+        // ingin satu langkah, bukan dua.
+        if (g.VtfImageTo3d && typeof g.VtfImageTo3d.autoBuild === 'function' && g.VtfImageTo3d.autoBuild()) {
+            try {
+                var built = g.VtfImageTo3d.build(res.features);
+                if (built && built.ok) toast('🧊 ' + built.created.length + ' objek 3D dibuat dari gambar');
+            } catch (e) { /* jangan gagalkan unggahan karena auto-build */ }
+        }
         return res;
     }
 
@@ -373,10 +381,16 @@
         if (typeof document === 'undefined') return;
         document.querySelectorAll('[data-vision-badge]').forEach(function (el) {
             var m = readMode();
-            el.textContent = badgeText();
+            // "+3D" hanya muncul bila Image-to-3D benar-benar aktif — badge
+            // harus mencerminkan kemampuan, bukan sekadar ada tombolnya.
+            var i2d = g.VtfImageTo3d;
+            var with3d = !!(i2d && typeof i2d.mode === 'function' && i2d.mode() === 'on');
+            el.textContent = badgeText() + (with3d ? ' +3D' : '');
             el.setAttribute('data-mode', m);
-            el.setAttribute('aria-label', 'Mode vision: ' + (MODE_LABEL[m] || 'Auto') + '. Ketuk untuk ganti.');
-            el.title = 'Mode vision: ' + (MODE_LABEL[m] || 'Auto') + ' — ketuk untuk ganti Native / Forced / Auto';
+            el.setAttribute('data-i2d', with3d ? 'on' : 'off');
+            el.setAttribute('aria-label', 'Mode vision: ' + (MODE_LABEL[m] || 'Auto') + (with3d ? ' + bangun 3D' : '') + '. Ketuk untuk ganti.');
+            el.title = 'Mode vision: ' + (MODE_LABEL[m] || 'Auto') + (with3d ? ' + bangun 3D' : '') +
+                ' — ketuk untuk ganti Native / Forced / Auto';
         });
         document.querySelectorAll('[data-vision-seg]').forEach(function (b) {
             var on = b.getAttribute('data-vision-seg') === readMode();

@@ -147,9 +147,12 @@
                 answer: '{"calls":[{"name":"scene.create","args":{"type":"box"}},{"name":"material.set","args":{"color":"#4b7be0"}}]}'
             },
             {
-                prompt: 'gerakkan lengan kanan ke atas lalu ekspresi senang',
-                think: 'Langkah 1 — Dua aksi: pose lengan kanan, ekspresi.\nLangkah 2 — Rencana: avatar.pose side=right, avatar.expression preset=happy.\nLangkah 3 — Cek: pose butuh sisi, ekspresi butuh preset; urutan pose dulu.\nLangkah 4 — Koreksi: jangan pakai transform.set (itu untuk objek, bukan tulang).',
-                answer: '{"calls":[{"name":"avatar.pose","args":{"side":"right","angle":75}},{"name":"avatar.expression","args":{"preset":"happy"}}]}'
+                // INC-01: contoh ini dulu mengajarkan `avatar.pose`, tool yang
+                // TIDAK terdaftar di mcp.js — few-shot yang mengajarkan tool
+                // hantu membuat model meniru nama yang mustahil dipanggil.
+                prompt: 'putar objek terpilih 45 derajat lalu warnai merah',
+                think: 'Langkah 1 — Dua aksi: rotasi objek, warna material.\nLangkah 2 — Rencana: transform.set rz=45, lalu material.set color merah.\nLangkah 3 — Cek: transform.set menerima rz derajat; material.set menerima nama warna atau hex.\nLangkah 4 — Tidak ada koreksi.',
+                answer: '{"calls":[{"name":"transform.set","args":{"rz":45}},{"name":"material.set","args":{"color":"merah"}}]}'
             }
         ],
         en: [
@@ -159,9 +162,10 @@
                 answer: '{"calls":[{"name":"scene.create","args":{"type":"box"}},{"name":"material.set","args":{"color":"#4b7be0"}}]}'
             },
             {
-                prompt: 'raise the right arm then smile',
-                think: 'Step 1 — Two actions: right arm pose, facial expression.\nStep 2 — Plan: avatar.pose side=right, avatar.expression preset=happy.\nStep 3 — Verify: pose needs a side, expression needs a preset; order pose first.\nStep 4 — Correct: do not use transform.set (that is for objects, not bones).',
-                answer: '{"calls":[{"name":"avatar.pose","args":{"side":"right","angle":75}},{"name":"avatar.expression","args":{"preset":"happy"}}]}'
+                // INC-01 (versi EN): lihat catatan di SEEDS.id.
+                prompt: 'rotate the selected object 45 degrees then paint it red',
+                think: 'Step 1 — Two actions: rotate the object, colour its material.\nStep 2 — Plan: transform.set rz=45, then material.set color red.\nStep 3 — Verify: transform.set takes rz in degrees; material.set takes a colour name or hex.\nStep 4 — No correction needed.',
+                answer: '{"calls":[{"name":"transform.set","args":{"rz":45}},{"name":"material.set","args":{"color":"merah"}}]}'
             }
         ]
     };

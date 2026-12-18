@@ -100,6 +100,8 @@
             '  <div class="vtf-foot-bar">',
             '    <button type="button" class="vtf-upload-btn" data-vision-pick="input" data-tip="Upload gambar (SAF: JPG/PNG/WEBP)" aria-label="Upload gambar">',
             '      <span aria-hidden="true">📷</span><span class="lb">Upload</span></button>',
+            '    <button type="button" class="vtf-upload-btn" data-i2d-build="1" data-tip="Bangun 3D dari gambar terakhir (Forced Vision → primitif)" aria-label="Bangun 3D dari gambar">',
+            '      <span aria-hidden="true">🧊</span><span class="lb">3D</span></button>',
             '    <textarea class="vtf-chat-input" id="vtfChatInput" rows="1" placeholder="Perintah… mis. buat 3 box biru"></textarea>',
             '    <button type="button" class="vtf-chat-send" id="vtfChatSend" data-tip="Kirim perintah" aria-label="Kirim">' +
             '      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></button>',
@@ -328,6 +330,10 @@
     // --------------------------------------------------------------- actions
 
     var lastStepText = '';
+    // Pertukaran terakhir (pikir + jawaban). Dipakai tombol "Verifikasi ulang"
+    // dan "Lihat langkah" di panel AI Settings — tanpa ini mereka harus
+    // menebak isi bubble terakhir dari DOM.
+    var lastExchange = { think: '', answer: '', ts: 0 };
 
     // ------------------------------------------------------------ vision UI
     // Forced Vision: gambar dianalisis di perangkat (js/ai/vision_upload.js),
@@ -411,6 +417,7 @@
             // beri jeda kecil supaya indikator mengetik terlihat natural
             await new Promise(function (r) { setTimeout(r, 220); });
             lastStepText = '';
+            lastExchange = { think: '', answer: '', ts: Date.now() };
             var res = await window.VtfLocalAi.chat(msg, function (step) {
                 showTyping(false);
                 lastStepText = step.text || '';
@@ -419,6 +426,8 @@
             }, hasImg ? { image: img.features, imageName: img.name } : undefined);
             showTyping(false);
             showAnalyzing(false);
+            lastExchange.think = res.think || '';
+            lastExchange.answer = res.reply || '';
             if (res.reply && res.reply.trim() !== lastStepText.trim()) addBotRich(res.reply, res.thinkMeta);
             // Transparansi: bila model berpikir, tampilkan panelnya (tertutup).
             if (res.think) addThink(res.think, res.thinkMeta);
@@ -440,6 +449,30 @@
 
     // ------------------------------------------------------------ interactions
 
+    /**
+     * Tombol 🧊 di bilah bawah: bangun primitif 3D dari gambar terakhir.
+     * Semua kerja berat ada di image_to_3d_engine; di sini hanya laporan.
+     */
+    function build3dInChat() {
+        var I = window.VtfImageTo3d;
+        var VU = window.VtfVisionUpload;
+        if (!I) { addSys('Modul Image-to-3D belum dimuat.'); return; }
+        var st = VU && typeof VU.state === 'function' ? VU.state() : null;
+        if (!st || !st.features) {
+            addSys('Unggah gambar dulu (📷 Upload), lalu tekan 🧊 3D.');
+            return;
+        }
+        var res = I.build(st.features);
+        if (!res.ok) {
+            addSys('⚠ Gagal membangun 3D: ' + (res.errors.join('; ') || 'tidak ada objek'));
+            return;
+        }
+        var spec = res.spec;
+        addSys('🧊 ' + res.created.length + ' objek dari gambar · ' + spec.kind +
+            ' · keyakinan ' + Math.round(spec.stats.confidence * 100) + ' %');
+        addTool({ text: 'Objek dibuat: ' + res.created.join(', ') });
+    }
+
     function bindHeader() {
         root.querySelectorAll('[data-act]').forEach(function (b) {
             b.addEventListener('click', function (e) {
@@ -455,9 +488,19 @@
             });
         });
 
+        // Tombol 🧊 3D di bilah bawah (bukan data-act: dipakai juga saat
+        // panel AI Settings memicu pipeline yang sama).
+        var i2dBtn = root.querySelector('[data-i2d-build]');
+        if (i2dBtn) {
+            i2dBtn.addEventListener('click', function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                build3dInChat();
+            });
+        }
+
         // Drag dengan pointer events (mouse + sentuh)
-        var dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
-        headEl.addEventListener('pointerdown', function (e) {
+        var dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;        headEl.addEventListener('pointerdown', function (e) {
             if (e.target.closest('[data-act]')) return;
             if (isMobile()) return;
             dragging = true;
@@ -582,6 +625,9 @@
         renderBot: addBotRich,
         // Forced Vision (js/ai/vision_upload.js) memakai shell chat ini.
         visionMode: visionModeEffective,
+        // Isi pertukaran terakhir — dipakai reasoning_engine/UI pengaturan.
+        lastThink: function () { return lastExchange.think || ''; },
+        lastAnswer: function () { return lastExchange.answer || ''; },
     };
 
     window.addEventListener('resize', function () { if (root && !root.classList.contains('vtf-hidden')) applyGeom(); });
