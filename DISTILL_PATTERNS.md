@@ -206,3 +206,43 @@ mode Full", melainkan blok pikir kedua yang bocor ke jawaban sehingga parser
 tidak menemukan JSON. Angka lengkap: `docs/distill_bench_4b_after.json`.
 Batas kejujuran: hanya 3 baris yang diuji ulang, bukan seluruh 24; sisa 21 baris
 di `docs/distill_bench_4b.json` tetap dari sebelum perbaikan.
+
+---
+
+## D. Sesi v20 (18 Des 2026) — dspark tidak bisa diuji, pola diperbaiki
+
+### D.1 `dspark_qwen3_4b_block7` bukan kandidat pola
+
+`deepseek-ai/dspark_qwen3_4b_block7` (2,79 GB, 64 tensor, 1,39 B parameter)
+adalah **drafter spekulatif** untuk target Qwen3-4B: 5 layer, `block_size 7`,
+`fc` 12800→2560 yang memakan hidden state dari layer target 1/9/17/25/33, plus
+`markov_head` dan `confidence_head`. Ia tidak menghasilkan bahasa sendiri, dan
+llama.cpp tidak punya arsitektur `qwen3dspark`. Jadi ia **tidak** bisa dipakai
+mengukur pola `<think>`. Detail: `docs/model_dissect_dspark.md`.
+
+Konsekuensi untuk dokumen ini: pola di bagian A–C tetap berasal dari
+Qwen3.5-4B-DeepSeek-Distill, dan itu satu-satunya dasar yang sah.
+
+### D.2 Koreksi few-shot: tool hantu `avatar.pose` (INC-01)
+
+Template `v1` mengajarkan `avatar.pose` — tool yang **tidak terdaftar** di
+`mcp.js`. Model meniru contoh, guard menolak, lalu retry. Contoh diganti:
+
+```json
+{"calls":[{"name":"transform.set","args":{"rz":45}},
+          {"name":"material.set","args":{"color":"merah"}}]}
+```
+
+Alasannya bukan selera: `transform.set` menerima `rz` derajat dan
+`material.set` menerima nama warna, keduanya ada di registry, dan urutannya
+(transform lalu material) mengajarkan pola "satu aksi per langkah". Uji
+`tests/test_inconsistency.js` sekarang mencocokkan **setiap** nama tool di
+few-shot dengan registry, jadi kelas bug ini tidak bisa kembali diam-diam.
+
+### D.3 Rekomendasi untuk sesi berikut
+
+1. Uji Force Distill pada model chat yang benar-benar bisa dimuat; jangan
+   memakai drafter.
+2. Bila ingin mengeksperimen DSpark, targetnya harus **pasangan**: drafter +
+   Qwen3-4B target, dan itu butuh implementasi graf di llama.cpp (C++), bukan
+   perubahan `llama.rs`.

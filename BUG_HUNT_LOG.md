@@ -1133,3 +1133,121 @@ sekaligus fiturnya mati.
   karakter pertama) dan mengembalikan `error` dari backend, sehingga kegagalan
   jaringan bisa dibedakan dari kegagalan model.
 - **Status**: FIXED.
+
+Tag `v20` — sesi 18 Des 2026 (toolchain lengkap, libc++ audit, Image-to-3D,
+R1-Reasoning, Mode Fiksi, Inconsistency Hunter).
+
+### BH-87 — `vision.analyze` lewat MCP selalu gagal "ImageData kosong"
+
+- **Gejala**: tool `vision.analyze` dengan `dataUrl` valid tetap menolak:
+  `ImageData kosong`. Jalur unggah (📷) berjalan normal, jalur MCP tidak.
+- **Lokasi**: `app/src/main/assets/js/ai/mcp.js` (handler `vision.analyze`).
+- **Akar**: `VtfVision.analyze()` menerima `ImageData`/typed array; handler MCP
+  mengirim elemen `<img>` hasil `new Image()`. Tidak ada konversi lewat kanvas.
+- **Perbaikan**: `VtfVision.capture(img, 64, 48)` dipakai lebih dulu, sehingga
+  kedua jalur (unggah & MCP) memberi tipe data yang sama.
+- **Test pengunci**: `tests/test_image_to_3d.js` (pipeline fitur) +
+  `tests/test_vision_upload.js` (jalur unggah).
+
+### BH-88 — "Time bomb" libc++: gerbang rilis memakai proksi, bukan bukti
+
+- **Gejala**: APK ter-sign, terpasang, lalu `dlopen failed: library
+  "libc++_shared.so" not found` atau `Cannot locate symbol
+  "_ZTVN10__cxxabiv117__class_type_infoE"`. Tidak ada satu pun uji yang bisa
+  menangkapnya sebelum perangkat.
+- **Lokasi**: `app/build.gradle.kts` (`verifyNativeLibs`), `tools/stage_native_libs.sh`,
+  `LocalLlmBridge.kt` (load order).
+- **Akar**: (a) `verifyNativeLibs` hanya memeriksa keberadaan + ukuran ≥ 3 MB;
+  (b) tidak ada pemeriksaan `p_align` 16 KB; (c) `System.loadLibrary` dipanggil
+  sekali tanpa urutan eksplisit, sehingga pesan gagalnya tidak menunjuk langkah.
+- **Perbaikan**:
+  1. `tools/audit_libcxx.sh` — ELF machine per ABI, `p_align` (16 KB untuk
+     arm64, 4 KB untuk 32-bit), SHA `libc++_shared.so` vs NDK, rantai NEEDED,
+     kecocokan simbol C++/cxxabi (dengan `@VERSI` dipotong dan simbol libc
+     dikecualikan), simbol JNI, penanda llama.cpp + shim.
+  2. `verifyNativeLibs` memanggil skrip itu lewat `ProcessBuilder`; gagal =
+     `assembleRelease` batal.
+  3. `LocalLlmBridge.loadInOrder()` — `c++_shared` dulu, lalu pustaka utama,
+     tiap langkah `try/catch`, jejak dikirim ke UI (`loadSteps`).
+- **Catatan penting**: percobaan pertama audit memakai `nm -D` dan melaporkan
+  0 simbol `llama_` pada build yang sehat (fungsi C statis memang tidak masuk
+  tabel dinamis). Itu alarm palsu — diperbaiki dengan penanda string.
+- **Test pengunci**: `tests/test_libcxx_audit.js`, `tools/audit_libcxx.sh`.
+
+### BH-89 — Chat tidak menyimpan jawaban terakhir, "Verifikasi ulang" harus mengikis DOM
+
+- **Gejala**: tombol verifikasi ulang butuh teks jawaban; satu-satunya sumber
+  adalah bubble terakhir di DOM, yang bisa berisi 3 pesan sistem/alat.
+- **Lokasi**: `app/src/main/assets/js/ai/chat_popup.js`.
+- **Perbaikan**: `lastExchange = {think, answer, ts}` diisi setiap kali model
+  menjawab, diekspos sebagai `VtfChat.lastThink()` / `VtfChat.lastAnswer()`.
+- **Test pengunci**: `tests/test_reasoning_engine.js` (reverify memakai kontrak
+  `{answer, generate}`), `tests/test_fiction_engine.js`.
+
+### BH-90 — Few-shot Distill mengajarkan `avatar.pose` yang tidak terdaftar
+
+- **Gejala**: model meniru contoh, memanggil tool hantu, guard menolak, retry
+  sampai batas loop. Mode Full malah menurunkan kepatuhan (5/8).
+- **Perbaikan**: contoh diganti `transform.set` + `material.set`; uji
+  INCONSISTENCY mencocokkan nama tool di few-shot dengan registry.
+- **Test pengunci**: `tests/test_inconsistency.js` (INC-01),
+  `tests/test_distill_engine.js`.
+
+### BH-91 — 10 uji browser "lulus" tanpa pernah membuka halaman
+
+- **Gejala**: tanpa `playwright`, setiap uji UI `process.exit(0)`;
+  `run_all.js` membaca exit 0 sebagai lulus. Laporan "Playwright hijau" tidak
+  membuktikan satu piksel pun (kambuhnya BH-76).
+- **Perbaikan**: `tests/_ui_lib.js` melempar error bila browser tidak ada
+  (`VTF_ALLOW_NO_BROWSER=1` hanya untuk mesin mustahil, dan dicetak sebagai
+  "SKIP-DIIZINKAN"); `test_smoke_browser.js` dan `test_r8_safety.js` ikut
+  gagal bila prasyaratnya tidak ada.
+- **Test pengunci**: `tests/test_smoke_browser.js` (kini benar-benar jalan:
+  19 pemeriksaan), `tests/test_r8_safety.js`.
+
+### BH-92 — Tombol "Bangun 3D" bisa menampilkan sukses tanpa objek
+
+- **Gejala**: pipeline 3D mengembalikan `ok:true` bila sebagian objek gagal,
+  sehingga toast "6 objek dibuat" bisa muncul untuk 2 objek.
+- **Perbaikan**: `apply()` mengembalikan `created[]` + `errors[]`; UI dan bilah
+  chat selalu menampilkan `created.length`, dan `errors` dicetak terpisah.
+- **Test pengunci**: `tests/test_image_to_3d.js` ("apply() dengan satu objek
+  gagal → sisanya tetap dibuat").
+
+### BH-93 — `return@init` di dalam `init {}` tidak boleh (build Kotlin gagal)
+
+- **Gejala**: `./gradlew assembleRelease` mati di
+  `compileReleaseKotlin`: `LocalLlmBridge.kt:105:21 'return' is prohibited here`.
+  Blok `init` bukan fungsi, jadi `return@init` ilegal — APK tidak pernah jadi.
+- **Akar**: penambahan `loadInOrder()` di FASE 2 memakai `return@init` untuk
+  keluar lebih awal ketika `libc++` gagal dimuat.
+- **Perbaikan**: diubah menjadi `if (!loaded.first) { ... } else { probe versi }`
+  sehingga tidak ada lompatan keluar dari `init`.
+- **Test pengunci**: `./gradlew assembleRelease` sendiri (kompilasi Kotlin
+  adalah gerbangnya), lalu `tests/test_r8_safety.js` pada APK hasilnya.
+
+### BH-94 — Audit libc++ salah menyalahkan APK yang hanya di-strip AGP
+
+- **Gejala**: `tools/audit_libcxx.sh --apk` menolak APK rilis:
+  "libc++_shared.so BERBEDA dari NDK (4397241b… vs f9992c4b…)" walau ABI benar,
+  `p_align` 16 KB, dan 172 simbol C++ terpenuhi. `test_libcxx_audit.js`
+  ikut merah 1/7.
+- **Akar**: AGP menjalankan `strip` saat mengemas, jadi byte berkas berubah
+  sementara isi dinamisnya identik. Perbandingan SHA mentah hanya sah untuk
+  folder staging (`jniLibs/`), bukan untuk isi APK.
+- **Perbaikan**: mode `--apk` membandingkan **himpunan simbol dinamis** dengan
+  NDK; hash mentah tetap wajib sama di mode direktori. Perbedaan dynsym tetap
+  dilaporkan sebagai temuan.
+- **Test pengunci**: `tools/audit_libcxx.sh --apk …`,
+  `tests/test_libcxx_audit.js` (7/7).
+
+### BH-95 — `docs/security/release_cert.sha256` tidak ada → sidik jari tidak diperiksa
+
+- **Gejala**: `test_r8_safety.js` hanya mencetak "sertifikat tidak diperiksa"
+  dan tetap 12/0 — artinya APK bisa ditandatangani keystore apa pun tanpa
+  gerbang. Pemeriksaan sertifikat tidak pernah benar-benar berjalan.
+- **Akar**: berkas pembanding belum pernah dibuat untuk keystore baru.
+- **Perbaikan**: `docs/security/release_cert.sha256` dibuat (format
+  `AA:BB:…`, huruf besar) berisi SHA-256 sertifikat keystore 2.1.0. Uji kini
+  membandingkan `apksigner --print-certs` dengan berkas itu (18 lulus, 0 gagal).
+- **Test pengunci**: `tests/test_r8_safety.js` butir 6.

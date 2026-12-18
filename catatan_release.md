@@ -1,8 +1,17 @@
 # VTuber Forge 2.1.0 — Final Release
 
 **Tanggal:** 16 Desember 2026 · **Build:** 210 (`com.onisonge.vtuberforge`) ·
-**APK:** `app-arm64-v8a-release.apk` (4,25 MiB, utama), `app-armeabi-v7a-release.apk` (4,04 MiB) ·
-**Sertifikat SHA-256:** `C0:B1:90:4A:66:C4:EB:03:61:5F:92:AF:E6:12:C4:91:77:75:0D:04:5F:04:E6:52:62:DD:D3:4C:1D:EE:A3:2E`
+**APK:** `app-arm64-v8a-release.apk` (4,48 MiB, utama), `app-armeabi-v7a-release.apk` (4,26 MiB) ·
+**Sertifikat SHA-256:** `F1:32:23:F1:F0:31:76:B3:11:B8:BE:E8:1C:A9:B0:96:AF:DF:57:1E:D6:B7:F5:9B:5A:D2:99:07:90:1A:96:E3`
+
+> ⚠️ **Kunci rilis 2.1.0 berganti** (18 Des 2026). APK di paket ini ditandatangani
+> keystore **baru** `F1:32:23:…:96:E3`; APK versi lama memakai `C0:B1:90:4A:…:A3:2E`.
+> Android menolak memperbarui aplikasi lintas kunci, jadi **uninstall versi lama
+> dulu** (data hilang — ekspor scene lebih dulu). Bukti verifikasi:
+> `apksigner verify --print-certs` → `f13223f1f03176b311b8bee81ca9b096afdf571ed6b7f59b5ad29907901a96e3`,
+> dicocokkan otomatis oleh `tests/test_r8_safety.js` lewat
+> `docs/security/release_cert.sha256`.
+
 
 Rilis ini menutup siklus 2.1 dengan empat hal yang benar-benar mengubah
 pengalaman memakai model kecil di HP: **Flash Attention + KV cache

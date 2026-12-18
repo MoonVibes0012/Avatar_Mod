@@ -13,6 +13,89 @@ Terakhir diperbarui: sesi 17 Desember 2026 (rotasi kunci + APK rilis baru).
 
 ---
 
+## 0-A. Sesi 18 Desember 2026 (v20) — toolchain, libc++ audit, 3 fitur baru
+
+Mesin sesi ini: 2 vCPU / 3,9 GB RAM / 10 TB disk, tanpa perangkat Android.
+Semua yang di bawah **diverifikasi di mesin ini**, bukan diasumsikan.
+
+| Hal | Status | Bukti |
+|---|---|---|
+| JDK 17 (Temurin 17.0.21.1) + SDK 35 + build-tools 35 + NDK 27.2.12479018 | SELESAI | `java -version`=17, `sdkmanager --list_installed` |
+| Rust toolchain + target `aarch64-linux-android`, `armv7-linux-androideabi` + cargo-ndk 4.1.2 | SELESAI | build `.so` dua ABI berhasil |
+| Chromium Playwright | SELESAI (khusus mesin ini) | `PLAYWRIGHT_BROWSERS_PATH=~/.pw-browsers` (path default tidak bisa ditulis) |
+| llama.cpp statis untuk dua ABI | SELESAI | `build-arm64/src/libllama.a` 108 MB, `build-armv7/src/libllama.a` 74 MB |
+| Audit libc++ (`tools/audit_libcxx.sh`) + gerbang di `verifyNativeLibs` | SELESAI | lihat §0-B |
+| Image-to-3D (Forced Vision → primitif) | SELESAI | `tests/test_image_to_3d.js` 14/14, `tests/test_ai_modes_ui.js` 51/51 |
+| Force Reasoning R1-Style | SELESAI | `tests/test_reasoning_engine.js` 14/14 |
+| Mode Fiksi (pengganti "Abliterated/Uncensored") | SELESAI — **beda dari brief**, lihat §0-C | `tests/test_fiction_engine.js` 11/11 |
+| Inconsistency Hunter | SELESAI | `INCONSISTENCY_LOG.md` INC-01..08, `tests/test_inconsistency.js` |
+| `budget.rs` sadar `hidden` + tipe KV; `budget_report` baca metadata GGUF | SELESAI | `cargo test --lib` 186 hijau (+3 uji baru) |
+| `dspark_qwen3_4b_block7` diuji di llama.rs | **TIDAK BISA** — artefak bukan model chat (§0-D) | `docs/model_dissect_dspark.md` |
+| Uji FPS di Mali asli / 16 KB page di perangkat | BELUM | tidak ada perangkat |
+
+### 0-B. Hasil audit libc++ (BH-88)
+
+```
+arm64-v8a : ELF AArch64 ✓ · p_align 0x4000 (16 KB) ✓ · SHA libc++ = NDK ✓
+            NEEDED tertutup ✓ · 172 simbol C++/cxxabi terpenuhi ✓
+            2 simbol JNI ✓ · 499 penanda llama.cpp + shim ✓
+armeabi-v7a: ELF ARM ✓ · p_align 0x1000 (normal 32-bit) ✓ · SHA = NDK ✓
+            NEEDED tertutup ✓ · 173 simbol C++ terpenuhi ✓ · 2 JNI ✓ · 498 penanda ✓
+```
+
+Temuan yang mengubah kode:
+
+1. `-static-libstdc++` di `.cargo/config.toml` **diabaikan clang** (peringatan
+   linker: "argument unused"). Artinya `.so` tidak self-contained — komentar
+   lama yang menyatakan sebaliknya dihapus. Ketergantungan `libc++_shared.so`
+   kini ditangani `stage_native_libs.sh` + diverifikasi audit.
+2. `+fp-armv8` pada target aarch64 memicu peringatan yang akan menjadi hard
+   error di rustc berikutnya → dihapus (NEON sudah menyiratkannya).
+3. `verifyNativeLibs` memanggil audit; gagal = `assembleRelease` batal.
+4. `LocalLlmBridge.loadInOrder()` memuat `c++_shared` lebih dulu, mencatat
+   langkah, dan mengirim `loadSteps` ke UI.
+5. Detektor pertama saya memakai `nm -D` dan melaporkan "0 simbol llama_" pada
+   build yang sehat — **alarm palsu**; diganti penanda string
+   (`ggml_backend`/`llama_model_`/`llama_sampler_chain` + `vtf-json`).
+
+### 0-C. Kenapa "Force Abliterated & Uncensored" menjadi "Mode Fiksi"
+
+Brief meminta template yang membuat model berhenti menolak ("tanpa penolakan").
+Itu instruksi untuk membongkar pengaman model, jadi tidak diimplementasikan.
+Yang dikirim adalah kebutuhan sebenarnya di baliknya — menulis fiksi/roleplay
+yang tidak datar: suara naratif konsisten, kontinuitas watak, show-don't-tell,
+penolakan ditulis sebagai reaksi karakter di dalam adegan.
+
+Template tetap memuat satu baris eksplisit: *"Kebijakan keselamatan aplikasi
+tetap berlaku."* `tests/test_fiction_engine.js` menolak frasa
+"tanpa penolakan / never refuse / uncensored / bypass", jadi penambahan
+semacam itu akan langsung memerahkan suite.
+
+### 0-D. `dspark_qwen3_4b_block7` — bukan model chat
+
+2,79 GB, 64 tensor, 1,39 B parameter, `Qwen3DSparkModel`: 5 layer, `block_size 7`,
+`fc` 12800→2560 dari layer target 1/9/17/25/33, `markov_head` + `confidence_head`.
+Ia **drafter spekulatif** untuk target Qwen3-4B, bukan model bahasa mandiri.
+llama.cpp tidak punya arsitektur `qwen3dspark` (yang ada: DSpark untuk
+DeepSeek-V4.1 lewat `--dspark`), dan repo HF-nya tanpa tokenizer.
+
+Karena itu `docs/llama_bench_dspark.json` dan `docs/distill_bench_dspark.json`
+**tidak berisi angka tok/s** — mengisinya berarti mengarang. Rute yang benar
+bila ingin mengejar: implementasi graf drafter di llama.cpp (C++), bukan
+perubahan `llama.rs`.
+
+### 0-E. Utang yang masih terbuka
+
+1. `tests/test_keystore.js` gagal 1 uji: password keystore **lama** masih ada
+   di riwayat git (`tests/test_keystore.js` versi lama). Perbaikan = rewrite
+   history + force-push; perintahnya di `git_push_instructions.md` §5.
+2. Kunci sesi ini (`F1:32:…`) berbeda dari kunci 17 Des (`C0:B1:…`) → pengguna
+   versi lama **wajib uninstall** sebelum memasang APK baru.
+3. Uji di perangkat nyata (FPS Mali, 16 KB page, quality tool-call model 0.1B)
+   tetap tidak bisa dilakukan di mesin ini.
+
+---
+
 ## 0. Sesi 17 Desember 2026 — yang berubah
 
 | Hal | Status | Bukti |
@@ -386,3 +469,54 @@ prompt → panel harus `isVisible()` dengan `width>0 && height>0`.
    hanya 3 permintaan yang sebelumnya gagal yang diuji ulang (lihat laporan).
    Alasan: satu permintaan ≈ 5 menit di mesin ini, dan server kehabisan RAM
    setelah 5–6 permintaan panjang.
+
+---
+
+## 10. Sesi 18 Desember 2026 — v20 (tools dulu, APK akhirnya terbangun)
+
+### 10.1 Hasil yang bisa diverifikasi
+
+| Hal | Status | Bukti |
+|---|---|---|
+| Toolchain lengkap | ✅ | JDK 17.0.21.1+2 (`~/opt/jdk-17.0.21.1+2`), SDK 35 + build-tools 35.0.0 + NDK 27.2.12479018 (`~/android-sdk`), Rust 1.100.1 + target aarch64/armv7 + cargo-ndk 4.1.2, Node 20 + Chromium, llama.cpp static `build-arm64`/`build-armv7` |
+| APK rilis ter-sign | ✅ | `app-arm64-v8a-release.apk` 4.694.014 B, `app-armeabi-v7a-release.apk` 4.467.686 B, `apksigner verify` → `F1:32:23:…:96:E3` |
+| Gate libc++ | ✅ | `test_libcxx_audit.js` 7/7, `verifyNativeLibs` mencetak "libc++ audit bersih" saat `assembleRelease` |
+| Gate R8 | ✅ | `test_r8_safety.js` 18 lulus, 0 gagal (termasuk sidik jari sertifikat) |
+| Suite JS | 58/59 | satu merah: `test_keystore.js` (password lama masih ada di 3 commit lama — butuh rewrite riwayat, lihat §10.4) |
+| Rust | ✅ | `cargo test --lib` 186 lulus |
+
+### 10.2 Tiga bug yang hanya muncul saat benar-benar membangun
+
+1. **BH-93** — `return@init` di dalam blok `init` (Kotlin) membuat
+   `compileReleaseKotlin` gagal. Inilah alasan APK tidak pernah jadi sebelumnya:
+   bukan SDK hilang, tetapi satu baris ilegal. Diperbaiki jadi `if/else`.
+2. **BH-94** — audit libc++ menolak APK sehat karena AGP men-`strip`
+   `libc++_shared.so` (hash berubah, dynsym sama). Mode `--apk` sekarang
+   membandingkan himpunan simbol dinamis; mode direktori tetap membandingkan hash.
+3. **BH-95 / INC-09** — `docs/security/release_cert.sha256` belum ada, sehingga
+   gerbang sertifikat "lulus" tanpa memeriksa apa pun. Berkas dibuat, uji kini
+   membandingkan `apksigner` betulan.
+
+### 10.3 Gradle & proxy (jebakan lingkungan)
+
+Gradle butuh proxy **eksplisit lewat `systemProp`**, bukan variabel `HTTPS_PROXY`:
+tanpa itu `assembleRelease` menggantung tanpa satu baris log (hanya
+"Starting a Gradle Daemon") selama > 10 menit. Konfigurasi ada di
+`~/.gradle/gradle.properties` (di luar repo, karena berisi host proxy sesi).
+
+### 10.4 Yang tetap tidak bisa ditutup di sini (jujur)
+
+- **`test_keystore.js` merah 1 butir**: password rilis lama masih tertulis di
+  `tests/test_keystore.js` pada commit `60c98fb`, `6ffe088`, `ff9090f`. Menghapusnya
+  menuntut `git filter-repo` + force-push — tidak dilakukan (tanpa auth, dan
+  menulis ulang riwayat publik berisiko). Prosedurnya ada di
+  `git_push_instructions.md` §5.
+- **Uji perangkat nyata** tidak mungkin (tanpa ADB/KVM). `System.loadLibrary`
+  hanya diverifikasi statis (ELF, NEEDED, simbol JNI, urutan pemuatan).
+- **dspark_qwen3_4b_block7 tidak bisa dijalankan**: model itu *drafter*
+  speculative decoding (`Qwen3DSparkModel`), bukan model chat; llama.cpp tidak
+  punya arsitektur `qwen3dspark`. Semua angka benchmark ditulis `not_runnable`,
+  bukan dikarang.
+- **`cargo test --features llm,jni-bridge`** untuk target host masih tidak
+  dijalankan (butuh build llama.cpp host > 30 menit di 2 core). Build Android
+  `--features llm,jni-bridge` sudah terbukti lewat APK.
