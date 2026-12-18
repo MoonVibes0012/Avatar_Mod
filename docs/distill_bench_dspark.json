@@ -1,0 +1,17 @@
+{
+  "_note": "Force Distill tidak bisa diuji pada dspark karena drafter tersebut tidak bisa dimuat sebagai model chat. Angka 4B PeterPetir tetap berlaku dan TIDAK digantikan.",
+  "model": "deepseek-ai/dspark_qwen3_4b_block7",
+  "status": "not_run",
+  "reason": "lihat docs/llama_bench_dspark.json",
+  "baseline_4b_peterpetir": {
+    "source": "docs/distill_bench_4b_after.json",
+    "off": "8/8",
+    "light": "7/8",
+    "full": "5/8",
+    "default_choice": "Off"
+  },
+  "changes_applied_this_session": [
+    "INC-01: few-shot yang mengajarkan tool hantu (avatar.pose) diganti transform.set + material.set",
+    "tests/test_distill_engine.js & test_distill_quality.js tetap hijau setelah perubahan (38 uji + pass-rate 0.9/0.9/1)"
+  ]
+}

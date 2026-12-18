@@ -1,43 +1,62 @@
 {
-  "stage": "tahap-2 (uji inferensi + Force Distill, bukan fine-tuning bobot)",
-  "updated_at": "2026-12-17",
-  "models": [
-    {
-      "id": "qwen35-4b-distill-uncensored-q4km",
-      "repo": "https://huggingface.co/PeterPetir/Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4KM-GGUF",
-      "file": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf",
-      "bytes": 2815884448,
-      "sha256": "70e88747cdb5caed5974577c6e69ff0b8be96902096ddfdc74518b8332a18c70",
-      "commit": "main @ 2026-12-17 (LFS oid 70e88747…)",
-      "status": "diuji (inferensi + Force Distill Off/Light/Full), lalu dihapus dari disk",
-      "prompts_run": 24,
-      "modes": ["off", "light", "full"],
-      "seed": 0,
-      "temperature": 0.3,
-      "bench": "docs/distill_bench_4b.json",
-      "dissect": "docs/model_dissect_4b.json",
-      "verdict": {
-        "off": "8/8 tool call benar, 0 repair",
-        "light": "7/8",
-        "full": "5/8 — tiga prompt terakhir tidak menghasilkan JSON"
-      }
-    },
-    {
-      "id": "qwen35-9b-shrunk-outq6k",
-      "repo": "https://huggingface.co/PeterPetir/Qwen3.5-9B-Shrunk-OutQ6K-GGUF",
-      "file": "Qwen3.5-9B-shrunk-outQ6K.gguf",
-      "bytes": 3742559520,
-      "sha256": "0e3522e7eb6136b0c85a2d48f3babd22675b0884928caf3e34e29648bedee044",
-      "commit": "main @ 2026-12-17 (LFS oid 0e3522e7…)",
-      "status": "metadata + pembedahan selesai; inferensi TIDAK bisa dijalankan di mesin ini",
-      "blocker": "3.475 GiB bobot > RAM tersedia (3.9 GB total, tanpa swap). llama.cpp: mmap failed: Cannot allocate memory.",
-      "dissect": "docs/model_dissect_9b.json",
-      "bench": "docs/llama_bench_9b.json",
-      "quant": "output.weight Q6_K 795.7 MiB; sisanya IQ2_S 1.71 GiB, Q6_K, Q4_K, F32 (427 tensor)"
-    }
-  ],
-  "notes": [
-    "Tidak ada fine-tuning bobot di sesi ini: 'training' berarti pengumpulan trace + pengukuran Force Distill.",
-    "Semua angka tok/s berasal dari CPU x86_64 2 core; angka perangkat ARM tidak boleh disimpulkan dari sini."
-  ]
+ "stage": "tahap-2 (uji inferensi + Force Distill, bukan fine-tuning bobot)",
+ "updated_at": "2026-12-18",
+ "models": [
+  {
+   "id": "qwen35-4b-distill-uncensored-q4km",
+   "repo": "https://huggingface.co/PeterPetir/Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4KM-GGUF",
+   "file": "Qwen3.5-4B-DeepSeek-Distill-Uncensored-Q4_K_M.gguf",
+   "bytes": 2815884448,
+   "sha256": "70e88747cdb5caed5974577c6e69ff0b8be96902096ddfdc74518b8332a18c70",
+   "commit": "main @ 2026-12-17 (LFS oid 70e88747…)",
+   "status": "diuji (inferensi + Force Distill Off/Light/Full), lalu dihapus dari disk",
+   "prompts_run": 24,
+   "modes": [
+    "off",
+    "light",
+    "full"
+   ],
+   "seed": 0,
+   "temperature": 0.3,
+   "bench": "docs/distill_bench_4b.json",
+   "dissect": "docs/model_dissect_4b.json",
+   "verdict": {
+    "off": "8/8 tool call benar, 0 repair",
+    "light": "7/8",
+    "full": "5/8 — tiga prompt terakhir tidak menghasilkan JSON"
+   }
+  },
+  {
+   "id": "qwen35-9b-shrunk-outq6k",
+   "repo": "https://huggingface.co/PeterPetir/Qwen3.5-9B-Shrunk-OutQ6K-GGUF",
+   "file": "Qwen3.5-9B-shrunk-outQ6K.gguf",
+   "bytes": 3742559520,
+   "sha256": "0e3522e7eb6136b0c85a2d48f3babd22675b0884928caf3e34e29648bedee044",
+   "commit": "main @ 2026-12-17 (LFS oid 0e3522e7…)",
+   "status": "metadata + pembedahan selesai; inferensi TIDAK bisa dijalankan di mesin ini",
+   "blocker": "3.475 GiB bobot > RAM tersedia (3.9 GB total, tanpa swap). llama.cpp: mmap failed: Cannot allocate memory.",
+   "dissect": "docs/model_dissect_9b.json",
+   "bench": "docs/llama_bench_9b.json",
+   "quant": "output.weight Q6_K 795.7 MiB; sisanya IQ2_S 1.71 GiB, Q6_K, Q4_K, F32 (427 tensor)"
+  }
+ ],
+ "notes": [
+  "Tidak ada fine-tuning bobot di sesi ini: 'training' berarti pengumpulan trace + pengukuran Force Distill.",
+  "Semua angka tok/s berasal dari CPU x86_64 2 core; angka perangkat ARM tidak boleh disimpulkan dari sini."
+ ],
+ "sessions": [
+  {
+   "session": "v20 (18 Des 2026)",
+   "what": "Toolchain lengkap (JDK17, SDK 35, NDK 27.2, cargo-ndk, Chromium), audit libc++, Image-to-3D, R1-Reasoning, Mode Fiksi, Inconsistency Hunter",
+   "model_attempted": {
+    "id": "deepseek-ai/dspark_qwen3_4b_block7",
+    "bytes": 2786267138,
+    "params": 1393133569,
+    "result": "TIDAK BISA dimuat/dikonversi — drafter spekulatif Qwen3DSparkModel, bukan model chat mandiri; llama.cpp tidak punya arsitektur qwen3dspark",
+    "evidence": "docs/model_dissect_dspark.json, docs/llama_bench_dspark.json"
+   },
+   "distill_change": "few-shot INC-01: avatar.pose (tool hantu) → transform.set + material.set; 38 uji hijau",
+   "budget_change": "budget.rs: estimate_kv_cache_bytes_kv (hidden + KvType) + budget_report membaca block_count/embedding_length GGUF nyata; 186 uji Rust hijau"
+  }
+ ]
 }

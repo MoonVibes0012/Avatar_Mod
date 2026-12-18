@@ -1,0 +1,112 @@
+{
+ "_note": "Bedah nyata dari header safetensors (HTTP range 8 MB) + seluruh header file 2.79 GB. Tidak ada angka karangan.",
+ "source": {
+  "repo": "deepseek-ai/dspark_qwen3_4b_block7",
+  "url": "https://huggingface.co/deepseek-ai/dspark_qwen3_4b_block7",
+  "commit": "3457dff1417cb84927f6098a5fcb7cee85c934b7",
+  "files": [
+   "config.json",
+   "model.safetensors"
+  ],
+  "file_size_bytes": 2786273970,
+  "file_size_gb": 2.786
+ },
+ "architecture": {
+  "class": [
+   "Qwen3DSparkModel"
+  ],
+  "model_type": "qwen3",
+  "num_hidden_layers": 5,
+  "num_target_layers": 36,
+  "target_layer_ids": [
+   1,
+   9,
+   17,
+   25,
+   33
+  ],
+  "block_size": 7,
+  "num_anchors": 512,
+  "hidden_size": 2560,
+  "intermediate_size": 9728,
+  "num_attention_heads": 32,
+  "num_key_value_heads": 8,
+  "head_dim": 128,
+  "vocab_size": 151936,
+  "max_position_embeddings": 40960,
+  "enable_confidence_head": true,
+  "markov_head_type": "vanilla",
+  "markov_rank": 256,
+  "dtype": "bfloat16"
+ },
+ "params": {
+  "total": 1393133569,
+  "total_b": 1.393,
+  "explanation": "1,39 B parameter = 5 layer drafter + embedding/lm_head 152k×2560 + fc(12800→2560) + markov/confidence head. BUKAN model chat 4B; angka '4b' pada nama menunjuk model target Qwen3-4B yang diprediksi.",
+  "groups": {
+   "embed_tokens": {
+    "tensors": 1,
+    "params": 388956160,
+    "bytes": 777912320
+   },
+   "lm_head": {
+    "tensors": 1,
+    "params": 388956160,
+    "bytes": 777912320
+   },
+   "markov_head": {
+    "tensors": 2,
+    "params": 77791232,
+    "bytes": 155582464
+   },
+   "fc": {
+    "tensors": 1,
+    "params": 32768000,
+    "bytes": 65536000
+   },
+   "layers": {
+    "tensors": 55,
+    "params": 504654080,
+    "bytes": 1009308160
+   },
+   "confidence_head": {
+    "tensors": 2,
+    "params": 2817,
+    "bytes": 5634
+   },
+   "hidden_norm": {
+    "tensors": 1,
+    "params": 2560,
+    "bytes": 5120
+   },
+   "norm": {
+    "tensors": 1,
+    "params": 2560,
+    "bytes": 5120
+   }
+  }
+ },
+ "layer_map": {
+  "fc.weight": "[2560, 12800] = proyeksi dari 5 layer target (5×2560) ke hidden drafter",
+  "target_layer_ids": "hidden state diambil dari layer 1, 9, 17, 25, 33 dari target 36-layer",
+  "block_size": "7 token per langkah draft (spesulative block)",
+  "markov_head": "2×[151936, 256] — bias token berikutnya berbasis rank 256",
+  "confidence_head": "[1, 2816] — skor keyakinan per blok draft",
+  "lm_head": "151936×2560, tie_word_embeddings=false (terpisah dari embed)"
+ },
+ "conversion": {
+  "gguf": "TIDAK BISA",
+  "reason": "convert_hf_to_gguf.py tidak punya pemetaan untuk Qwen3DSparkModel; llama.cpp juga tidak punya arsitektur 'qwen3dspark'. Dukungan DSpark di llama.cpp ada, tetapi untuk DeepSeek-V4.1 (mtp.*, flag --dspark) — bukan drafter Qwen3.",
+  "evidence": [
+   "llama.cpp/src/llama-arch.cpp: arsitektur qwen3, qwen3moe, qwen3next, qwen3vl, qwen35 ... tanpa qwen3dspark",
+   "llama.cpp/common/arg.cpp: COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK (draft model untuk target DeepSeek-V4.1)",
+   "llama.cpp/conversion/deepseek41.py: class DeepseekV41DSparkModel (--dspark)",
+   "repo HF hanya berisi config.json + model.safetensors — tanpa tokenizer.json/spiece.model"
+  ],
+  "tokenizer": "tidak ada di repo; konversi butuh tokenizer Qwen3 dari repo lain"
+ },
+ "load_test": {
+  "status": "not_attempted",
+  "reason": "artefak bukan model bahasa mandiri — memuatnya di llama.rs hanya akan menghasilkan error arsitektur tidak dikenal (bukan bug llama.rs)"
+ }
+}

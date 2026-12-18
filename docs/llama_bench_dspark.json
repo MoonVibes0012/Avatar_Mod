@@ -1,0 +1,35 @@
+{
+  "_note": "TIDAK ADA angka tok/s di sini karena model tidak bisa dimuat. Mengisi angka berarti mengarang. Lihat docs/model_dissect_dspark.md untuk bukti.",
+  "model": "deepseek-ai/dspark_qwen3_4b_block7",
+  "status": "not_runnable",
+  "reason": "Artefak adalah drafter spekulatif (Qwen3DSparkModel, 5 layer, block_size 7, fc 12800->2560 dari 5 layer target), bukan model bahasa mandiri. llama.cpp tidak punya arsitektur qwen3dspark; dukungan DSpark yang ada hanya untuk DeepSeek-V4.1 (mtp.*, --dspark).",
+  "evidence": {
+    "hf_files": ["config.json", "model.safetensors"],
+    "tokenizer_present": false,
+    "safetensors_tensors": 64,
+    "params_total": 1393133569,
+    "llama_cpp_architectures_checked": ["qwen3", "qwen3moe", "qwen3next", "qwen3vl", "qwen35", "qwen35moe"],
+    "llama_cpp_has_qwen3dspark": false,
+    "llama_cpp_dspark_support": "COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK + conversion/deepseek41.py (DeepSeek-V4.1 only)"
+  },
+  "benchmarks": {
+    "load_ms": null,
+    "prompt_tok_s": null,
+    "gen_tok_s": null,
+    "rss_mb": null,
+    "flash_attention_on_off": null
+  },
+  "what_was_measured_instead": {
+    "header_parse_ms": 12,
+    "file_bytes": 2786267138,
+    "tensor_bytes_grouped": {
+      "embed_tokens": 777912320,
+      "lm_head": 777912320,
+      "layers_5x": 1009308160,
+      "markov_head": 155582464,
+      "fc": 65536000,
+      "confidence_head": 5634
+    }
+  },
+  "impact_on_llama_rs": "Tidak ada. Model ini tidak bisa diuji di llama.rs; budget.rs tetap dipakai untuk model GGUF nyata. Perbaikan budget (hidden/KV nyata) dikerjakan terpisah dan diuji di budget.rs."
+}
