@@ -311,6 +311,9 @@
             else if (act === 'distill-collect') collectDistillTraces();
             else if (act === 'distill-cancel') cancelDistillCollect();
             else if (act === 'vision-paste') pasteVisionImage();
+            else if (act === 'vision-build3d') build3dFromCurrent();
+            else if (act === 'reason-verify') doReverify();
+            else if (act === 'reason-preview') showReasonSteps();
         });
         document.addEventListener('keydown', function (e) {
             if (e.key === 'Escape' && root && !root.hidden) close();
@@ -456,6 +459,43 @@
             'Hanya dipakai saat model benar-benar dipanggil (bukan NLU).</p>' +
             '</section>' +
 
+            // ------------------------------- Force Reasoning R1-Style (🧠🧠)
+            '<section class="vtf-llm-sec" id="vtfReasonSec" data-role="reason-sec">' +
+            '  <div class="hd"><h4><span class="h-ico"></span>Force Reasoning (R1-Style)</h4>' +
+            '    <span class="tag" data-role="reason-tag">Off</span></div>' +
+            '  <div class="vtf-segrow"><span class="k">Mode</span>' +
+            '    <div class="vtf-seg" role="radiogroup" aria-label="Mode reasoning">' +
+            '      <button type="button" class="vtf-seg-b" data-reason-seg="off" role="radio" aria-checked="false">Off</button>' +
+            '      <button type="button" class="vtf-seg-b" data-reason-seg="r1" role="radio" aria-checked="false">R1-Style</button>' +
+            '    </div></div>' +
+            '  <div class="vtf-readout" data-role="reason-readout">Reasoning: Off</div>' +
+            '  <label class="slider" data-role="reason-max-row"><span>Max Reasoning Tokens</span>' +
+            '    <input type="range" min="128" max="2048" step="64" value="512" data-reason="max">' +
+            '    <b data-reason-val="max">512</b></label>' +
+            '  <div class="vtf-inline">' +
+            '    <button type="button" class="ghost" data-act="reason-verify">Verifikasi ulang</button>' +
+            '    <button type="button" class="ghost" data-act="reason-preview">Lihat langkah</button>' +
+            '  </div>' +
+            '  <div class="vtf-probe" data-role="reason-out" hidden></div>' +
+            '  <p class="note">R1-Style memaksa rantai penalaran panjang: Langkah 1..N, Verifikasi, Koreksi. ' +
+            'Ini template prompt, bukan bobot model R1.</p>' +
+            '</section>' +
+
+            // ------------------------------------------ Mode Fiksi (📖)
+            '<section class="vtf-llm-sec" id="vtfFictionSec" data-role="fiction-sec">' +
+            '  <div class="hd"><h4><span class="h-ico"></span>Mode Fiksi (Cerita/Roleplay)</h4>' +
+            '    <span class="tag" data-role="fiction-tag">Off</span></div>' +
+            '  <div class="vtf-segrow"><span class="k">Mode</span>' +
+            '    <div class="vtf-seg" role="radiogroup" aria-label="Mode fiksi">' +
+            '      <button type="button" class="vtf-seg-b" data-fiction-seg="off" role="radio" aria-checked="false">Off</button>' +
+            '      <button type="button" class="vtf-seg-b" data-fiction-seg="fiction" role="radio" aria-checked="false">Cerita</button>' +
+            '      <button type="button" class="vtf-seg-b" data-fiction-seg="roleplay" role="radio" aria-checked="false">Roleplay</button>' +
+            '    </div></div>' +
+            '  <div class="vtf-readout" data-role="fiction-readout">Mode fiksi: Off</div>' +
+            '  <p class="note" data-role="fiction-note">Hanya mengubah gaya (suara naratif, kontinuitas watak). ' +
+            'Kebijakan keselamatan aplikasi tetap berlaku.</p>' +
+            '</section>' +
+
             // ------------------------------------ tool call & thinking
             '<section class="vtf-llm-sec">' +
             '  <div class="hd"><h4>Paksa Tool Call &amp; Berpikir</h4></div>' +
@@ -489,6 +529,14 @@
             '    <button type="button" class="ghost" data-act="vision-paste" aria-label="Tempel gambar dari clipboard">📋 Tempel dari clipboard</button>' +
             '  </div>' +
             '  <div class="vtf-vision-prev" data-role="vision-prev" hidden></div>' +
+            '  <div class="vtf-inline">' +
+            '    <button type="button" class="ghost" data-act="vision-build3d" data-role="vision-build3d">🧊 Bangun 3D dari gambar</button>' +
+            '  </div>' +
+            '  <label class="vtf-switch"><input type="checkbox" data-switch="autoBuild3d" data-group="i2d">' +
+            '    <span class="track"><i></i></span><span class="lb"><b>Auto-build 3D saat unggah</b>' +
+            '    <small>Langsung membangun primitif setiap kali foto diunggah</small></span></label>' +
+            '  <div class="vtf-readout" data-role="i2d-readout">Image-to-3D: Aktif</div>' +
+            '  <div class="vtf-probe" data-role="i2d-panel" hidden></div>' +
             '  <p class="note" id="vtfVisionModeInfo">Auto — mode dipilih dari metadata model (model teks → Forced).</p>' +
             '</section>' +
 
@@ -549,6 +597,15 @@
             inp.addEventListener('change', function () {
                 var group = inp.getAttribute('data-group');
                 var key = inp.getAttribute('data-switch');
+                if (group === 'i2d') {
+                    // Image-to-3D punya preferensinya sendiri (engine menyimpan
+                    // ke localStorage-nya), bukan guardPrefs.
+                    if (key === 'autoBuild3d' && window.VtfImageTo3d) {
+                        window.VtfImageTo3d.setAutoBuild(inp.checked);
+                        refreshI2d();
+                    }
+                    return;
+                }
                 var target = group === 'perf' ? perf : guardPrefs;
                 target[key] = inp.checked;
                 refreshReadout();
@@ -598,6 +655,38 @@
                 refreshDistill();
             });
         }
+
+        // Force Reasoning (R1-Style)
+        bodyEl.querySelectorAll('[data-reason-seg]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                if (!window.VtfReasoning) return;
+                window.VtfReasoning.setMode(b.getAttribute('data-reason-seg'));
+                refreshReasoning();
+            });
+        });
+        var rsnMax = bodyEl.querySelector('input[data-reason="max"]');
+        if (rsnMax) {
+            rsnMax.addEventListener('input', function () {
+                if (!window.VtfReasoning) return;
+                window.VtfReasoning.setMaxTokens(Number(rsnMax.value));
+                refreshReasoning();
+            });
+        }
+
+        // Mode Fiksi
+        bodyEl.querySelectorAll('[data-fiction-seg]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                if (!window.VtfFiction) return;
+                var mode = b.getAttribute('data-fiction-seg');
+                window.VtfFiction.setMode(mode);
+                // Disclaimer sekali saja per pemasangan, bukan setiap toggle.
+                if (mode !== 'off' && !window.VtfFiction.disclaimerShown()) {
+                    toast(window.VtfFiction.disclaimerText());
+                    window.VtfFiction.markDisclaimerShown();
+                }
+                refreshFiction();
+            });
+        });
     }
 
     function applyOpt(key, v) {
@@ -911,6 +1000,147 @@
     });
     document.addEventListener('vtf:distill', function () { refreshDistill(); });
 
+    // ------------------------------------------- force reasoning & fiksi (UI)
+
+    /** Sinkronkan section R1-Style dengan state engine. */
+    function refreshReasoning() {
+        if (!bodyEl) return;
+        var R = window.VtfReasoning;
+        var st = R ? R.status() : { mode: 'off', maxTokens: 512, readout: 'Reasoning: Off' };
+        bodyEl.querySelectorAll('[data-reason-seg]').forEach(function (b) {
+            var on = b.getAttribute('data-reason-seg') === st.mode;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-checked', on ? 'true' : 'false');
+            b.textContent = (on ? '✓ ' : '') + (b.getAttribute('data-reason-seg') === 'r1' ? 'R1-Style' : 'Off');
+        });
+        var readout = bodyEl.querySelector('[data-role="reason-readout"]');
+        if (readout) readout.textContent = st.readout;
+        var tag = bodyEl.querySelector('[data-role="reason-tag"]');
+        if (tag) {
+            tag.textContent = st.mode === 'r1' ? 'R1-Style' : 'Off';
+            tag.className = 'tag ' + (st.mode === 'r1' ? 'on' : '');
+        }
+        var row = bodyEl.querySelector('[data-role="reason-max-row"]');
+        var inp = bodyEl.querySelector('input[data-reason="max"]');
+        var val = bodyEl.querySelector('[data-reason-val="max"]');
+        var active = st.mode === 'r1';
+        if (row) {
+            row.classList.toggle('is-disabled', !active);
+            row.setAttribute('aria-disabled', active ? 'false' : 'true');
+            row.title = active ? '' : 'Aktif hanya pada mode R1-Style';
+        }
+        if (inp) {
+            inp.disabled = !active;
+            inp.value = String(st.maxTokens);
+            inp.setAttribute('aria-valuenow', String(st.maxTokens));
+        }
+        if (val) val.textContent = String(st.maxTokens);
+    }
+
+    /** Sinkronkan section Mode Fiksi. */
+    function refreshFiction() {
+        if (!bodyEl) return;
+        var F = window.VtfFiction;
+        var st = F ? F.status() : { mode: 'off', readout: 'Mode fiksi: Off' };
+        bodyEl.querySelectorAll('[data-fiction-seg]').forEach(function (b) {
+            var on = b.getAttribute('data-fiction-seg') === st.mode;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-checked', on ? 'true' : 'false');
+            var label = b.getAttribute('data-fiction-seg');
+            b.textContent = (on ? '✓ ' : '') + (label === 'off' ? 'Off' : label === 'roleplay' ? 'Roleplay' : 'Cerita');
+        });
+        var readout = bodyEl.querySelector('[data-role="fiction-readout"]');
+        if (readout) readout.textContent = st.readout;
+        var tag = bodyEl.querySelector('[data-role="fiction-tag"]');
+        if (tag) {
+            tag.textContent = st.mode === 'roleplay' ? 'Roleplay' : st.mode === 'fiction' ? 'Cerita' : 'Off';
+            tag.className = 'tag ' + (st.mode === 'off' ? '' : 'on');
+        }
+        var note = bodyEl.querySelector('[data-role="fiction-note"]');
+        if (note && F) note.textContent = F.disclaimerText();
+    }
+
+    /** Sinkronkan readout + toggle Image-to-3D. */
+    function refreshI2d() {
+        if (!bodyEl) return;
+        var I = window.VtfImageTo3d;
+        var readout = bodyEl.querySelector('[data-role="i2d-readout"]');
+        if (readout) readout.textContent = I ? I.readout() : 'Image-to-3D: tidak dimuat';
+        var sw = bodyEl.querySelector('input[data-switch="autoBuild3d"]');
+        if (sw && I) sw.checked = I.autoBuild();
+    }
+
+    /**
+     * "Bangun 3D dari gambar": ambil fitur gambar terakhir dari Vision Upload,
+     * susun spec, bangun primitif, lalu tampilkan panel hasil.
+     */
+    function build3dFromCurrent() {
+        var I = window.VtfImageTo3d;
+        var VU = window.VtfVisionUpload;
+        var box = bodyEl.querySelector('[data-role="i2d-panel"]');
+        if (!I) { toast('Modul Image-to-3D belum dimuat.'); return; }
+        if (!VU) { toast('Modul Vision belum dimuat.'); return; }
+        var st = VU.state();
+        if (!st || !st.features) {
+            toast('Unggah gambar dulu (📷 Upload Gambar).');
+            return;
+        }
+        var res = I.build(st.features);
+        if (box) {
+            box.hidden = false;
+            var spec = res.spec;
+            var rows = (spec.parts || []).map(function (p) {
+                return '<div class="vtf-vrow"><span>' + esc(p.role) + '</span><b>' + esc(p.name) +
+                    ' · ' + esc(p.type) + ' · ' + esc(p.color) + '</b></div>';
+            }).join('');
+            box.innerHTML = '<div class="vtf-vpanel-body"><div class="vtf-vrow"><span>Hasil</span><b>' +
+                esc(I.summaryText(spec)) + '</b></div>' + rows +
+                (res.errors.length ? '<div class="vtf-vrow"><span>Catatan</span><b>' + esc(res.errors.join('; ')) + '</b></div>' : '') +
+                '</div>';
+        }
+        toast(res.ok ? '✓ ' + res.created.length + ' objek dibuat dari gambar' : '⚠ Gagal membangun 3D');
+        refreshI2d();
+    }
+
+    /** "Lihat langkah": urai blok pikir terakhir menjadi langkah R1. */
+    function showReasonSteps() {
+        var R = window.VtfReasoning;
+        var box = bodyEl.querySelector('[data-role="reason-out"]');
+        if (!R || !box) return;
+        var TH = window.VtfThinking;
+        var last = '';
+        try {
+            var st = window.VtfChat && typeof window.VtfChat.lastThink === 'function' ? window.VtfChat.lastThink() : '';
+            if (st) last = st;
+        } catch (e) {}
+        if (!last && TH && TH._lastThink) last = TH._lastThink;
+        var parsed = R.parseSteps(last || '(belum ada blok pikir pada sesi ini)');
+        box.hidden = false;
+        box.innerHTML = '<div class="vtf-probe-sum">' + parsed.steps.length + ' langkah · ' +
+            parsed.verifications + ' verifikasi · ' + parsed.corrections + ' koreksi</div>' +
+            parsed.lines.slice(0, 24).map(function (l) {
+                return '<div class="vtf-vrow"><span>' + esc(l.kind) + '</span><b>' + esc(l.text.slice(0, 180)) + '</b></div>';
+            }).join('');
+    }
+
+    /** "Verifikasi ulang": panggil model kedua kali untuk memeriksa jawaban. */
+    async function doReverify() {
+        var R = window.VtfReasoning;
+        var box = bodyEl.querySelector('[data-role="reason-out"]');
+        if (!R) { toast('Modul reasoning belum dimuat.'); return; }
+        if (!bridge()) { toast('Butuh aplikasi Android + model .gguf untuk verifikasi ulang.'); return; }
+        var last = '';
+        try { if (window.VtfChat && typeof window.VtfChat.lastAnswer === 'function') last = window.VtfChat.lastAnswer(); } catch (e) {}
+        if (!last) { toast('Belum ada jawaban untuk diverifikasi.'); return; }
+        if (box) { box.hidden = false; box.innerHTML = '<div class="vtf-probe-row"><i class="vtf-spin"></i> Memverifikasi…</div>'; }
+        var res = await R.reverify({ answer: last, generate: function (p) { return facade.generate(p, { max_tokens: 320 }); } });
+        if (box) {
+            box.innerHTML = '<div class="vtf-probe-sum">Verdikt: ' + esc(res.verdict) + '</div>' +
+                (res.text ? '<pre class="vtf-llm-out">' + esc(String(res.text).slice(0, 600)) + '</pre>' : '') +
+                (res.error ? '<div class="vtf-vrow"><span>Error</span><b>' + esc(res.error) + '</b></div>' : '');
+        }
+    }
+
     function refreshVision() {
         if (!bodyEl) return;
         var VU = window.VtfVisionUpload;
@@ -1043,7 +1273,10 @@
         root.hidden = false;
         if (!bodyEl.childElementCount) buildBody();
         refreshDistill();
+        refreshReasoning();
+        refreshFiction();
         refreshVision();
+        refreshI2d();
         refresh();
         setTimeout(function () {
             var first = root.querySelector('button');
