@@ -221,6 +221,27 @@ tasks.register("verifyNativeLibs") {
                 isIgnoreExitValue = false
             }
         }
+        // ------------------------------------------------------------------
+        // Audit libc++ (time bomb, BH-88): ELF machine per ABI, p_align 16 KB,
+        // SHA libc++_shared.so vs NDK, rantai NEEDED, simbol C++/cxxabi & JNI,
+        // dan jumlah simbol llama_/ggml_ (> 1000 = bukan stub).
+        // Dulu semuanya "hijau" karena APK ter-sign rapi lalu gagal saat dlopen.
+        // ------------------------------------------------------------------
+        val audit = rootProject.file("tools/audit_libcxx.sh")
+        if (!audit.exists()) {
+            throw GradleException("tools/audit_libcxx.sh hilang — audit libc++ wajib ada untuk rilis")
+        }
+        val jniDir = rootProject.file("app/src/main/jniLibs")
+        val pb = ProcessBuilder("bash", audit.absolutePath, "--dir", jniDir.absolutePath)
+        pb.environment()["ANDROID_NDK_HOME"] = System.getenv("ANDROID_NDK_HOME") ?: ""
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        val auditOut = proc.inputStream.bufferedReader().use { it.readText() }
+        val auditCode = proc.waitFor()
+        logger.lifecycle(auditOut.trim())
+        if (auditCode != 0) {
+            throw GradleException("Audit libc++ gagal (exit $auditCode). Rilis dibatalkan.\n$auditOut")
+        }
     }
 }
 
