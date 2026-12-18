@@ -49,22 +49,68 @@ class LocalLlmBridge(
         var nativeLoadError: String? = null
             private set
 
+        /** Jejak urutan loadLibrary: "c++_shared:ok · playcanvas_mali_gles3:ok". */
+        @Volatile
+        var loadSteps: String = ""
+            private set
+
         @JvmStatic
         external fun nativeRequest(json: String): String
 
         @JvmStatic
         external fun nativeVersion(): String
 
-        init {
+        /**
+         * Urutan pemuatan eksplisit: libc++ dulu, lalu pustaka kita.
+         *
+         * Sebelumnya hanya `loadLibrary("playcanvas_mali_gles3")` yang dipanggil
+         * dan berharap linker menemukan libc++_shared.so lewat DT_NEEDED. Itu
+         * berhasil di sebagian perangkat, tetapi pesan gagalnya tidak bisa
+         * menunjukkan langkah mana yang mati. Dengan urutan eksplisit + catatan
+         * per langkah, panel AI bisa berkata "gagal di c++_shared" alih-alih
+         * "native tidak tersedia".
+         */
+        private fun loadInOrder(): Pair<Boolean, String?> {
+            val steps = mutableListOf<String>()
+            var cxxError: String? = null
+            try {
+                System.loadLibrary("c++_shared")
+                steps += "c++_shared:ok"
+            } catch (t: Throwable) {
+                // Tidak fatal: .so rilis bisa menautkan libc++ secara statis.
+                cxxError = t.message ?: t.javaClass.simpleName
+                steps += "c++_shared:gagal($cxxError)"
+            }
             try {
                 System.loadLibrary("playcanvas_mali_gles3")
-                // Version probe: loadLibrary bisa "berhasil" untuk .so tanpa
-                // simbol JNI sama sekali (mis. stub). Kalau probe gagal, anggap
-                // pustaka tidak siap daripada menampilkan status palsu.
-                val v = nativeVersion()
-                nativeAvailable = v.isNotBlank()
-                nativeLoadError = if (nativeAvailable) null else "nativeVersion() kosong — .so bukan build LLM"
-                Log.i(TAG, "Pustaka native dimuat: $v")
+                steps += "playcanvas_mali_gles3:ok"
+            } catch (t: Throwable) {
+                val msg = (t.message ?: t.javaClass.simpleName) +
+                        (if (cxxError != null) " (c++_shared juga gagal: $cxxError)" else "")
+                steps += "playcanvas_mali_gles3:gagal($msg)"
+                loadSteps = steps.joinToString(" · ")
+                return false to msg
+            }
+            loadSteps = steps.joinToString(" · ")
+            return true to null
+        }
+
+        init {
+            try {
+                val loaded = loadInOrder()
+                if (!loaded.first) {
+                    nativeAvailable = false
+                    nativeLoadError = loaded.second
+                    Log.w(TAG, "Pustaka native LLM tidak tersedia: ${loaded.second} [$loadSteps]")
+                } else {
+                    // Version probe: loadLibrary bisa "berhasil" untuk .so tanpa
+                    // simbol JNI sama sekali (mis. stub). Kalau probe gagal, anggap
+                    // pustaka tidak siap daripada menampilkan status palsu.
+                    val v = nativeVersion()
+                    nativeAvailable = v.isNotBlank()
+                    nativeLoadError = if (nativeAvailable) null else "nativeVersion() kosong — .so bukan build LLM"
+                    Log.i(TAG, "Pustaka native dimuat: $v [$loadSteps]")
+                }
             } catch (t: Throwable) {
                 nativeAvailable = false
                 nativeLoadError = (t.message ?: t.javaClass.simpleName)
@@ -196,6 +242,7 @@ class LocalLlmBridge(
             }.getOrDefault(0))
             put("nativeLibraryDir", activity.applicationInfo.nativeLibraryDir)
             put("loadError", nativeLoadError ?: "")
+            put("loadSteps", loadSteps)
             // Daftar .so + ukuran: bukti langsung apakah pustaka LLM benar-benar
             // ikut terpaket atau hanya .so kecil sisa build lama.
             put("libs", org.json.JSONArray().apply {
