@@ -108,28 +108,70 @@ pub struct ModelFootprint {
 
 impl ModelFootprint {
     pub fn new(file_bytes: u64, n_layers: u32, n_ctx: u32) -> Self {
-        let kv = estimate_kv_cache_bytes(n_layers, n_ctx);
+        Self::new_with(file_bytes, n_layers, n_ctx, 4096, KvType::F16)
+    }
+
+    /// Versi jujur: ukuran KV bergantung pada `hidden` model dan tipe KV.
+    ///
+    /// Versi lama menganggap semua model ber-`hidden` 4096 dan KV f16. Untuk
+    /// model kecil (hidden 1024) itu melebih-lebihkan KV 4×, sehingga pratinjau
+    /// anggaran menolak konteks yang sebenarnya muat. Untuk KV Q8_0/Q4_0
+    /// (didukung shim lewat `VTF_KV_*`) angkanya juga salah arah yang sama.
+    pub fn new_with(file_bytes: u64, n_layers: u32, n_ctx: u32, hidden: u32, kv: KvType) -> Self {
+        let kv_bytes = estimate_kv_cache_bytes_kv(n_layers, n_ctx, hidden, kv);
         let scratch = 48 * 1024 * 1024; // buffer compute + tokenizer
         Self {
             file_bytes,
             n_layers,
             n_ctx,
-            resident_bytes: file_bytes + kv + scratch,
+            resident_bytes: file_bytes + kv_bytes + scratch,
         }
     }
 }
 
-/// KV cache ≈ 2 (K+V) * layers * ctx * hidden * 2 byte (f16).
-/// hidden diasumsikan 4096 untuk model 7B; model kecil otomatis lebih hemat
-/// karena layers-nya lebih sedikit.
-pub fn estimate_kv_cache_bytes(n_layers: u32, n_ctx: u32) -> u64 {
-    let hidden: u64 = 4096;
-    
-    2u64
+/// Tipe KV cache yang benar-benar dipakai backend (`VTF_KV_*` di shim).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvType {
+    F16,
+    Q8_0,
+    Q4_0,
+}
+
+impl KvType {
+    /// Byte per elemen dalam bentuk pecahan (pembilang, penyebut):
+    /// f16 = 2, q8_0 = 1 + 2/32, q4_0 = 0,5 + 2/32. Bagian 2/32 adalah skala
+    /// per blok 32 elemen.
+    pub fn bytes_per_element(&self) -> (u64, u64) {
+        match self {
+            KvType::F16 => (2, 1),
+            KvType::Q8_0 => (34, 32),
+            KvType::Q4_0 => (18, 32),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            KvType::F16 => "f16",
+            KvType::Q8_0 => "q8_0",
+            KvType::Q4_0 => "q4_0",
+        }
+    }
+}
+
+/// KV cache ≈ 2 (K+V) * layers * ctx * hidden * byte_per_element.
+pub fn estimate_kv_cache_bytes_kv(n_layers: u32, n_ctx: u32, hidden: u32, kv: KvType) -> u64 {
+    let (num, den) = kv.bytes_per_element();
+    let elements = 2u64
         .saturating_mul(n_layers as u64)
         .saturating_mul(n_ctx as u64)
-        .saturating_mul(hidden)
-        .saturating_mul(2)
+        .saturating_mul(hidden as u64);
+    elements.saturating_mul(num) / den
+}
+
+/// KV cache ≈ 2 (K+V) * layers * ctx * hidden * 2 byte (f16).
+/// Dipertahankan untuk pemanggil lama; hidden 4096 adalah asumsi konservatif.
+pub fn estimate_kv_cache_bytes(n_layers: u32, n_ctx: u32) -> u64 {
+    estimate_kv_cache_bytes_kv(n_layers, n_ctx, 4096, KvType::F16)
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +276,38 @@ mod tests {
         let b = estimate_kv_cache_bytes(32, 4096);
         assert_eq!(b, a * 2);
         assert!(estimate_kv_cache_bytes(8, 2048) < a);
+    }
+
+    #[test]
+    fn kv_type_shrinks_cache_in_the_right_order() {
+        let f16 = estimate_kv_cache_bytes_kv(28, 4096, 4096, KvType::F16);
+        let q8 = estimate_kv_cache_bytes_kv(28, 4096, 4096, KvType::Q8_0);
+        let q4 = estimate_kv_cache_bytes_kv(28, 4096, 4096, KvType::Q4_0);
+        assert!(f16 > q8, "q8_0 harus lebih kecil dari f16");
+        assert!(q8 > q4, "q4_0 harus lebih kecil dari q8_0");
+        // q8_0 ≈ setengah f16 (34/32 vs 2 byte per elemen) → ±6 %
+        let ratio = q8 as f64 / f16 as f64;
+        assert!(ratio > 0.5 && ratio < 0.56, "rasio q8/f16 = {ratio}");
+    }
+
+    #[test]
+    fn small_hidden_is_not_overestimated() {
+        // Model 0,5B (hidden 1024) dulu dihitung seperti 7B (hidden 4096).
+        let small = estimate_kv_cache_bytes_kv(24, 4096, 1024, KvType::F16);
+        let big = estimate_kv_cache_bytes_kv(24, 4096, 4096, KvType::F16);
+        assert_eq!(big, small * 4, "hidden 4096 = 4× hidden 1024");
+        // Pratinjau 0,5B: dulu memakai angka 7B → sekarang 4× lebih kecil.
+        let legacy = estimate_kv_cache_bytes(24, 4096);
+        assert_eq!(legacy, big);
+        assert!(small < legacy);
+    }
+
+    #[test]
+    fn legacy_constructor_still_means_f16_at_4096() {
+        let a = ModelFootprint::new(1024, 32, 2048);
+        let b = ModelFootprint::new_with(1024, 32, 2048, 4096, KvType::F16);
+        assert_eq!(a.resident_bytes, b.resident_bytes);
+        assert_eq!(a.n_ctx, b.n_ctx);
     }
 
     #[test]

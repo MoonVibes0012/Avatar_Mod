@@ -195,17 +195,37 @@ pub fn budget_report(path: &str, want_ctx: u32) -> String {
         return err_json("berkas tidak ditemukan atau kosong", "periksa path model");
     }
     let fmt = detect_format(p);
-    let layers = estimate_layers(bytes, fmt);
     let profile = DeviceProfile::detect();
     let budget = Budget::new(profile);
-    let plan = budget.plan(ModelFootprint::new(bytes, layers, want_ctx), want_ctx, 0);
+
+    // Baca metadata GGUF bila ada: `block_count` + `embedding_length` yang
+    // sebenarnya jauh lebih akurat daripada menebak dari ukuran berkas.
+    // Tanpa ini model kecil (hidden 1024) dihitung seperti model 7B dan
+    // pratinjau anggaran menolak konteks yang sebenarnya muat.
+    let mut layers = estimate_layers(bytes, fmt);
+    let mut hidden: u32 = 4096;
+    let mut meta_source = "estimasi";
+    if let Ok(meta) = super::gguf::GgufModel::open(p) {
+        if let Some(b) = meta.block_count() {
+            layers = b;
+            meta_source = "gguf";
+        }
+        if let Some(h) = meta.embedding_length() {
+            hidden = h;
+        }
+    }
+    let plan = budget.plan(
+        ModelFootprint::new_with(bytes, layers, want_ctx, hidden, super::budget::KvType::F16),
+        want_ctx,
+        0,
+    );
     let verdict = match plan.verdict {
         BudgetVerdict::Fits => "fits",
         BudgetVerdict::Reduced => "reduced",
         BudgetVerdict::Rejected => "rejected",
     };
     format!(
-        "{{\"ok\":{},\"verdict\":\"{}\",\"format\":\"{}\",\"file_mb\":{:.1},\"ram_free_mb\":{},\"ram_total_mb\":{},\"n_ctx\":{},\"n_gpu_layers\":{},\"n_threads\":{},\"resident_mb\":{:.1},\"available_mb\":{:.1},\"reason\":\"{}\"}}",
+        "{{\"ok\":{},\"verdict\":\"{}\",\"format\":\"{}\",\"file_mb\":{:.1},\"ram_free_mb\":{},\"ram_total_mb\":{},\"n_ctx\":{},\"n_gpu_layers\":{},\"n_threads\":{},\"resident_mb\":{:.1},\"available_mb\":{:.1},\"n_layers\":{},\"hidden\":{},\"meta_source\":\"{}\",\"reason\":\"{}\"}}",
         plan.verdict != BudgetVerdict::Rejected,
         verdict,
         fmt.as_str(),
@@ -217,6 +237,9 @@ pub fn budget_report(path: &str, want_ctx: u32) -> String {
         plan.n_threads,
         plan.resident_bytes as f64 / 1048576.0,
         plan.available_bytes as f64 / 1048576.0,
+        layers,
+        hidden,
+        meta_source,
         escape_json(&plan.reason)
     )
 }
