@@ -539,6 +539,7 @@ dependencies = [
  "jni 0.21.1",
  "khronos-egl",
  "ndk",
+ "serde_json",
 ]
 
 [[package]]
