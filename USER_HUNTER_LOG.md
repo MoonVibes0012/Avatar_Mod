@@ -65,3 +65,29 @@ browser nyata + inspeksi biner.
 - Uji beban nyata (model 1,5B di ponsel 3 GB) belum dilakukan; angka performa
   di `docs/llama_perf_profile.json` berasal dari mesin x86 sesi ini dan
   **bukan** proyeksi performa ponsel.
+
+---
+
+## 5. Sesi 19 Desember 2026 (v25.2) — pengguna ceroboh pada model nyata
+
+Pengujian dilakukan dengan menjalankan model **Qwen 1.5B DeepSeek-distill**
+sungguhan (`tools/run_qwen_features.js`), bukan model tiruan. Hasil mentah:
+`docs/llama_bench_qwen15b.json`.
+
+| Perilaku ceroboh | Hasil | Tindakan |
+|---|---|---|
+| Permintaan singkat tanpa konteks ("buat kotak") | Model menulis 32 token spasi kosong karena grammar mengizinkan spasi tak terbatas | Memperbaiki grammar (C-16), dikunci `test_force_features_v25.js` |
+| Meminta tool A tetapi model mengisi argumen tool B | Terjadi sungguhan: `scene.add_box` dengan `{"pos":[1,1]}` | Grammar nama↔args (C-17) |
+| Menekan "Thinking" tetapi model menjawab langsung | Terjadi: instruksi `<think>` diabaikan 1.5B | Prefill `<think>` (C-18) |
+| Balasan panjang berisi giliran pengguna palsu | Terjadi 2× dalam satu jawaban | Stop sadar-template (C-19), batas system prompt (C-20) |
+| Model mengulang penanda giliran 30× | Terjadi; guard lama melewatkannya karena teks panjang | Cek karakter ekor untuk semua panjang (C-21) |
+| Anggaran pikir kecil pada soal aritmetika | Penalaran terpotong sebelum `</think>` | Lantai 192 token untuk fitur penalaran (C-22); parser menandai `open` |
+
+### Yang tetap tidak bisa diklaim
+
+- **Tidak ada uji di perangkat.** Mesin ini tidak punya `adb`, emulator, atau
+  `/dev/kvm`. APK dibangun dan ditandatangani, tetapi tidak pernah dipasang.
+- **Tidak ada uji tekan (spam tap, rotate, cabut izin) yang baru** — uji itu
+  sudah ada di `tests/test_user_hunter_*.js` dan dijalankan ulang di suite
+  (hijau), tetapi tidak diperluas di sesi ini karena butuh perangkat/WebView
+  nyata untuk memberi bukti baru.

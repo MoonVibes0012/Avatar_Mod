@@ -1,11 +1,11 @@
-# DELETED_FILES.md — berkas yang HARUS dihapus di GitHub
+# DELETED_FILES.md — VTuber Forge 2.1.0 (v25.2)
 
-Hapus lewat web: buka berkas → tombol `…` (kanan atas) → **Delete file** → commit.
+Tidak ada berkas yang harus dihapus pengguna di GitHub pada rilis ini.
 
 | Path | Alasan |
 |---|---|
-| `app/src/main/res/mipmap-hdpi/ic_launcher.xml` | `adaptive-icon` di folder densitas ditolak `aapt2` ("requires v26"); penggantinya ada di `mipmap-anydpi-v26/` |
-| `app/src/main/res/mipmap-hdpi/ic_launcher_round.xml` | `adaptive-icon` di folder densitas ditolak `aapt2` ("requires v26"); penggantinya ada di `mipmap-anydpi-v26/` |
+| (tidak ada) | — |
 
-Bila tidak dihapus, `./gradlew assembleRelease` akan gagal dengan pesan
-`android:icon` tidak valid, dan `tests/test_inconsistency.js` INC-04 tetap merah.
+Berkas sementara yang dibuat selama sesi (`native-engine/examples/dump_g.rs`,
+`native-engine/examples/dbg_loop.rs`) dihapus **sebelum** ada commit, jadi tidak
+pernah masuk riwayat repo dan tidak perlu tindakan di sisi GitHub.

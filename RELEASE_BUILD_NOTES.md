@@ -19,37 +19,36 @@ sertifikat: `INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
 
 ## Status build pada sesi ini (19 Desember 2026)
 
-| Langkah | Status | Catatan |
+Semua langkah dijalankan di mesin ini (Linux 2 vCPU, JDK 17, SDK 35,
+NDK 27.2.12479018).
+
+| Langkah | Status | Bukti |
 |---|---|---|
-| `cargo test --lib` | ✅ lulus | 220 uji, 0 gagal |
-| `node tests/run_all.js` | lihat laporan | suite JS dijalankan ulang di akhir sesi |
-| `cargo ndk … --release --features llm,jni-bridge` | ⛔ tidak dijalankan | NDK 27 tidak terpasang di mesin sesi ini; kode Rust lolos `cargo check` dengan feature tersebut |
-| `./gradlew assembleRelease` | ⛔ tidak dijalankan | JDK 17 + Android SDK tidak tersedia di mesin sesi ini |
-| APK ter-sign | ⛔ tidak ada | Butuh SDK/NDK **dan** berkas `vtuber-forge-release.jks`; keduanya tidak ada di mesin sesi ini |
-| Verifikasi sertifikat APK | ⛔ belum bisa | tidak ada APK untuk diperiksa |
+| `cargo test --lib` | ✅ | 261 uji lulus, 0 gagal |
+| `cargo clippy --all-targets -- -D warnings` | ✅ | bersih (tanpa feature & dengan `--features llm`) |
+| `cargo ndk -t arm64-v8a … --release --features llm,jni-bridge` | ✅ | `libplaycanvas_mali_gles3.so` 5.650.512 B |
+| `cargo ndk -t armeabi-v7a …` | ✅ | 4.048.116 B |
+| `bash tools/audit_libcxx.sh` | ✅ | 0 peringatan, `p_align` 16 KB (arm64), 493/498 penanda llama, 0 stub |
+| `./gradlew assembleRelease` | ✅ | BUILD SUCCESSFUL, 47 task |
+| `apksigner verify --print-certs` | ✅ | SHA-256 `ec1b483e…6b50db4` = `docs/security/release_cert.sha256` |
+| `node tests/run_all.js` | 67/68 | merah: `test_keystore.js` (riwayat git, butuh force-push) |
 
-**Tidak ada klaim "APK sudah dibangun" pada sesi ini.** Yang diserahkan:
-perubahan kode + dokumen + ZIP delta, plus instruksi build di mesin yang
-memiliki toolchain (lihat `git_push_instructions.md`).
+### APK
 
-## Yang harus dijalankan di mesin dengan toolchain
+| Berkas | Ukuran | SHA-256 |
+|---|---|---|
+| `app-arm64-v8a-release.apk` | 4.645.344 B | `b555e9af92cd6895e3df1c868286d9a411d72ee02eeca7b6f13579d28190ae72` |
+| `app-armeabi-v7a-release.apk` | 4.417.388 B | `66a0f8e8df7f478b7fec0e5e03fabfd751eca218375f5640000ea645c0a8728e` |
 
-```bash
-# 1) native
-cd native-engine
-cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs \
-  build --release --features llm,jni-bridge
-# 2) APK
-cd ..
-./gradlew assembleRelease
-# 3) verifikasi sertifikat (harus sama dengan docs/security/release_cert.sha256)
-apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
-```
+APK dipecah per ABI (`splits.abi`), jadi **keduanya** perlu diunggah; pengguna
+memilih sesuai arsitektur perangkat.
 
-Kriteria lulus: `apksigner` mencetak sidik jari di atas, APK memuat
-`lib/arm64-v8a/libplaycanvas_mali_gles3.so` + `lib/armeabi-v7a/…` +
-`libc++_shared.so` di kedua ABI, dan `llvm-nm` tidak menemukan simbol
-`vtf_stub_*`.
+### Yang belum bisa dilakukan di mesin ini
+
+- **Uji di perangkat**: tidak ada `adb`/emulator/KVM. Semua angka performa
+  berasal dari x86_64 dan ditandai demikian di `docs/llama_perf_profile.json`.
+- **Pembersihan riwayat git**: 3 commit lama masih memuat sandi keystore lama.
+  Butuh `git filter-repo` + force-push (lihat `git_push_instructions.md`).
 
 ## Perubahan yang memengaruhi rilis
 

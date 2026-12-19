@@ -192,3 +192,38 @@ Status:
   NDK di mesin sesi ini untuk membangun `.so`.
 - **Tindakan**: tidak ada perubahan pada uji; dicatat di laporan sebagai
   gerbang yang tidak dapat dijalankan di sini.
+
+## INC-15 — Versi Gradle wrapper ≠ versi yang disebut brief
+
+- **Gejala**: brief menyebut "Gradle 8.10"; `gradle/wrapper/gradle-wrapper.properties`
+  menunjuk **8.9** dan `./gradlew --version` melaporkan 8.9.
+- **Penilaian**: bukan cacat — AGP di proyek ini mendukung 8.9. Naik ke 8.10
+  hanya menambah unduhan tanpa manfaat.
+- **Tindakan**: dicatat; laporan memakai versi sebenarnya (8.9), bukan versi brief.
+
+## INC-16 — Tanggal berlaku kunci di `user_keystore_NEW.md` salah
+
+- **Gejala**: dokumen menyebut kunci berlaku sampai **5 November 2054**;
+  `keytool -list -v` menunjukkan **5 Mei 2054** (`valid from 18 Dec 2026`).
+- **Akar**: kesalahan tulis di dokumen pengguna, bukan di keystore.
+- **Tindakan**: semua dokumen repo memakai tanggal hasil `keytool`
+  (Mei 2054). Dokumen pengguna tidak diubah (di luar repo).
+
+## INC-17 — Angka benchmark di `llama_perf_profile.json` mudah disalahartikan
+
+- **Gejala**: berkas memuat pp512 67,9 / tg64 17,0 tok/s tanpa menyebut
+  bahwa itu dari CPU x86_64 container 2 inti, bukan ponsel.
+- **Penilaian**: angka itu benar untuk mesin pengukurnya, tetapi bisa dipakai
+  sebagai proyeksi performa perangkat — kesimpulan yang salah.
+- **Tindakan**: bagian `machine` + `caveats` menegaskan "BUKAN ponsel" dan
+  hasil sesi ini ditandai `measured` vs `pending`, tidak dicampur.
+
+## INC-18 — Uji dapat "lulus" sambil melewati pemeriksaan penting
+
+- **Gejala**: `test_r8_safety.js` mencetak "NEEDED & simbol JNI tidak
+  diperiksa — llvm-readelf tidak ditemukan" namun tetap melaporkan
+  "7 lulus, 0 gagal, 1 dilewati".
+- **Penilaian**: perilaku ini disengaja (lewatan dihitung terpisah, bukan
+  lulus palsu), tetapi mudah dibaca sebagai "APK sudah diaudit penuh".
+- **Tindakan**: gerbang FASE 5 dijalankan **dengan** `ANDROID_NDK_HOME` di
+  set, sehingga lewatan itu hilang (9 lulus, 0 gagal, 0 dilewati).

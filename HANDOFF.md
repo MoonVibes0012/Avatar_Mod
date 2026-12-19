@@ -4,12 +4,64 @@ Dokumen serah-terima untuk sesi berikutnya. Isinya: apa yang **selesai**,
 apa yang **belum**, keputusan arsitektur, bug nyata beserta cara mereproduksi,
 risiko, dan cara memverifikasi dalam < 5 menit.
 
-Terakhir diperbarui: sesi 19 Desember 2026 (v24.2 — lihat §0-E; APK **belum** dibangun di sesi ini).
+Terakhir diperbarui: sesi 19 Desember 2026 (v25.2 — lihat §0-F: toolchain Android lengkap, `.so` dua ABI, **APK rilis ter-sign** `EC:1B:48:3E:…:B5:0D:B4`, `llama.rs` + 7 berkas `llama/*` + Force features dikembangkan).
 
 > **Baca dulu §0.** Sesi 17 Desember menutup insiden keystore, menghidupkan
 > kembali APK rilis (BH-68 libc++), dan menambah UI Forced Vision + Force
 > Distill DeepSeek. Semua angka di §1 yang menyebut sertifikat lama
 > (`D7:C9…`) **sudah tidak berlaku**.
+
+---
+
+## 0-F. Sesi 19 Desember 2026 (v25.2) — toolchain Android, 8 berkas inti, Force features
+
+Mesin: Linux 2 vCPU / 3,9 GB RAM / 9,7 GB disk, `sudo` tersedia. Berbeda dari
+§0-E, sesi ini **memasang toolchain Android lengkap** sehingga `.so` dan APK
+bisa dibangun di mesin ini.
+
+| Hal | Status | Bukti |
+|---|---|---|
+| JDK 17 | TERPASANG | `openjdk 17.0.x`, `JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64` |
+| Android SDK + platform-35 + build-tools 35 | TERPASANG | `$HOME/Android/Sdk` (2,4 GB) |
+| NDK 27.2.12479018 | TERPASANG | `ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.2.12479018` |
+| Rust 1.100.1 + 2 target Android + clippy + cargo-ndk 4.1.2 | TERPASANG | `cargo ndk --version` 4.1.2 |
+| llama.cpp `4a32c88` (host + arm64 + armv7) | DIBANGUN | `libllama.a` per-ABI, PIC, OpenMP off |
+| Keystore rilis | TERVERIFIKASI | SHA-256 sertifikat cocok; kunci berlaku s/d 2054-05-05; **berkas tidak disimpan di repo** |
+| `.so` arm64-v8a | DIBANGUN | 5.650.512 B, `p_align` 16 KB, 493 penanda llama, 0 stub |
+| `.so` armeabi-v7a | DIBANGUN | lihat `docs/llama_perf_profile.json` |
+| `llama.rs` + 7 berkas `llama/*` | DIKEMBANGKAN | `docs/optimization_cycles.md` C-01…C-08 |
+| Force features (6 modul JS) | DIKEMBANGKAN | `docs/optimization_cycles.md` C-09…C-15 |
+| `node tests/run_all.js` | 67/68 | merah: `test_keystore.js` (riwayat git) — `test_r8_safety.js` kini lulus dengan APK |
+| `./gradlew assembleRelease` | BERHASIL | 47 task, APK per-ABI, `apksigner` cocok |
+| APK rilis | ADA | arm64 4.645.344 B · armv7 4.417.388 B (SHA-256 di `RELEASE_BUILD_NOTES.md`) |
+| `cargo test --features llm --lib` | 287 lulus | perlu llama.cpp host PIC (`/tmp/llama.cpp/build-pic`) |
+| Uji Qwen 1.5B | 4/5 (bervariasi 3–5) | `docs/llama_bench_qwen15b.json`; yang gagal: distill 1.5B keluar peran |
+| Keystore | DIHAPUS dari sandbox | `rm -f` setelah build; hanya sidik jari tersisa |
+
+### Bug build-blocking yang diperbaiki di sesi ini
+
+1. `mipmap-anydpi-v26/ic_launcher{,_round}.xml` merujuk `@color/ic_launcher_background`
+   dan `@mipmap/ic_launcher_foreground` yang **tidak ada** → `aapt` gagal.
+   Dibuat `values/colors.xml` + 5 PNG foreground (108…432 px).
+2. `gradlew` dan `tools/*.sh` kehilangan bit eksekusi (unggahan lewat web UI) →
+   `chmod +x` + `git update-index --chmod=+x`.
+3. `tests/test_file_size.js` merekonstruksi **password keystore rilis** lewat
+   konkatenasi string dan melewati dirinya sendiri. Diganti pemindai tanpa
+   literal: marker PKCS#8, header PEM, pola password lama, `VTF_STOREPASS`,
+   dan deteksi entropi + laju peralihan kelas karakter.
+4. `armeabi-v7a`: `llamafile/sgemm.cpp` memakai intrinsik fp16 yang tidak ada di
+   ARM 32-bit → build ulang dengan `-DGGML_LLAMAFILE=OFF`.
+
+### Batas yang masih berlaku
+
+- **Riwayat git** masih memuat password rilis lama di 3 commit
+  (`60c98fb`, `6ffe088`, `ff9090f`). Pembersihan butuh `git filter-repo` +
+  force-push; tidak bisa dari unggahan web. `test_keystore.js` tetap merah
+  sampai itu dilakukan — gerbang tidak dilonggarkan.
+- **Tidak ada pengukuran di perangkat** (tanpa `adb`/emulator). Semua angka
+  pp/tg berasal dari x86_64 dan ditandai begitu di `llama_perf_profile.json`.
+- Keystore & password **tidak** ikut di repo, ZIP, atau dokumen mana pun.
+  Hanya fingerprint SHA-256 di `docs/security/release_cert.sha256`.
 
 ---
 

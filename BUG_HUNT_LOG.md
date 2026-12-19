@@ -1367,3 +1367,73 @@ Yang tidak bisa diuji di sini disebut apa adanya.
 - **Tindakan**: tidak ada perubahan kode; dicatat sebagai "sudah bersih" agar
   tidak ada yang "memperbaiki" berkas yang benar.
 - **Test pengunci**: `tests/test_keystore.js` (berjalan tanpa sandi asli).
+
+### BH-104 — `assembleRelease` gagal di `aapt`: resource ikon adaptif tidak ada
+
+- **Gejala**: `mipmap-anydpi-v26/ic_launcher.xml` merujuk
+  `@color/ic_launcher_background` dan `@mipmap/ic_launcher_foreground`;
+  keduanya tidak ada di repo → `aapt2` berhenti sebelum Kotlin dikompilasi.
+- **Akar**: berkas adaptif ditambahkan tanpa resource pendukungnya
+  (`values/colors.xml` tidak pernah ada; tidak ada satu pun
+  `ic_launcher_foreground.png` di 5 densitas).
+- **Perbaikan**: `values/colors.xml` (latar `#170B26` + 5 aksen) dan 5 PNG
+  foreground 108/162/216/324/432 px; artwork digambar ulang agar konsisten
+  dengan ikon lama dan berada di dalam safe zone 72/108 dp.
+- **Test pengunci**: `./gradlew assembleRelease` (dijalankan di sesi ini:
+  BUILD SUCCESSFUL), `tests/test_inconsistency.js` INC-04.
+
+### BH-105 — `gradlew` dan `tools/*.sh` kehilangan bit eksekusi
+
+- **Gejala**: `test_packaging_contract.js` merah; `./gradlew` gagal
+  "Permission denied" pada klon bersih.
+- **Akar**: berkas diunggah lewat UI web GitHub sehingga mode 755 hilang.
+- **Perbaikan**: `chmod +x` + `git update-index --chmod=+x` untuk 7 berkas.
+- **Test pengunci**: `tests/test_packaging_contract.js` (14/14).
+
+### BH-106 — `tests/test_file_size.js` merekonstruksi kata sandi keystore rilis
+
+- **Gejala**: pemindaian rahasia melaporkan "bersih" padahal berkas uji itu
+  sendiri menyusun ulang sandi rilis dari potongan string, lalu melewati
+  dirinya sendiri saat memindai.
+- **Akar**: pemindai berbasis literal; penulis uji menambahkan pengecualian
+  agar uji tidak menandai dirinya sendiri.
+- **Perbaikan**: pemindai baru tanpa literal — marker PKCS#8
+  (`GCSqGSIb3DQEHAaCC…`), header PEM private key, pola sandi lama
+  `vtuberforge…20xx!`, cek `VTF_STOREPASS`, plus deteksi entropi
+  (laju peralihan kelas karakter ≥ 0,40 ∧ entropi ≥ 4,2 ∧ panjang 40–400 ∧
+  bukan hex ∧ bukan tabel alfabet). Kalibrasi: 165 token korpus repo → 0
+  positif palsu (setelah melewati `*.min.js`), 500 string acak 44 karakter →
+  12/12 kontrol positif tertangkap.
+- **Batas jujur**: rahasia yang sengaja dipotong lalu disambung saat runtime
+  tidak tertangkap pemindai statis mana pun — dicatat di komentar berkas.
+- **Test pengunci**: `tests/test_file_size.js` (7/7).
+
+### BH-107 — Build `armeabi-v7a` llama.cpp gagal pada intrinsik fp16
+
+- **Gejala**: `ggml/src/ggml-cpu/llamafile/sgemm.cpp:311: error: use of
+  undeclared identifier 'vld1q_f16'`.
+- **Akar**: `GGML_LLAMAFILE=ON` (default) memakai intrinsik fp16 vektor yang
+  hanya ada di AArch64; ABI 32-bit tidak memilikinya.
+- **Perbaikan**: build armeabi-v7a dengan `-DGGML_LLAMAFILE=OFF`; arm64 tetap
+  memakai jalur cepat.
+- **Test pengunci**: `bash tools/audit_libcxx.sh` (armeabi-v7a: 498 penanda
+  llama, 0 stub) + APK `app-armeabi-v7a-release.apk` terbangun.
+
+### BH-108 — `plan_turn` memakai ulang prefix yang tidak konsisten
+
+- **Gejala**: uji `full_window_forces_reset` gagal; `plan_turn(1800, 300,
+  1800, 2048)` mengembalikan `Append` dengan skip 1800 pada prompt 300 token.
+- **Akar**: tidak ada validasi `prefix ≤ prompt_tokens`; KV bisa berisi token
+  yang sudah tidak ada di prompt setelah system prompt diedit.
+- **Perbaikan**: `prefix > prev || prefix > prompt` → `ResetAndFull`; uji
+  ditambah untuk kasus tidak konsisten dan kasus jendela penuh (`1995+64 > 2048`).
+- **Test pengunci**: `cargo test --lib session` (6 uji `plan_turn`).
+
+### BH-109 — `quality()` meloloskan teks berulang sebagai "wajar"
+
+- **Gejala**: `confidence("aaaa aaaa aaaa")` = 1,00 `accept`.
+- **Akar**: penilaian hanya bentuk (simbol, panjang, deret karakter), tanpa
+  memeriksa keragaman kata atau entropi.
+- **Perbaikan**: rasio kata unik + entropi karakter, dengan batas atas keras
+  0,40 bila rasio kata unik < 0,40.
+- **Test pengunci**: manual + `tests/test_output_guard.js` (di suite).
