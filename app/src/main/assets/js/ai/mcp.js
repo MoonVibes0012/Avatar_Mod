@@ -1585,6 +1585,66 @@
         return ok(F.status().readout, F.status());
     });
 
+    /* --- Pengaturan Upaya (⚡) ----------------------------------------- */
+
+    function effort() {
+        return (window.VtfEffort && typeof window.VtfEffort.status === 'function') ? window.VtfEffort : null;
+    }
+
+    tool('effort.setLevel', {
+        title: 'Atur tingkat upaya AI', group: 'ai',
+        description: 'Memilih tingkat upaya AI lokal (low/medium/high/veryhigh/ultra). ' +
+            'Mengubah temperature, retry, guardrails, thinking, Distill, dan Force Reasoning sekaligus. ' +
+            'NLU fallback tetap aktif di semua tingkat.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                level: { type: 'string', enum: ['low', 'medium', 'high', 'veryhigh', 'ultra'] }
+            },
+            required: ['level']
+        }
+    }, function (a) {
+        var E = effort();
+        if (!E) return fail('Effort engine belum dimuat (js/ai/effort_engine.js).');
+        var r = E.setLevel(a.level);
+        if (!r.ok) return fail(r.error);
+        // Panel pengaturan membaca ulang state setelah event ini.
+        try { document.dispatchEvent(new CustomEvent('vtf:effort-level', { detail: { level: r.level } })); } catch (e) {}
+        return ok('Effort: ' + E.preset().label + ' — ' + E.readout(), E.status());
+    });
+
+    tool('effort.status', {
+        title: 'Status tingkat upaya', group: 'ai', readOnly: true,
+        description: 'Mengembalikan {level, params, overrides, nluFallback, readout}.',
+        inputSchema: { type: 'object', properties: {} }
+    }, function () {
+        var E = effort();
+        if (!E) return fail('Effort engine belum dimuat.');
+        var st = E.status();
+        return ok(E.badge() + ' · ' + st.readout, st);
+    });
+
+    tool('effort.setOverride', {
+        title: 'Override parameter upaya', group: 'ai',
+        description: 'Menimpa satu parameter preset (temp/maxTokens/thinkBudget/retry/minThink) ' +
+            'tanpa mengganti tingkat. Nilai dijepit ke batas wajar.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                key: { type: 'string', enum: ['temp', 'maxTokens', 'thinkBudget', 'retry', 'minThink'] },
+                value: { type: 'number' }
+            },
+            required: ['key', 'value']
+        }
+    }, function (a) {
+        var E = effort();
+        if (!E) return fail('Effort engine belum dimuat.');
+        var r = E.setOverride(a.key, a.value);
+        if (!r.ok) return fail(r.error);
+        try { document.dispatchEvent(new CustomEvent('vtf:effort-override', { detail: { key: r.key, value: r.value } })); } catch (e) {}
+        return ok(a.key + ' = ' + r.value, E.status());
+    });
+
     /* --- Force Distill DeepSeek (🧠) ----------------------------------- */
 
     function distill() {

@@ -377,33 +377,54 @@
     async function generate(req) {
         var prefs = guardPrefs();
         var perf = perfPrefs();
+        // Tingkat upaya menyumbang temperature/anggaran token/sampler. Nilai
+        // eksplisit dari pemanggil tetap menang supaya jalur khusus (mis.
+        // "kumpulkan trace") tidak berubah diam-diam.
+        var eff = (window.VtfEffort && typeof window.VtfEffort.params === 'function')
+            ? window.VtfEffort.params() : null;
         var prompt = req.system ? (req.system + '\n\n' + req.prompt) : req.prompt;
-        if (provider() === 'native-llm' && window.VtfLlm && window.VtfLlm.available()) {
-            var r = await window.VtfLlm.generate(prompt, {
-                max_tokens: req.max_tokens || 256,
-                temperature: req.temperature == null ? 0.4 : req.temperature,
-                repeat_penalty: prefs.repeat || 1.12,
-                grammar: req.grammar,
-                stop: req.stop,
-                flash_attn: perf.flash_attn,
-                type_k: perf.kv,
-                type_v: perf.kv
-            });
-            return { ok: !!(r && r.ok), text: (r && r.text) || '', error: r && r.error, tokens: r && r.tokens };
-        }
-        if (provider() === 'browser-llm') {
-            try {
-                var cap = await window.ai.languageModel.capabilities();
-                if (cap && cap.available !== 'no') {
-                    var session = await window.ai.languageModel.create({ systemPrompt: req.system || '' });
-                    var text = await session.prompt(req.prompt);
-                    return { ok: true, text: String(text || '') };
+        try {
+            if (provider() === 'native-llm' && window.VtfLlm && window.VtfLlm.available()) {
+                var r = await window.VtfLlm.generate(prompt, {
+                    max_tokens: req.max_tokens || (eff ? eff.maxTokens : 256),
+                    temperature: req.temperature == null ? (eff ? eff.temp : 0.4) : req.temperature,
+                    repeat_penalty: prefs.repeat || (eff ? eff.repeat : 1.12),
+                    top_p: req.top_p == null && eff ? eff.topP : req.top_p,
+                    top_k: req.top_k == null && eff ? eff.topK : req.top_k,
+                    min_p: req.min_p == null && eff ? eff.minP : req.min_p,
+                    grammar: req.grammar,
+                    stop: req.stop,
+                    flash_attn: perf.flash_attn,
+                    type_k: perf.kv,
+                    type_v: perf.kv
+                });
+                if (r && r.ok === false && window.VtfCrash) {
+                    // Kegagalan native bukan exception, jadi harus dicatat
+                    // manual — kalau tidak, "model siap tapi chat mati" tidak
+                    // meninggalkan jejak apa pun.
+                    window.VtfCrash.noteNative('generate', r);
                 }
-            } catch (e) {
-                return { ok: false, error: String(e && e.message || e) };
+                return { ok: !!(r && r.ok), text: (r && r.text) || '', error: r && r.error, tokens: r && r.tokens };
             }
+            if (provider() === 'browser-llm') {
+                try {
+                    var cap = await window.ai.languageModel.capabilities();
+                    if (cap && cap.available !== 'no') {
+                        var session = await window.ai.languageModel.create({ systemPrompt: req.system || '' });
+                        var text = await session.prompt(req.prompt);
+                        return { ok: true, text: String(text || '') };
+                    }
+                } catch (e) {
+                    return { ok: false, error: String(e && e.message || e) };
+                }
+            }
+            return { ok: false, error: 'tidak ada backend LLM' };
+        } catch (e) {
+            // Jembatan native melempar (WebView mati, JNI error, OOM saat
+            // menyusun JSON besar): jangan biarkan naik ke UI.
+            if (window.VtfCrash) window.VtfCrash.note('note', 'generate: ' + (e.message || e));
+            return { ok: false, error: String(e && e.message || e) };
         }
-        return { ok: false, error: 'tidak ada backend LLM' };
     }
 
     /**
@@ -604,7 +625,7 @@
      * @param {string} text
      * @param {(step:object)=>void} onStep dipanggil untuk tiap tool selesai
      */
-    async function chat(text, onStep, opts) {
+    async function chatInner(text, onStep, opts) {
         var clean = String(text || '').trim();
         if (!clean) return { reply: 'Tulis perintah dulu, misalnya "buat avatar dasar".', steps: [] };
         history.push({ role: 'user', text: clean });
@@ -664,6 +685,41 @@
 
         history.push({ role: 'assistant', text: replyText });
         return { reply: replyText, steps: steps, think: think, thinkMeta: thinkMeta };
+    }
+
+    /**
+     * Pintu masuk chat yang TIDAK PERNAH melempar.
+     *
+     * `chatInner` memanggil LLM native, tool, dan (untuk lampiran gambar)
+     * seluruh pipeline vision→3D. Salah satu dari itu bisa gagal dengan cara
+     * yang tidak terduga: JNI melempar, model kehabisan RAM, JSON native
+     * terpotong. Dulu exception itu naik ke handler tombol kirim dan berakhir
+     * sebagai "chat mati" — pengguna melihat jawaban tidak pernah datang.
+     * Sekarang kegagalan menjadi pesan yang bisa dibaca, dan jejaknya masuk
+     * ke panel Diagnostik.
+     */
+    async function chat(text, onStep, opts) {
+        try {
+            return await chatInner(text, onStep, opts);
+        } catch (e) {
+            var msg = (e && e.message) ? e.message : String(e);
+            if (window.VtfCrash) window.VtfCrash.note('note', 'chat: ' + msg, cleanLabel(text));
+            return {
+                reply: '⚠ Perintah gagal dijalankan: ' + msg +
+                    '\nJika ini terjadi setelah model dimuat, lepas model lalu muat ulang. ' +
+                    'Buka Diagnostik (Ctrl/⌘+Shift+E) untuk menyalin jejak galat.',
+                steps: [],
+                think: '',
+                thinkMeta: null,
+                error: true
+            };
+        }
+    }
+
+    /** Potongan teks pendek untuk konteks log (tanpa isi prompt panjang). */
+    function cleanLabel(text) {
+        var s = String(text || '').replace(/\s+/g, ' ').trim();
+        return s.length > 60 ? s.slice(0, 60) + '…' : s;
     }
 
     function summarize(out) {

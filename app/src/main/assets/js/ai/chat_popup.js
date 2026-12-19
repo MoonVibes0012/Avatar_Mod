@@ -77,6 +77,7 @@
             '<div class="vtf-chat-head" data-drag="1">',
             '  <div class="vtf-chat-avatar">AI</div>',
             '  <div class="vtf-chat-title"><b>Forge AI</b><small id="vtfAiEngine">lokal, offline</small></div>',
+            '  <button type="button" class="vtf-effort-badge" id="vtfEffortBadge" data-tip="Tingkat upaya AI — ubah di Pengaturan AI Lokal" aria-label="Tingkat upaya">⚡ Effort: —</button>',
             '  <button type="button" class="vtf-think-btn" id="vtfThinkBtn" data-tip="Mode berpikir: Off, Auto, Always" aria-label="Mode berpikir"><span class="k">Think</span><span class="v" id="vtfThinkVal">Auto</span></button>',
             '  <button type="button" class="vtf-chat-btn vtf-vision-hdr" data-vision-pick="header" data-tip="Upload gambar untuk dianalisis (Forced Vision)" aria-label="Upload gambar">' +
             '    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg></button>',
@@ -129,11 +130,13 @@
         bindResize();
         bindInput();
         bindChips();
+        bindEffortBadge();
         loadGeom();
         applyGeom();
         bindThinking();
         applyLanguage();
         paintVisionBadge();
+        paintEffort();
         seed();
     }
 
@@ -615,6 +618,38 @@
         if (!root || root.classList.contains('vtf-hidden')) open(); else close();
     }
 
+    /**
+     * Badge ⚡ Effort di header: satu-satunya tempat pengguna melihat tingkat
+     * upaya saat sedang mengetik. Nilainya dibaca dari VtfEffort (bukan variabel
+     * lokal), jadi berubah begitu pengguna memilih tingkat lain di Pengaturan.
+     * Klik badge membuka panel AI Lokal langsung pada bagian upaya.
+     */
+    function paintEffort() {
+        var el = document.getElementById('vtfEffortBadge');
+        if (!el) return;
+        var E = window.VtfEffort;
+        if (!E) { el.hidden = true; return; }
+        el.hidden = false;
+        el.textContent = E.badge();
+        var p = E.params();
+        el.setAttribute('data-effort', E.level());
+        el.setAttribute('data-tip', E.tooltip(E.level()));
+        el.setAttribute('aria-label', E.badge() + ' — ' + p.think + ' thinking, ' + p.retry + ' retry');
+    }
+
+    function bindEffortBadge() {
+        var el = document.getElementById('vtfEffortBadge');
+        if (!el) return;
+        el.addEventListener('click', function () {
+            if (window.VtfAiModels && typeof window.VtfAiModels.open === 'function') {
+                window.VtfAiModels.open();
+            }
+        });
+        // Tingkat bisa berubah dari panel pengaturan atau MCP.
+        document.addEventListener('vtf:effort', paintEffort);
+        document.addEventListener('vtf:effort-level', paintEffort);
+    }
+
     window.VtfChat = {
         open: open, close: close, toggle: toggle, send: send,
         isOpen: function () { return !!root && !root.classList.contains('vtf-hidden'); },
@@ -623,6 +658,7 @@
         // Dipakai local_ai saat model mengirim blok <think>, dan oleh test UI.
         renderThink: addThink,
         renderBot: addBotRich,
+        paintEffort: paintEffort,
         // Forced Vision (js/ai/vision_upload.js) memakai shell chat ini.
         visionMode: visionModeEffective,
         // Isi pertukaran terakhir — dipakai reasoning_engine/UI pengaturan.
