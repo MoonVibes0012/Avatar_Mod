@@ -261,6 +261,152 @@
         return { phase: this.phase, think: this.think, answer: this.answer, pending: this.pending };
     };
 
+    // --------------------------------------------------- ANGGARAN ADAPTIF
+
+    /* Anggaran pikir statis salah dua arah: pada permintaan sepele
+     * ("berapa objek?") 192 token terbuang, sedangkan pada permintaan rumit
+     * ("buat avatar lalu animasikan") model terpotong sebelum menutup
+     * </think>. Anggaran di sini dihitung dari tiga sinyal yang sudah tersedia
+     * sebelum generasi dimulai: kompleksitas prompt, effort level, dan sisa
+     * jendela konteks. Semua murni fungsi — tidak menyentuh state. */
+
+    var EFFORT_FACTOR = { low: 0.5, medium: 1.0, high: 1.35, veryhigh: 1.7, ultra: 2.0 };
+
+    /** 0..1 — seberapa banyak hal yang diminta dalam satu prompt. */
+    function complexity(prompt) {
+        var s = String(prompt || '').toLowerCase();
+        if (!s) return 0;
+        var score = 0;
+        var words = s.split(/\s+/).filter(Boolean).length;
+        score += Math.min(0.30, words / 120);                 // panjang
+        var conj = (s.match(/\b(lalu|kemudian|setelah itu|dan juga|sambil|then|and then|after that)\b/g) || []).length;
+        score += Math.min(0.25, conj * 0.09);                  // rangkaian aksi
+        var verbs = (s.match(/\b(buat|tambah|hapus|ubah|atur|gerak|animasi|warnai|ekspor|import|create|add|remove|change|set|move|animate|paint|export)\b/g) || []).length;
+        score += Math.min(0.25, verbs * 0.07);                 // jumlah aksi
+        if (/\b(mengapa|kenapa|jelaskan|analisis|bandingkan|rencana|strategi|why|explain|analy[sz]e|compare|plan)\b/.test(s)) score += 0.25;
+        if (/\?$/.test(s.trim())) score += 0.05;
+        return Math.max(0, Math.min(1, score));
+    }
+
+    /**
+     * Hitung anggaran pikir.
+     * @param {{prompt?:string, effort?:string, ctxLeft?:number, reserve?:number,
+     *          base?:number, minThink?:number, maxThink?:number}} ctx
+     * @returns {{budget:number, mode:'short'|'normal'|'deep', reasons:string[],
+     *            complexity:number, capped:boolean}}
+     */
+    function planBudget(ctx) {
+        var c = ctx || {};
+        var reasons = [];
+        var cx = complexity(c.prompt);
+        var base = Number(c.base) > 0 ? Number(c.base) : DEFAULT_BUDGET;
+        var effort = String(c.effort || 'medium').toLowerCase();
+        var f = EFFORT_FACTOR[effort];
+        if (f == null) f = 1;
+
+        var budget = base * f * (0.55 + 1.35 * cx);
+        if (f !== 1) reasons.push('effort ' + effort + ' ×' + f);
+        reasons.push('kompleksitas ' + Math.round(cx * 100) + '%');
+
+        // Model yang minta thinking minimal (Force Thinking) tidak boleh
+        // dipotong di bawah ambangnya.
+        var minThink = Number(c.minThink) || 0;
+        if (minThink > 0 && budget < minThink) {
+            budget = minThink;
+            reasons.push('naik ke minimum ' + minThink);
+        }
+
+        var capped = false;
+        var left = Number(c.ctxLeft);
+        if (isFinite(left) && left > 0) {
+            var reserve = Number(c.reserve) > 0 ? Number(c.reserve) : 96;
+            var room = Math.max(24, left - reserve);
+            if (budget > room) {
+                budget = room;
+                capped = true;
+                reasons.push('dipotong sisa konteks ' + left + ' (reserve ' + reserve + ')');
+            }
+            if (room < 64) reasons.push('konteks hampir habis — jawaban pendek');
+        }
+
+        var maxThink = Number(c.maxThink) || 1024;
+        if (budget > maxThink) { budget = maxThink; reasons.push('batas atas ' + maxThink); }
+        budget = Math.max(16, Math.round(budget));
+
+        var mode = capped ? 'short' : (budget < 96 ? 'short' : (budget > 320 ? 'deep' : 'normal'));
+        return { budget: budget, mode: mode, reasons: reasons, complexity: cx, capped: capped };
+    }
+
+    /**
+     * Bungkus resolveMode + planBudget jadi satu keputusan.
+     * @returns {{mode:string, budget:number, reasons:string[]}}
+     */
+    function decide(opts) {
+        var o = opts || {};
+        var mode = resolveMode(o.thinking || 'off', o.prompt, { toolCount: o.toolCount || 0 });
+        if (mode === 'off') {
+            // Mode off tetap boleh punya anggaran 0 — jangan panggil planBudget
+            // supaya tidak ada biaya token sama sekali.
+            return { mode: 'off', budget: 0, reasons: ['thinking off'] };
+        }
+        /* Model distill menalar panjang bahkan untuk soal sepele: diukur pada
+         * Qwen 1.5B distill, "17 + 25" butuh >128 token penalaran dan terpotong
+         * sebelum </think>. Karena itu fitur penalaran diberi lantai anggaran,
+         * bukan mengandalkan perkiraan kompleksitas prompt. */
+        var minThink = Number(o.minThink) || 0;
+        var feats = Array.isArray(o.features) ? o.features : [];
+        if (feats.indexOf('reasoning') >= 0 || feats.indexOf('distill') >= 0) {
+            minThink = Math.max(minThink, 192);
+        }
+        var plan = planBudget({
+            prompt: o.prompt, effort: o.effort, ctxLeft: o.ctxLeft,
+            reserve: o.reserve, base: o.base, minThink: minThink, maxThink: o.maxThink
+        });
+        return { mode: mode, budget: plan.budget, reasons: plan.reasons };
+    }
+
+    // ------------------------------------------------------------- PREFILL
+    /* Instruksi "pikirkan dulu" di system prompt sering diabaikan model 1.5B:
+     * diukur pada Qwen 1.5B distill, permintaan "berapa 17 + 25?" dengan
+     * instruksi <think> tetap dijawab langsung tanpa blok pikir. Solusinya
+     * bukan menambah kalimat (sudah dicoba, tetap diabaikan) melainkan
+     * MEMBUKA blok itu untuk model: prefill `<think>\n` di awal giliran
+     * asisten. Diuji ulang: model mengisi penalaran dan menutup </think>
+     * sendiri. Biayanya nol token tambahan — teks itu bagian dari prompt. */
+
+    /** Teks yang ditempel setelah awal giliran asisten. */
+    function prefill(opts) {
+        var o = opts || {};
+        if (o.mode === 'off') return '';
+        return '<think>\n';
+    }
+
+    // Penanda giliran per template. Tanpa ini, model ChatML yang "selesai"
+    // tetap menulis <|im_start|>user … dan aplikasi menampilkan dialog palsu.
+    // Diukur pada Qwen 1.5B distill: 2 giliran palsu dalam satu balasan.
+    var TEMPLATE_STOPS = {
+        chatml: ['<|im_end|>', '<|im_start|>'],
+        qwen: ['<|im_end|>', '<|im_start|>'],
+        llama3: ['<|eot_id|>', '<|start_header_id|>'],
+        llama2: ['</s>', '[INST]'],
+        gemma: ['<end_of_turn>', '<start_of_turn>'],
+        mistral: ['</s>', '[INST]'],
+        phi: ['<|end|>', '<|user|>'],
+        plain: []
+    };
+
+    /**
+     * Stop sequence yang sadar-template.
+     * @param {string} [template] chatml|qwen|llama3|llama2|gemma|mistral|phi|plain
+     */
+    function stopSequencesFor(template) {
+        var base = stopSequences().slice();
+        var key = String(template || 'plain').toLowerCase().replace(/[^a-z0-9]/g, '');
+        var extra = TEMPLATE_STOPS[key] || [];
+        extra.forEach(function (m) { if (base.indexOf(m) < 0) base.push(m); });
+        return base;
+    }
+
     var api = {
         MODES: MODES,
         DEFAULT_BUDGET: DEFAULT_BUDGET,
@@ -271,7 +417,13 @@
         stopSequences: stopSequences,
         grammar: grammar,
         parse: parse,
-        ThinkingStream: ThinkingStream
+        ThinkingStream: ThinkingStream,
+        complexity: complexity,
+        planBudget: planBudget,
+        decide: decide,
+        prefill: prefill,
+        stopSequencesFor: stopSequencesFor,
+        TEMPLATE_STOPS: TEMPLATE_STOPS
     };
 
     if (typeof module === 'object' && module.exports) module.exports = api;

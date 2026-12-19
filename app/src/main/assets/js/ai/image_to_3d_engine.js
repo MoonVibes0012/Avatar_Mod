@@ -120,6 +120,80 @@
         };
     }
 
+
+    // ------------------------------------------------------- proporsi figur
+    /* Versi pertama memakai satu resep proporsi (1:6,5) untuk semua gambar,
+     * jadi potret close-up chibi dan foto badan penuh keluar dengan bentuk yang
+     * sama. `portraitPlan` membaca tiga sinyal murah yang sudah dihitung
+     * `VtfVision.analyze` — rasio kulit, kontras kolom tengah vs pinggir, dan
+     * kerapatan tepi — untuk memilih kelas proporsi, lalu mengembalikan angka
+     * ABSOLUT supaya pemanggil tidak perlu mengalikan lagi. */
+
+    var PORTRAIT_STYLES = {
+        chibi:     { head: 0.235, leg: 0.36, shoulder: 0.50 },
+        stylized:  { head: 0.190, leg: 0.41, shoulder: 0.58 },
+        realistic: { head: 0.155, leg: 0.46, shoulder: 0.62 }
+    };
+
+    /**
+     * @param {object} features keluaran VtfVision.analyze
+     * @param {{height?:number, wide?:number}} [opts]
+     */
+    function portraitPlan(features, opts) {
+        var o = opts || {};
+        var f = features || {};
+        var grid = rows(f);
+        var H = clamp(Number(o.height) || 1.8, 1.2, 2.4);
+        var wide = clamp(Number(o.wide) || Number(f.aspect) || 1, 0.4, 2.4);
+
+        var skin = clamp(Number(f.skinRatio || 0), 0, 0.7);
+        var sideContrast = (colorDistance(grid.m[1], grid.m[0]) + colorDistance(grid.m[1], grid.m[2])) / 2;
+        var edges = Number(f.edgeDensity || 0);
+
+        // Kulit mendominasi frame = wajah memenuhi layar (potret dekat/chibi).
+        var style = skin >= 0.30 ? 'chibi' : skin >= 0.18 ? 'stylized' : 'realistic';
+        var profile = PORTRAIT_STYLES[style];
+        var notes = ['proporsi ' + style + ' (kulit ' + Math.round(skin * 100) + '%)'];
+
+        // Bahu: beda warna antara kolom tengah dan pinggir menandakan lengan
+        // atau pakaian yang mengisi sisi frame.
+        var shoulder = clamp(profile.shoulder * wide * (0.85 + sideContrast * 0.55), 0.40, 0.95);
+        if (sideContrast > 0.25) notes.push('bahu dilebarkan: sisi frame berbeda warna');
+
+        var headH = H * profile.head;
+        // Kepala tidak pernah lebih besar dari 1,6× dasar, sekecil apa pun
+        // gambar — model 3D dengan kepala raksasa terlihat seperti bug.
+        var headSize = clamp(headH * (0.92 + skin * 0.45), headH * 0.8, headH * 1.6);
+        var hipY = H * profile.leg;
+        var bodyTop = H * (1 - profile.head * 1.35);
+        if (bodyTop <= hipY + 0.1) bodyTop = hipY + H * 0.18;
+
+        // Rambut dianggap ada bila pita atas cukup beda dari pita tengah.
+        var hairDiff = colorDistance(grid.t[1], grid.m[1]);
+        var hasHair = hairDiff > 0.16 || (edges > 0.12 && hairDiff > 0.10);
+
+        return {
+            style: style,
+            height: r2(H),
+            headFrac: profile.head,
+            headSize: r2(headSize),
+            hipY: r2(hipY),
+            bodyTop: r2(bodyTop),
+            shoulder: r2(shoulder),
+            hasHair: hasHair,
+            hairDiff: r3(hairDiff),
+            sideContrast: r3(sideContrast),
+            colors: {
+                hair: hexOf(grid.t[1], '#3a2f46'),
+                skin: hexOf(grid.m[1], '#e8c4a0'),
+                torso: hexOf(grid.m[1], '#4b7be0'),
+                legs: hexOf(grid.b[1], '#2f3542'),
+                shoulders: hexOf(grid.m[0], '#c9a17e')
+            },
+            notes: notes
+        };
+    }
+
     // --------------------------------------------------------- klasifikasi
 
     /**
@@ -195,14 +269,16 @@
             });
             notes.push('gambar hampir satu warna — dibuat satu blok utuh, bukan anatomi palsu');
         } else if (kind === 'figure') {
-            // Proporsi 1:6,5 seperti avatar prosedural bawaan (lihat avatar.js).
-            var headH = H / 6.5;
-            var skinRatio = clamp(Number(features.skinRatio || 0.15), 0.05, 0.6);
-            // Wajah besar di frame → kepala sedikit lebih besar (jangan 2×).
-            var headScale = clamp(headH * (0.85 + skinRatio * 0.9), headH * 0.7, headH * 1.35);
-            var shoulder = r2(clamp(0.62 * wide, 0.42, 0.9));
-            var hipY = r2(H * 0.42);
-            var bodyTop = r2(H * 0.78);
+            // Proporsi dipilih per gambar (chibi/stylized/realistic) — lihat
+            // portraitPlan. Angka di bawah ini absolut, bukan fraksi lagi.
+            var plan = portraitPlan(features, { height: H, wide: wide });
+            var headScale = plan.headSize;
+            var shoulder = plan.shoulder;
+            var hipY = plan.hipY;
+            var bodyTop = plan.bodyTop;
+            palette.hair = plan.colors.hair;
+            palette.skin = plan.colors.skin;
+            notes = notes.concat(plan.notes);
 
             parts.push({
                 role: 'legL', type: 'capsule', name: 'Kaki_Kiri',
@@ -249,8 +325,8 @@
 
             // Rambut hanya bila warna atas jelas berbeda dari warna wajah —
             // kalau sama, menambah bola gelap hanya membuat kepala bengkak.
-            var hairDiff = colorDistance(grid.t[1], grid.m[1]);
-            if (o.withHair !== false && hairDiff > 0.16) {
+            var hairDiff = plan.hairDiff;
+            if (o.withHair !== false && plan.hasHair) {
                 parts.push({
                     role: 'hair', type: 'sphere', name: 'Rambut',
                     color: palette.hair,
@@ -456,6 +532,8 @@
         setAutoBuild: setAutoBuild,
         setReplaceScene: setReplaceScene,
         classify: classify,
+        portraitPlan: portraitPlan,
+        PORTRAIT_STYLES: PORTRAIT_STYLES,
         buildSpec: buildSpec,
         apply: apply,
         build: build,

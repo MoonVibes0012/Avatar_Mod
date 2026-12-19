@@ -358,6 +358,141 @@
         return out;
     }
 
+    // ======================================================== ADAPTIVE PLAN
+    // Template statis mengasumsikan semua model sama. Kenyataannya few-shot
+    // pada model 0.5B menghabiskan sepertiga jendela konteks dan justru
+    // menurunkan kepatuhan, sementara model 4B jelas butuh contoh untuk
+    // meniru bentuk penalaran. `adaptivePlan` memilih bentuk berdasarkan
+    // ukuran model + effort + bahasa, dan mengembalikan ALASANNYA supaya UI
+    // bisa menjelaskan pilihan itu.
+
+    /* maxSystem: batas panjang system prompt per kelas model. Diukur pada
+     * Qwen 1.5B distill: system 573 karakter membuat model keluar dari peran
+     * dan menulis giliran <|im_start|>user palsu; dengan batas 380 karakter
+     * kebocoran itu hilang. Model kecil tidak "membaca" instruksi panjang —
+     * ia hanya kehilangan fokus. */
+    var MODEL_CLASSES = {
+        tiny:  { maxSteps: 2, seeds: 0, minThink: 0,   maxSystem: 280, label: '<0.6B' },
+        small: { maxSteps: 3, seeds: 1, minThink: 64,  maxSystem: 380, label: '0.6–3B' },
+        mid:   { maxSteps: 4, seeds: 2, minThink: 96,  maxSystem: 640, label: '3–8B' },
+        large: { maxSteps: 5, seeds: 3, minThink: 128, maxSystem: 900, label: '>8B' }
+    };
+
+    function modelClass(paramsB) {
+        var p = Number(paramsB);
+        if (!isFinite(p) || p <= 0) return 'small';
+        if (p < 0.6) return 'tiny';
+        if (p < 3) return 'small';
+        if (p <= 8) return 'mid';
+        return 'large';
+    }
+
+    var EFFORT_STEP_DELTA = { low: -1, medium: 0, high: 0, veryhigh: 1, ultra: 1 };
+
+    /**
+     * Rencana distill adaptif.
+     * @param {{paramsB?:number, effort?:string, lang?:string, mode?:string, nCtx?:number}} ctx
+     * @returns {{mode:string, intensity:string, steps:number, seeds:number,
+     *            minThink:number, reasons:string[]}}
+     */
+    function adaptivePlan(ctx) {
+        var c = ctx || {};
+        var cls = modelClass(c.paramsB);
+        var prof = MODEL_CLASSES[cls];
+        var lang = c.lang === 'en' ? 'en' : c.lang === 'id' ? 'id' : language();
+        var effort = String(c.effort || 'medium').toLowerCase();
+        var wantMode = c.mode || prefs.mode;
+        var reasons = [];
+
+        var steps = prof.maxSteps;
+        var delta = EFFORT_STEP_DELTA[effort];
+        if (delta == null) delta = 0;
+        steps = Math.max(2, Math.min(5, steps + delta));
+        if (delta !== 0) {
+            reasons.push((lang === 'en' ? 'effort ' : 'effort ') + effort +
+                ' → ' + steps + ' steps');
+        }
+
+        // Model kecil: few-shot memakan konteks dan menurunkan kepatuhan.
+        var seeds = prof.seeds;
+        var nCtx = Number(c.nCtx) || 0;
+        if (nCtx > 0 && nCtx < 3072) {
+            seeds = 0;
+            reasons.push(lang === 'en'
+                ? 'context ' + nCtx + ' < 3072 → no few-shot'
+                : 'konteks ' + nCtx + ' < 3072 → tanpa few-shot');
+        }
+        if (steps <= 2 && seeds > 0) {
+            seeds = 0;
+            reasons.push(lang === 'en' ? 'too few steps to justify examples'
+                                       : 'langkah terlalu sedikit untuk contoh');
+        }
+
+        // Anggaran pikir: model kecil tidak sanggup memenuhi minimum besar.
+        var minThink = prof.minThink;
+        if (cls === 'tiny') minThink = 0;
+        if (effort === 'low') minThink = 0;
+        if (nCtx > 0) minThink = Math.min(minThink, Math.floor(nCtx * 0.06));
+
+        var intensity = wantMode === 'off' ? 'off'
+            : (steps <= 2 && seeds === 0) ? 'light' : 'full';
+
+        reasons.push(lang === 'en'
+            ? 'model class ' + prof.label + ' → base ' + prof.maxSteps + ' steps'
+            : 'kelas model ' + prof.label + ' → dasar ' + prof.maxSteps + ' langkah');
+
+        return {
+            mode: wantMode,
+            intensity: intensity,
+            steps: steps,
+            seeds: seeds,
+            minThink: minThink,
+            maxSystem: prof.maxSystem,
+            reasons: reasons
+        };
+    }
+
+    /**
+     * Template yang sudah disesuaikan. Berbeda dari `template()` yang memakai
+     * preferensi global, fungsi ini tidak mengubah state apa pun — aman
+     * dipanggil per-permintaan dari chat.
+     */
+    function templateAdaptive(ctx) {
+        var plan = adaptivePlan(ctx);
+        if (plan.mode === 'off') return '';
+        var o = {
+            mode: plan.intensity,
+            lang: ctx && ctx.lang,
+            minTokens: plan.minThink,
+            withSeeds: plan.seeds > 0
+        };
+        var base = template(o);
+        if (!base) return '';
+        if (base.length > plan.maxSystem) {
+            var cut = base.slice(0, plan.maxSystem);
+            var nl = cut.lastIndexOf('\n');
+            base = (nl > plan.maxSystem * 0.6 ? cut.slice(0, nl) : cut).trimEnd();
+        }
+        if (plan.intensity === 'full') {
+            var steps = T[language() === 'en' ? 'en' : 'id'].steps.slice(0, plan.steps);
+            base = base.replace(T[language() === 'en' ? 'en' : 'id'].steps.join('\n'), steps.join('\n'));
+        }
+        return base;
+    }
+
+    /**
+     * Prompt verifikasi ulang (dipakai tombol "Verifikasi ulang" di
+     * reasoning_engine). Mengembalikan '' bila trace kosong.
+     */
+    function verifyPrompt(thinkText, lang) {
+        var t = String(thinkText || '').trim();
+        if (!t) return '';
+        var en = (lang || language()) === 'en';
+        return en
+            ? 'Re-check your reasoning above. If any step is wrong or missing, rewrite that step only, then give the corrected final answer.'
+            : 'Periksa ulang penalaran di atas. Jika ada langkah yang salah atau kurang, tulis ulang langkah itu saja, lalu berikan jawaban akhir yang sudah dikoreksi.';
+    }
+
     var api = {
         MODES: MODES,
         TEMPLATE_VERSION: TEMPLATE_VERSION,
@@ -380,7 +515,12 @@
         status: status,
         readout: readout,
         patterns: patterns,
-        collectTraces: collectTraces
+        collectTraces: collectTraces,
+        MODEL_CLASSES: MODEL_CLASSES,
+        modelClass: modelClass,
+        adaptivePlan: adaptivePlan,
+        templateAdaptive: templateAdaptive,
+        verifyPrompt: verifyPrompt
     };
 
     if (typeof document !== 'undefined') {

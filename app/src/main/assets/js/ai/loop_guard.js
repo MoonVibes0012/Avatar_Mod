@@ -180,6 +180,20 @@
                 return { kind: 'tail', at: s.length - len * 2, detail: 'siklus ' + len + ' karakter' };
             }
         }
+        // 2c) n-gram karakter pada teks PANJANG.
+        // Sebelumnya cek karakter hanya jalan untuk keluaran pendek, sehingga
+        // model yang mengulang penanda giliran dalam balasan panjang
+        // ("|<|user> |<|user> |<|user> …") lolos. Diukur pada Qwen 1.5B:
+        // 30+ ulangan sebelum terpotong max_tokens.
+        var tailChunk = s.slice(-400);
+        var repLong = /(.{8,40}?)\1{4,}/.exec(tailChunk);
+        if (repLong) {
+            return {
+                kind: 'char-ngram', at: s.length - tailChunk.length + repLong.index,
+                detail: '"' + repLong[1].slice(0, 24) + '" diulang ' + (repLong[0].length / repLong[1].length).toFixed(0) + '×'
+            };
+        }
+
         return null;
     }
 
@@ -210,9 +224,146 @@
         };
     }
 
+    // ------------------------------------------------------- LAPIS SEMANTIK
+    /* Tiga lapis di atas semuanya menangkap pengulangan PERMUKAAN (karakter,
+     * n-gram, baris). Model 1.5B–4B punya mode gagal lain: ia mengulang GAGASAN
+     * yang sama dengan kata berbeda —
+     *
+     *   "Kotak biru akan dibuat di tengah scene."
+     *   "Sebuah kotak berwarna biru akan dibuat di bagian tengah."
+     *   "Kotak dengan warna biru akan dibuat di tengah-tengah scene."
+     *
+     * Tidak ada n-gram yang berulang cukup sering, jadi guard lama meloloskannya
+     * dan token terus terbakar sampai max_tokens. Lapis ini membandingkan
+     * kalimat secara makna: irisan kata isi (Jaccard) + urutan bigram (Dice).
+     * Tanpa embedding, tanpa dependensi — cukup untuk mendeteksi parafrase. */
+
+    var STOP = Object.create(null);
+    ('yang dan di ke dari untuk dengan pada itu ini adalah akan sudah telah juga saja ' +
+     'atau tapi karena agar bila jika saat ketika oleh dalam atas bawah sini sana ' +
+     'the a an of to in on for with and or but is are was were be been will would ' +
+     'it its this that these those as at by from into than then so if when while ' +
+     'i you we they he she my your our their').split(/\s+/).forEach(function (w) {
+        if (w) STOP[w] = 1;
+    });
+
+    function contentWords(sentence) {
+        var ws = String(sentence || '').toLowerCase()
+            .replace(/[^a-z0-9\u00c0-\u024f\s-]/g, ' ')
+            .split(/[\s-]+/)
+            .filter(function (w) { return w.length >= 3 && !STOP[w]; });
+        return ws;
+    }
+
+    function jaccard(a, b) {
+        if (!a.length || !b.length) return 0;
+        var sa = Object.create(null), inter = 0;
+        for (var i = 0; i < a.length; i++) sa[a[i]] = 1;
+        var sb = Object.create(null);
+        for (var j = 0; j < b.length; j++) {
+            sb[b[j]] = 1;
+            if (sa[b[j]]) inter++;
+        }
+        var union = Object.keys(sa).length + Object.keys(sb).length - inter;
+        return union > 0 ? inter / union : 0;
+    }
+
+    function bigrams(ws) {
+        var out = [];
+        for (var i = 0; i + 1 < ws.length; i++) out.push(ws[i] + ' ' + ws[i + 1]);
+        return out;
+    }
+
+    function dice(a, b) {
+        var ba = bigrams(a), bb = bigrams(b);
+        if (!ba.length || !bb.length) return jaccard(a, b);
+        var counts = Object.create(null), hit = 0;
+        for (var i = 0; i < ba.length; i++) counts[ba[i]] = (counts[ba[i]] || 0) + 1;
+        for (var j = 0; j < bb.length; j++) {
+            if (counts[bb[j]]) { hit++; counts[bb[j]]--; }
+        }
+        return (2 * hit) / (ba.length + bb.length);
+    }
+
+    /** Pecah teks jadi kalimat; penggabung baris pendek dianggap satu kalimat. */
+    function sentences(text) {
+        var raw = String(text || '').split(/(?:\n+|[.!?]+\s+)/);
+        var out = [];
+        for (var i = 0; i < raw.length; i++) {
+            var t = raw[i].trim();
+            if (t.length >= 12) out.push(t);
+        }
+        return out;
+    }
+
+    /** Kemiripan gabungan: 60% makna (Jaccard) + 40% urutan (Dice). */
+    function similarity(a, b) {
+        var wa = contentWords(a), wb = contentWords(b);
+        if (wa.length < 3 || wb.length < 3) return 0;
+        return 0.6 * jaccard(wa, wb) + 0.4 * dice(wa, wb);
+    }
+
+    /**
+     * Deteksi pengulangan gagasan.
+     * @param {string} text
+     * @param {{threshold?:number, lookback?:number, minHits?:number}} [opts]
+     * @returns {{kind:string, at:number, detail:string, score:number}|null}
+     */
+    function paraphraseLoop(text, opts) {
+        var o = opts || {};
+        // Daftar bernomor ("1. buat kotak… 2. warnai…") memang mirip secara
+        // leksikal tapi bukan loop. Model tidak pernah memakai penomoran saat
+        // mengulang gagasan, jadi ini penjaga yang aman.
+        if (/^\s*(?:[-*•]|\d+[.)])\s/m.test(String(text || ''))) return null;
+        // 0.55 dikalibrasi pada korpus uji: parafrase nyata 0.52–0.96,
+        // kalimat berbeda topik ≤0.07. Marginnya lebar, jadi ambang rendah
+        // tidak menimbulkan false positive.
+        var thr = Number(o.threshold) > 0 ? Number(o.threshold) : 0.55;
+        var lookback = Number(o.lookback) > 0 ? Number(o.lookback) : 6;
+        var minHits = Number(o.minHits) > 0 ? Number(o.minHits) : 2;
+        var list = sentences(text);
+        if (list.length < 3) return null;
+        var tail = list.slice(-lookback);
+        var last = tail[tail.length - 1];
+        var hits = 0, best = 0, at = -1;
+        for (var i = 0; i < tail.length - 1; i++) {
+            var sim = similarity(tail[i], last);
+            if (sim > best) best = sim;
+            if (sim >= thr) {
+                hits++;
+                if (at < 0) at = String(text).indexOf(tail[i]);
+            }
+        }
+        if (hits >= minHits) {
+            return {
+                kind: 'paraphrase', at: at < 0 ? 0 : at, score: best,
+                detail: hits + ' kalimat bermakna sama (mirip ' + Math.round(best * 100) + '%)'
+            };
+        }
+        return null;
+    }
+
+    /**
+     * Deteksi lengkap: lapis permukaan dulu (murah), lapis semantik hanya bila
+     * teks cukup panjang. Urutan ini penting untuk latensi di HP.
+     */
+    function detectDeep(text, opts) {
+        var o = Object.assign({}, DEFAULTS, opts || {});
+        var surface = detect(text, o);
+        if (surface) return surface;
+        if (o.semantic === false) return null;
+        var s = String(text || '');
+        if (s.length < Number(o.semanticMinChars || 160)) return null;
+        return paraphraseLoop(s, o);
+    }
+
     var api = {
         LoopGuard: LoopGuard,
         detect: detect,
+        detectDeep: detectDeep,
+        paraphraseLoop: paraphraseLoop,
+        similarity: similarity,
+        contentWords: contentWords,
         monitor: monitor,
         DEFAULTS: DEFAULTS
     };

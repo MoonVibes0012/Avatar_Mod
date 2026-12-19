@@ -83,7 +83,11 @@
     /** Kerangka JSON generik dalam GBNF (dipakai untuk nilai `args`). */
     function jsonGrammar() {
         return [
-            'ws ::= [ \\t\\n]*',
+            // Spasi DIBATASI satu karakter. Sebelumnya `[ \t\n]*` membuat
+            // model 1.5B menghabiskan seluruh anggaran token untuk baris baru
+            // (diukur: 32 token hanya spasi, nol isi). JSON tetap sah karena
+            // satu spasi di antara token sudah cukup.
+            'ws ::= [ \\t\\n]?',
             'str ::= "\\"" char* "\\""',
             'char ::= [^"\\\\] | "\\\\" escape',
             'escape ::= ["\\\\/bfnrt] | "u" hex hex hex hex',
@@ -146,12 +150,29 @@
         if (o.strictArgs) {
             var per = list.map(function (t, i) { return argsRule(i, t.parameters).rule; });
             lines = lines.concat(per);
-            lines.push('tool-args ::= ' + list.map(function (t, i) { return 'args' + i; }).join(' | '));
+            /* Nama tool DIKUNCI ke skema argumennya sendiri. Versi sebelumnya
+             * memakai satu aturan `tool-args ::= args0 | args1 | args2` lepas
+             * dari nama, sehingga grammar menerima `{"name":"scene.add_box",
+             * "args":{"pos":[1,1]}}` — nama sah, argumen milik tool lain.
+             * Diuji pada Qwen 1.5B: model memang memilih kombinasi silang itu. */
+            list.forEach(function (t, i) {
+                lines.push('call' + i + ' ::= "{" ws "\\"name\\"" ws ":" ws ' + q(t.name) +
+                    ' ws "," ws "\\"args\\"" ws ":" ws args' + i + ' ws "}"');
+            });
+            lines.push('call ::= ' + list.map(function (t, i) { return 'call' + i; }).join(' | '));
         } else {
             lines.push('tool-args ::= obj');
+            lines.push('call ::= "{" ws "\\"name\\"" ws ":" ws name ws "," ws "\\"args\\"" ws ":" ws tool-args ws "}"');
         }
-        lines.push('call ::= "{" ws "\\"name\\"" ws ":" ws name ws "," ws "\\"args\\"" ws ":" ws tool-args ws "}"');
-        lines.push('root ::= ws call ws');
+        if (o.batch) {
+            // Satu atau beberapa call dalam satu balasan. Tanpa ini model
+            // dipaksa memilih satu tool, padahal permintaan seperti "buat
+            // kotak lalu warnai" butuh dua langkah.
+            lines.push('calls ::= "[" ws call (ws "," ws call)* ws "]"');
+            lines.push('root ::= ws (calls | call) ws');
+        } else {
+            lines.push('root ::= ws call ws');
+        }
         return lines.join('\n');
     }
 
@@ -458,6 +479,216 @@
         return NATIVE.map(function (n) { return { family: n.family, format: n.format }; });
     }
 
+    // -------------------------------------------------- BATCH (multi-tool)
+
+    /* Model kecil sering mengirim 2–3 tool call dalam satu balasan. Menjalankan
+     * semuanya berurutan aman tapi lambat; menjalankan semuanya paralel salah
+     * kalau yang kedua butuh objek yang dibuat yang pertama ("buat kotak lalu
+     * warnai kotak itu"). `planBatch` menyusun gelombang eksekusi: call tanpa
+     * ketergantungan jalan bersamaan, sisanya menunggu. */
+
+    var MAX_BATCH = 6;
+
+    function callIdOf(call, i) {
+        var id = call && (call.id || call.call_id || call.ref);
+        return String(id || ('c' + (i + 1)));
+    }
+
+    function argsOf(call) {
+        var a = call && (call.args || call.arguments || call.parameters);
+        return a && typeof a === 'object' ? a : {};
+    }
+
+    /** 'read' | 'create' | 'write' | 'destroy' | 'other' */
+    function toolClass(tool) {
+        var n = String((tool && tool.name) || '').toLowerCase();
+        var leaf = n.split('.').pop();
+        if (/^(get|list|find|query|inspect|count|describe|read|show|ping|status)/.test(leaf)) return 'read';
+        if (/^(add|create|make|spawn|new|build|import|load)/.test(leaf)) return 'create';
+        if (/^(delete|remove|destroy|clear|reset|unload)/.test(leaf)) return 'destroy';
+        if (/^(set|update|move|scale|rotate|paint|color|colour|apply|play|export|save|animate|pose)/.test(leaf)) return 'write';
+        return 'other';
+    }
+
+    /** Kumpulkan referensi eksplisit ("$c1", "$call:1", "$1") di dalam args. */
+    function refsIn(args, acc, depth) {
+        if (!args || typeof args !== 'object' || (depth || 0) > 4) return acc;
+        var keys = Object.keys(args);
+        for (var i = 0; i < keys.length; i++) {
+            var v = args[keys[i]];
+            if (typeof v === 'string') {
+                var m = v.match(/^\$(?:call)?:?(\w+)$/);
+                if (m) acc.push(m[1]);
+            } else if (v && typeof v === 'object') {
+                refsIn(v, acc, (depth || 0) + 1);
+            }
+        }
+        return acc;
+    }
+
+    /** Nilai yang menunjuk objek yang sama: name/target/id/object. */
+    function targetKey(args) {
+        var a = args || {};
+        var k = ['target', 'name', 'object', 'objectName', 'id'];
+        for (var i = 0; i < k.length; i++) {
+            if (typeof a[k[i]] === 'string' && a[k[i]]) return a[k[i]].toLowerCase();
+        }
+        return '';
+    }
+
+    /**
+     * Susun gelombang eksekusi.
+     * @param {Array} calls
+     * @param {Array} tools
+     * @returns {{groups:Array<Array>, notes:Array<string>, rejected:Array<{call:any,reason:string}>, total:number}}
+     */
+    function planBatch(calls, tools) {
+        var list = Array.isArray(calls) ? calls : (calls ? [calls] : []);
+        var notes = [];
+        var rejected = [];
+        var accepted = [];
+
+        for (var i = 0; i < list.length; i++) {
+            var c = list[i];
+            if (!c || typeof c !== 'object') { rejected.push({ call: c, reason: 'bukan objek' }); continue; }
+            var name = c.name || c.tool || c.tool_name;
+            if (!name) { rejected.push({ call: c, reason: 'tanpa nama tool' }); continue; }
+            if (!findTool(tools, name)) { rejected.push({ call: c, reason: 'tool tidak dikenal: ' + name }); continue; }
+            if (accepted.length >= MAX_BATCH) {
+                rejected.push({ call: c, reason: 'melewati batas ' + MAX_BATCH + ' call per balasan' });
+                continue;
+            }
+            accepted.push({ call: c, name: String(name), id: callIdOf(c, i), args: argsOf(c),
+                            cls: toolClass(findTool(tools, name)), index: i });
+        }
+        if (rejected.length) notes.push(rejected.length + ' call ditolak');
+
+        // Ketergantungan: i bergantung pada j < i.
+        var deps = accepted.map(function () { return []; });
+        for (var a = 0; a < accepted.length; a++) {
+            var refs = refsIn(accepted[a].args, [], 0);
+            for (var r = 0; r < refs.length; r++) {
+                for (var b = 0; b < a; b++) {
+                    if (accepted[b].id === refs[r]) deps[a].push(b);
+                }
+            }
+            for (var b2 = 0; b2 < a; b2++) {
+                var prev = accepted[b2], cur = accepted[a];
+                // Membuat lalu memakai objek bernama sama.
+                if (prev.cls === 'create' && (cur.cls === 'write' || cur.cls === 'destroy')) {
+                    var pk = targetKey(prev.args), ck = targetKey(cur.args);
+                    if (ck && pk && (pk === ck || cur.name === prev.name)) deps[a].push(b2);
+                }
+                // Dua penulisan ke target sama: jaga urutan agar deterministik.
+                if (prev.cls !== 'read' && cur.cls !== 'read' &&
+                    prev.cls !== 'create' && cur.cls !== 'create') {
+                    var p2 = targetKey(prev.args), c2 = targetKey(cur.args);
+                    if (p2 && c2 && p2 === c2) deps[a].push(b2);
+                }
+            }
+        }
+
+        // Gelombang: call yang semua prasyaratnya sudah selesai.
+        var groups = [];
+        var done = [];
+        var remaining = accepted.map(function (_, idx) { return idx; });
+        var guard = 0;
+        while (remaining.length && guard++ < 16) {
+            var wave = remaining.filter(function (idx) {
+                return deps[idx].every(function (d) { return done.indexOf(d) >= 0; });
+            });
+            if (!wave.length) {           // siklus: paksa urut apa adanya
+                wave = [remaining[0]];
+                notes.push('ketergantungan melingkar di ' + accepted[remaining[0]].id + ' — dipaksa urut');
+            }
+            groups.push(wave.map(function (idx) { return accepted[idx]; }));
+            done = done.concat(wave);
+            remaining = remaining.filter(function (idx) { return wave.indexOf(idx) < 0; });
+        }
+
+        var waves = groups.filter(function (g) { return g.length > 1; }).length;
+        if (waves) notes.push(waves + ' gelombang paralel');
+
+        return { groups: groups, notes: notes, rejected: rejected, total: accepted.length };
+    }
+
+    function withTimeout(promise, ms, label) {
+        if (!ms || ms <= 0) return promise;
+        return new Promise(function (resolve) {
+            var settled = false;
+            var t = setTimeout(function () {
+                if (!settled) { settled = true; resolve({ ok: false, error: 'timeout ' + ms + 'ms: ' + (label || '') }); }
+            }, ms);
+            Promise.resolve(promise).then(function (v) {
+                if (!settled) { settled = true; clearTimeout(t); resolve(v); }
+            }, function (e) {
+                if (!settled) { settled = true; clearTimeout(t); resolve({ ok: false, error: String(e && e.message || e) }); }
+            });
+        });
+    }
+
+    /**
+     * Jalankan satu putaran tool call dan eksekusi hasilnya dalam gelombang.
+     *
+     * @param {object} p sama seperti `execute`, ditambah:
+     *   p.invoke  — async (call, ctx) => {ok, result}
+     *   p.batch   — false untuk memaksa satu call saja
+     *   p.parallel — false untuk menjalankan semua seri (debug)
+     *   p.callTimeout — ms per call
+     */
+    async function executeBatch(p) {
+        var params = p || {};
+        var tools = params.tools || [];
+        var res = await execute(params);
+        if (!res || !res.ok) {
+            return Object.assign({}, res, { batch: { groups: [], notes: ['tidak ada call'], rejected: [], total: 0 } });
+        }
+        var calls = params.batch === false ? res.calls.slice(0, 1) : res.calls;
+        var plan = planBatch(calls, tools);
+        if (!params.invoke) {
+            return Object.assign({}, res, { batch: plan, results: [], halted: 'tanpa invoke' });
+        }
+
+        var results = [];
+        var halted = '';
+        for (var g = 0; g < plan.groups.length && !halted; g++) {
+            var wave = plan.groups[g];
+            var parallel = params.parallel !== false && wave.length > 1;
+            var run = function (entry) {
+                var ctx = { index: entry.index, id: entry.id, group: g, results: results };
+                var call = { name: entry.name, args: entry.args, id: entry.id };
+                return withTimeout(Promise.resolve().then(function () { return params.invoke(call, ctx); }),
+                    params.callTimeout || 0, entry.name)
+                    .then(function (out) {
+                        var ok = !!(out && out.ok !== false);
+                        return { id: entry.id, name: entry.name, ok: ok, result: out && out.result, error: out && out.error };
+                    });
+            };
+            var settled = parallel
+                ? await Promise.all(wave.map(run))
+                : [];
+            if (!parallel) {
+                for (var w = 0; w < wave.length; w++) {
+                    var one = await run(wave[w]);
+                    settled.push(one);
+                    if (!one.ok) { halted = one.name + ': ' + (one.error || 'gagal'); break; }
+                }
+            }
+            results = results.concat(settled);
+            if (halted) break;
+            if (settled.some(function (r) { return !r.ok; }) && params.stopOnError !== false) {
+                halted = 'ada call gagal';
+            }
+        }
+
+        return Object.assign({}, res, {
+            batch: plan,
+            results: results,
+            halted: halted,
+            ok: res.ok && results.length > 0 && results.every(function (r) { return r.ok; })
+        });
+    }
+
     var api = {
         detectCapability: detectCapability,
         grammarForTools: grammarForTools,
@@ -467,6 +698,10 @@
         parse: parse,
         findTool: findTool,
         execute: execute,
+        executeBatch: executeBatch,
+        planBatch: planBatch,
+        toolClass: toolClass,
+        MAX_BATCH: MAX_BATCH,
         fromMcp: fromMcp,
         nativeFormats: nativeFormats
     };

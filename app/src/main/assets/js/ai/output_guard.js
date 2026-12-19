@@ -535,6 +535,237 @@
         return { ok: true, reason: 'teks wajar', score: Math.max(0.3, Number(score.toFixed(2))) };
     }
 
+    // ------------------------------------------------- PERBAIKAN SADAR-SKEMA
+    /* `repair` bekerja buta terhadap skema: ia hanya memperbaiki sintaks JSON.
+     * Akibatnya objek yang sintaksnya sah tetapi kehilangan field wajib tetap
+     * ditolak, dan model diminta mengulang dari nol. `repairBySchema` menutup
+     * celah itu: isi field wajib yang hilang dengan nilai paling aman menurut
+     * skema, buang field asing bila skema melarangnya, dan paksa tipe. */
+
+    function defaultFor(prop) {
+        var p = prop || {};
+        if (Array.isArray(p.enum) && p.enum.length) return p.enum[0];
+        if (p.default !== undefined) return p.default;
+        switch (p.type) {
+            case 'number': case 'integer': return 0;
+            case 'boolean': return false;
+            case 'array': return [];
+            case 'object': return {};
+            default: return '';
+        }
+    }
+
+    function coerceTo(value, prop) {
+        var t = (prop && prop.type) || '';
+        if (!t) return value;
+        var actual = typeOf(value);
+        if (t === actual) return value;
+        if (t === 'string' && (actual === 'number' || actual === 'boolean')) return String(value);
+        if ((t === 'number' || t === 'integer') && actual === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim())) {
+            var n = Number(value);
+            return t === 'integer' ? Math.round(n) : n;
+        }
+        if (t === 'boolean' && actual === 'string') {
+            if (/^(true|ya|yes|1)$/i.test(value.trim())) return true;
+            if (/^(false|tidak|no|0)$/i.test(value.trim())) return false;
+        }
+        if (t === 'array' && actual !== 'array') return [value];
+        return value;
+    }
+
+    /**
+     * @param {any} value objek hasil parse
+     * @param {object} schema JSON Schema sederhana (properties/required/additionalProperties)
+     * @param {{depth?:number}} [opts]
+     * @returns {{value:any, filled:string[], dropped:string[], fixed:string[]}}
+     */
+    function repairBySchema(value, schema, opts) {
+        var o = opts || {};
+        var depth = o.depth || 0;
+        var out = { value: value, filled: [], dropped: [], fixed: [] };
+        if (!schema || typeof schema !== 'object' || depth > 3) return out;
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+
+        var props = schema.properties || {};
+        var required = Array.isArray(schema.required) ? schema.required : [];
+        var result = {};
+        var keys = Object.keys(value);
+
+        for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            if (props[k]) {
+                var coerced = coerceTo(value[k], props[k]);
+                if (coerced !== value[k]) out.fixed.push(k);
+                if (props[k].type === 'object') coerced = repairBySchema(coerced, props[k], { depth: depth + 1 }).value;
+                result[k] = coerced;
+            } else if (schema.additionalProperties === false) {
+                out.dropped.push(k);
+            } else {
+                result[k] = value[k];
+            }
+        }
+
+        for (var r = 0; r < required.length; r++) {
+            var key = required[r];
+            if (result[key] === undefined) {
+                result[key] = defaultFor(props[key]);
+                out.filled.push(key);
+            }
+        }
+
+        out.value = result;
+        return out;
+    }
+
+    // ------------------------------------------------------- SKOR KEYAKINAN
+    /* Angka tunggal "0.87" tidak bisa ditindaklanjuti. Skor di sini dipecah
+     * menjadi empat sinyal independen supaya pemanggil tahu APA yang salah:
+     *   struktur  — JSON bisa diparse / teks punya bentuk wajar
+     *   skema     — field wajib ada dan bertipe benar
+     *   permukaan — kualitas leksikal (quality())
+     *   selesai   — keluaran berhenti di batas yang wajar, bukan terpotong
+     * Bila pemanggil memberi `logprob` rata-rata dari mesin, sinyal itu ikut
+     * ditimbang — ini satu-satunya angka yang benar-benar berasal dari model. */
+
+    function endsCleanly(s) {
+        var t = String(s || '').trim();
+        if (!t) return false;
+        if (/[,:;]$/.test(t)) return false;
+        if (/[}\])"'`]$/.test(t)) return true;
+        if (/[.!?]$/.test(t)) return true;
+        return /\w$/.test(t) && t.length > 12;
+    }
+
+    /**
+     * @param {string} text keluaran model
+     * @param {{expect?:'text'|'json'|'tool', schema?:object, tools?:Array,
+     *          toolName?:string, logprob?:number, think?:string,
+     *          minWords?:number}} [opts]
+     * @returns {{score:number, band:'reject'|'review'|'accept', action:string,
+     *            parts:object, reasons:string[]}}
+     */
+    function confidence(text, opts) {
+        var o = opts || {};
+        var s = String(text == null ? '' : text);
+        var expect = o.expect || 'text';
+        var reasons = [];
+        var parts = { structure: 0, schema: 0, surface: 0, finish: 0 };
+        var hasSchema = !!(o.schema && typeof o.schema === 'object');
+        var cap = 1;   // batas atas bila ada cacat yang tidak boleh dinegosiasikan
+
+        if (expect === 'text') {
+            var q = quality(s, { expect: 'text', minWords: o.minWords });
+            parts.surface = q.score;
+            parts.structure = q.ok ? 1 : 0.2;
+            if (!q.ok) reasons.push(q.reason);
+
+            // quality() menilai bentuk, bukan isi: "aaaa aaaa aaaa" lolos
+            // karena tidak ada simbol aneh. Dua ukuran murah menutup celah itu:
+            // keragaman kata dan entropi karakter.
+            var ws = s.toLowerCase().split(/\s+/).filter(function (w) { return w.length >= 2; });
+            if (ws.length >= 3) {
+                var uniq = Object.create(null), distinct = 0;
+                ws.forEach(function (w) { if (!uniq[w]) { uniq[w] = 1; distinct++; } });
+                var ratio = distinct / ws.length;
+                if (ratio < 0.40) {
+                    parts.surface *= 0.3;
+                    cap = Math.min(cap, 0.40);
+                    reasons.push('kata berulang (' + Math.round(ratio * 100) + '% unik)');
+                } else if (ratio < 0.45) {
+                    parts.surface *= 0.45;
+                    cap = Math.min(cap, 0.60);
+                } else if (ratio < 0.65) {
+                    parts.surface *= 0.8;
+                    reasons.push('kata monoton (' + Math.round(ratio * 100) + '% unik)');
+                }
+            }
+            if (s.length >= 24) {
+                var freq = Object.create(null), i2;
+                for (i2 = 0; i2 < s.length; i2++) freq[s[i2]] = (freq[s[i2]] || 0) + 1;
+                var ent = 0;
+                Object.keys(freq).forEach(function (ch) {
+                    var pr = freq[ch] / s.length;
+                    ent -= pr * Math.log2(pr);
+                });
+                if (ent < 1.8) {
+                    parts.surface *= 0.5;
+                    reasons.push('entropi karakter rendah (' + ent.toFixed(1) + ' bit)');
+                }
+            }
+        } else {
+            var r = parse(s);
+            parts.structure = r.ok ? (r.repaired ? 0.6 : 1) : 0;
+            if (!r.ok) reasons.push('JSON tidak terbaca');
+            else if (r.repaired) reasons.push('JSON perlu diperbaiki');
+
+            var val = r.ok ? r.value : null;
+            if (r.ok && expect === 'tool' && !(val && typeof val === 'object' &&
+                (val.name || val.tool || val.tool_name || Array.isArray(val)))) {
+                parts.structure = Math.min(parts.structure, 0.3);
+                reasons.push('bukan bentuk tool call');
+            }
+
+            var target = val;
+            if (val && val.args && typeof val.args === 'object') target = val.args;
+            if (hasSchema && target && typeof target === 'object') {
+                var req = o.schema.required || [];
+                var props = o.schema.properties || {};
+                var hit = 0;
+                for (var i = 0; i < req.length; i++) {
+                    var v = target[req[i]];
+                    if (v === undefined) continue;
+                    var want = (props[req[i]] || {}).type;
+                    if (!want || typeOf(v) === want) hit++;
+                    else if (want === 'number' && typeOf(v) === 'number') hit++;
+                }
+                parts.schema = req.length ? hit / req.length : 1;
+                if (parts.schema < 1) reasons.push(Math.round(parts.schema * 100) + '% field wajib lengkap');
+                var extra = Object.keys(target).filter(function (k) { return !props[k]; }).length;
+                if (extra > 2 && o.schema.additionalProperties === false) {
+                    parts.schema = Math.max(0, parts.schema - 0.1);
+                    reasons.push(extra + ' field asing');
+                }
+            } else {
+                parts.schema = hasSchema ? 0.4 : 0.7;   // tanpa target/skema: netral
+            }
+            parts.surface = 0.9;                         // JSON tidak dinilai leksikal
+        }
+
+        parts.finish = endsCleanly(s) ? 1 : 0.35;
+        if (parts.finish < 1) reasons.push('keluaran tampak terpotong');
+
+        // Bobot: sinyal yang memang tersedia saja, lalu dinormalkan ulang.
+        var w = { structure: 0.30, schema: 0.30, surface: 0.22, finish: 0.18 };
+        if (!hasSchema) { w.schema = 0; }
+        if (expect === 'text') { w.surface = 0.40; w.structure = 0.22; }
+        var total = 0, sum = 0;
+        Object.keys(w).forEach(function (k) {
+            if (w[k] > 0) { total += w[k]; sum += w[k] * parts[k]; }
+        });
+        var score = total > 0 ? sum / total : 0;
+
+        // Logprob dari mesin (rata-rata, nature log). -0.05 → hampir yakin.
+        if (typeof o.logprob === 'number' && isFinite(o.logprob)) {
+            var p = Math.exp(Math.max(-6, Math.min(0, o.logprob)));
+            score = score * 0.8 + p * 0.2;
+            reasons.push('logprob ' + o.logprob.toFixed(2));
+        }
+        // Thinking kosong saat mode wajib: sinyal lemah tapi nyata.
+        if (o.think !== undefined && String(o.think).trim() === '' && o.requireThink) {
+            score *= 0.9;
+            reasons.push('blok thinking kosong');
+        }
+
+        if (cap < 1) score = Math.min(score, cap);
+        score = Math.max(0, Math.min(1, Number(score.toFixed(2))));
+        var band = score >= 0.75 ? 'accept' : score >= 0.45 ? 'review' : 'reject';
+        var action = band === 'accept' ? 'pakai'
+            : band === 'review' ? 'pakai + tampilkan peringatan'
+                : (expect === 'text' ? 'fallback-nlu' : 'retry-terarah');
+
+        return { score: score, band: band, action: action, parts: parts, reasons: reasons };
+    }
+
     var api = {
         extract: extract,
         repair: repair,
@@ -546,7 +777,10 @@
         normalizeNumber: normalizeNumber,
         typeOf: typeOf,
         splitThink: splitThink,
-        quality: quality
+        quality: quality,
+        repairBySchema: repairBySchema,
+        confidence: confidence,
+        defaultFor: defaultFor
     };
 
     if (typeof module === 'object' && module.exports) module.exports = api;
