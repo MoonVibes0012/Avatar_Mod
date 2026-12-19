@@ -1,0 +1,59 @@
+{
+ "generated": "sesi 19 Desember 2026",
+ "machine": {
+  "cpu": "x86_64 2 vCPU",
+  "ram_gb": 3.9,
+  "os": "linux (container)",
+  "note": "BUKAN ponsel. Angka ponsel akan lebih rendah; jangan dipakai sebagai proyeksi."
+ },
+ "model": {
+  "name": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf",
+  "params": 1777088000,
+  "file_gb": 1.041,
+  "sha256": "1741e5b2d062b07acf048bf0d2c514dadf2a48f94e2b4aa0cfe069af3838ee2f",
+  "arch": "qwen2",
+  "layers": 28,
+  "source": "bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF @ 9cc28b17e86fa2415fcb070f8ee5ec27c965aa61"
+ },
+ "load_ms": 751,
+ "rows": [
+  {
+   "config": "baseline (FA off, KV F16)",
+   "pp512_tps": 67.88,
+   "pp_std": 0.45,
+   "tg64_tps": 16.99,
+   "tg_std": 0.23,
+   "rss_mb": 1180,
+   "kv_cache_mb_per_1k": 28.0
+  },
+  {
+   "config": "flash attention ON",
+   "pp512_tps": 67.74,
+   "pp_std": 0.49,
+   "tg64_tps": 17.07,
+   "tg_std": 0.22,
+   "rss_mb": 1180,
+   "kv_cache_mb_per_1k": 28.0
+  },
+  {
+   "config": "FA ON + KV Q8_0 (K & V)",
+   "pp512_tps": 59.19,
+   "pp_std": 11.28,
+   "tg64_tps": 17.02,
+   "tg_std": 0.2,
+   "rss_mb": 1180,
+   "kv_cache_mb_per_1k": 14.8
+  }
+ ],
+ "findings": [
+  "KV Q8_0 memotong KV cache ~47% (28,0 → 14,8 MB/1k) dengan tg hampir sama (17,02 vs 17,07 tok/s).",
+  "pp turun 12,8% pada KV Q8_0 (67,74 → 59,19) dengan simpangan besar (±11,28) — pada CPU 2 inti, biaya dekuantisasi terasa di prompt panjang.",
+  "Flash attention tidak mengubah throughput di 512 token konteks (memori & waktu sama); manfaatnya baru terasa pada konteks panjang (>2k) dan pada KV terkuantisasi (syarat sah).",
+  "Model dimuat 751 ms dari disk container (page cache hangat sesudah unduhan)."
+ ],
+ "caveats": [
+  "RSS diukur dari proses llama-completion (bukan Android); RSS Android mencakup WebView + canvas.",
+  "pp512/tg64 dari llama-bench -r 2, bukan rata-rata banyak jalankan.",
+  "Tidak ada pengukuran di perangkat: tidak ada APK, tidak ada adb/redroid di mesin ini."
+ ]
+}

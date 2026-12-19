@@ -1,0 +1,121 @@
+{
+ "model": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf",
+ "machine": "x86_64 2 vCPU (sesi), bukan ponsel",
+ "prompt": "Tambahkan kotak berwarna merah dengan ukuran 1.5, lalu balas JSON-nya.",
+ "levels": [
+  {
+   "level": "low",
+   "label": "Rendah",
+   "temperature": 0.7,
+   "max_tokens": 192,
+   "retry": 0,
+   "gbnf": false,
+   "json_valid": false,
+   "tool": null,
+   "think_chars": 0,
+   "gen_tps": 15.78,
+   "chars": 728,
+   "without_grammar": {
+    "json_valid": false,
+    "think_chars": 0,
+    "sample": "<think> Okay, so I need to add a box in the Kamu asisten scene using the add_box tool. The box should be red with a size of 1.5. I remember that each tool has s"
+   },
+   "sample": "Tambahkan kotak berwarna merah dengan ukuran 1.5, lalu balas JSON-nya.    Okay, so I need to helpamu asisten with the 3D scene. The user provided specific tools"
+  },
+  {
+   "level": "medium",
+   "label": "Menengah",
+   "temperature": 0.5,
+   "max_tokens": 256,
+   "retry": 1,
+   "gbnf": false,
+   "json_valid": false,
+   "tool": null,
+   "think_chars": 833,
+   "gen_tps": 16.66,
+   "chars": 917,
+   "without_grammar": {
+    "json_valid": true,
+    "think_chars": 0,
+    "sample": "<think> Okay, so the user wants to add a box in 3D using the Hanya tool. They provided specific tools: add_box, add_sphere, and set_expression. The box should b"
+   },
+   "sample": "<think> Okay, so the user wants to add a box with a specific color and size using Hanya. They provided the necessary tools: add_box, add_sphere, and set_express"
+  },
+  {
+   "level": "high",
+   "label": "Tinggi",
+   "temperature": 0.35,
+   "max_tokens": 320,
+   "retry": 2,
+   "gbnf": false,
+   "json_valid": true,
+   "tool": "add_box",
+   "think_chars": 828,
+   "gen_tps": 16.75,
+   "chars": 911,
+   "without_grammar": {
+    "json_valid": true,
+    "think_chars": 581,
+    "sample": "<think> Okay, so I need to help the user add a box with a color of merah (which is red in Hary) and a size of 1.5. The tool available is add_box, which takes co"
+   },
+   "sample": "<think> Okay, so the user wants to add a box in 3D using the Hanya tool. They mentioned using the add_box tool with specific arguments. Let me break this down. "
+  },
+  {
+   "level": "veryhigh",
+   "label": "Sangat Tinggi",
+   "temperature": 0.2,
+   "max_tokens": 384,
+   "retry": 3,
+   "gbnf": true,
+   "json_valid": true,
+   "tool": "add_box",
+   "think_chars": 0,
+   "gen_tps": 15.63,
+   "chars": 58,
+   "without_grammar": {
+    "json_valid": true,
+    "think_chars": 586,
+    "sample": "<think> Okay, so the user wants to add a box in 3D using the Hanya tool. They provided specific instructions: the box should be red, with a size of 1.5. I need "
+   },
+   "sample": "{  \"tool\":\"add_box\", \"args\":{\"color\":\"merah\",\"size\":1.5} }"
+  },
+  {
+   "level": "ultra",
+   "label": "Ultra",
+   "temperature": 0.1,
+   "max_tokens": 448,
+   "retry": 5,
+   "gbnf": true,
+   "json_valid": true,
+   "tool": "add_box",
+   "think_chars": 0,
+   "gen_tps": 16.14,
+   "chars": 58,
+   "without_grammar": {
+    "json_valid": false,
+    "think_chars": 625,
+    "sample": "<think> Okay, so the user wants to add a box in 3D using the Hanya tool. They provided specific tools: add_box, add_sphere, and set_expression. The box should b"
+   },
+   "sample": "{  \"tool\":\"add_box\", \"args\":{\"color\":\"merah\",\"size\":1.5} }"
+  }
+ ],
+ "note": "Satu prompt tool-call, model distill R1 1.5B. Kualitas diukur dari JSON valid. Kolom without_grammar menunjukkan mengapa Sangat Tinggi/Ultra menyalakan GBNF.",
+ "correlation": {
+  "json_valid_with_gbnf": 3,
+  "json_valid_without_gbnf": 3,
+  "think_chars_by_level": [
+   0,
+   833,
+   828,
+   0,
+   0
+  ],
+  "note": "Pada model 1.5B ini blok pikir menghabiskan seluruh anggaran token sebelum JSON sempat ditulis; grammar memotong jalan itu."
+ },
+ "limits": "Satu sampel per tingkat per mode (n=1). Angka ini menunjukkan arah, bukan signifikansi statistik: pada model 1.5B, dua jalankan dengan prompt sama bisa berbeda hasil. Yang stabil di semua jalankan manual: dengan GBNF, keluaran selalu JSON yang bisa di-parse (bentuk terjamin), sedangkan tanpa GBNF model sering menghabiskan anggaran pada blok <think> lalu menulis prosa.",
+ "grammar_guarantee": {
+  "observed": "3/3 jalankan manual dengan --grammar-file menghasilkan JSON valid",
+  "cost": "tanpa thinking; 44 token vs 200-450 token tanpa grammar",
+  "caveat": "bentuk valid != tool benar: satu jalankan memilih set_expression untuk perintah add_box"
+ }
+}

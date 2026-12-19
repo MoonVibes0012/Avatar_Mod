@@ -1,0 +1,499 @@
+{
+ "file": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf",
+ "path_note": "berkas model tidak disertakan di repo",
+ "bytes": 1117320800,
+ "gb": 1.041,
+ "sha256": "1741e5b2d062b07acf048bf0d2c514dadf2a48f94e2b4aa0cfe069af3838ee2f",
+ "magic": "GGUF",
+ "gguf_version": 3,
+ "repo": "bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF",
+ "revision": "9cc28b17e86fa2415fcb070f8ee5ec27c965aa61",
+ "arch": "qwen2",
+ "name": "DeepSeek R1 Distill Qwen 1.5B",
+ "file_type": 15,
+ "size_label": "1.5B",
+ "n_layer": 28,
+ "n_embd": 1536,
+ "n_head": 12,
+ "n_head_kv": 2,
+ "head_dim": 128,
+ "n_ctx_train": 131072,
+ "n_vocab": 151936,
+ "params": 1777088000,
+ "tensor_count": 339,
+ "tensor_types": {
+  "Q6_K": 29,
+  "F32": 141,
+  "Q4_K": 169
+ },
+ "tensor_bytes": 1111370240,
+ "tensor_mb": 1059.89,
+ "has_chat_template": true,
+ "chat_template_head": "{% if not add_generation_prompt is defined %}{% set add_generation_prompt = false %}{% endif %}{% set ns = namespace(is_first=false, is_tool=false, is_output_first=true, system_prompt='') %}{%- for message in messages %}{%- if message['role'] == 'system' %}{% set ns.system_prompt = message['content'] %}{%- endif %}{%- endfor %}{{bos_token}}{{ns.system_prompt}}{%- for message in messages %}{%- if m... (2081 karakter)",
+ "stop_tokens": {
+  "eos": 151643,
+  "bos": 151646,
+  "eot": null,
+  "padding": 151643
+ },
+ "rope": {
+  "freq_base": 10000.0,
+  "scaling": null
+ },
+ "kv_cache_f16_mb_per_1k": 28.0,
+ "kv_cache_q8_mb_per_1k": 14.84,
+ "layers": [
+  {
+   "layer": 0,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 1,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 2,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 3,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 4,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 5,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 6,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 7,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 8,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 9,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 10,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 11,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 12,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 13,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 14,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 15,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 16,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 17,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 18,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 19,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 20,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 21,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 22,
+   "bytes": 26341376,
+   "mb": 25.12,
+   "tensors": 12
+  },
+  {
+   "layer": 23,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 24,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 25,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 26,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  },
+  {
+   "layer": 27,
+   "bytes": 29990912,
+   "mb": 28.6,
+   "tensors": 12
+  }
+ ],
+ "tensors_sample": [
+  {
+   "name": "output.weight",
+   "type": "Q6_K",
+   "shape": [
+    1536,
+    151936
+   ],
+   "bytes": 191439360
+  },
+  {
+   "name": "output_norm.weight",
+   "type": "F32",
+   "shape": [
+    1536
+   ],
+   "bytes": 6144
+  },
+  {
+   "name": "token_embd.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    151936
+   ],
+   "bytes": 131272704
+  },
+  {
+   "name": "blk.0.attn_k.bias",
+   "type": "F32",
+   "shape": [
+    256
+   ],
+   "bytes": 1024
+  },
+  {
+   "name": "blk.0.attn_k.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    256
+   ],
+   "bytes": 221184
+  },
+  {
+   "name": "blk.0.attn_norm.weight",
+   "type": "F32",
+   "shape": [
+    1536
+   ],
+   "bytes": 6144
+  },
+  {
+   "name": "blk.0.attn_output.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    1536
+   ],
+   "bytes": 1327104
+  },
+  {
+   "name": "blk.0.attn_q.bias",
+   "type": "F32",
+   "shape": [
+    1536
+   ],
+   "bytes": 6144
+  },
+  {
+   "name": "blk.0.attn_q.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    1536
+   ],
+   "bytes": 1327104
+  },
+  {
+   "name": "blk.0.attn_v.bias",
+   "type": "F32",
+   "shape": [
+    256
+   ],
+   "bytes": 1024
+  },
+  {
+   "name": "blk.0.attn_v.weight",
+   "type": "Q6_K",
+   "shape": [
+    1536,
+    256
+   ],
+   "bytes": 322560
+  },
+  {
+   "name": "blk.0.ffn_down.weight",
+   "type": "Q6_K",
+   "shape": [
+    8960,
+    1536
+   ],
+   "bytes": 11289600
+  },
+  {
+   "name": "blk.0.ffn_gate.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    8960
+   ],
+   "bytes": 7741440
+  },
+  {
+   "name": "blk.0.ffn_norm.weight",
+   "type": "F32",
+   "shape": [
+    1536
+   ],
+   "bytes": 6144
+  },
+  {
+   "name": "blk.0.ffn_up.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    8960
+   ],
+   "bytes": 7741440
+  },
+  {
+   "name": "blk.1.attn_k.bias",
+   "type": "F32",
+   "shape": [
+    256
+   ],
+   "bytes": 1024
+  },
+  {
+   "name": "blk.1.attn_k.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    256
+   ],
+   "bytes": 221184
+  },
+  {
+   "name": "blk.1.attn_norm.weight",
+   "type": "F32",
+   "shape": [
+    1536
+   ],
+   "bytes": 6144
+  },
+  {
+   "name": "blk.1.attn_output.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    1536
+   ],
+   "bytes": 1327104
+  },
+  {
+   "name": "blk.1.attn_q.bias",
+   "type": "F32",
+   "shape": [
+    1536
+   ],
+   "bytes": 6144
+  },
+  {
+   "name": "blk.1.attn_q.weight",
+   "type": "Q4_K",
+   "shape": [
+    1536,
+    1536
+   ],
+   "bytes": 1327104
+  },
+  {
+   "name": "blk.1.attn_v.bias",
+   "type": "F32",
+   "shape": [
+    256
+   ],
+   "bytes": 1024
+  },
+  {
+   "name": "blk.1.attn_v.weight",
+   "type": "Q6_K",
+   "shape": [
+    1536,
+    256
+   ],
+   "bytes": 322560
+  },
+  {
+   "name": "blk.1.ffn_down.weight",
+   "type": "Q6_K",
+   "shape": [
+    8960,
+    1536
+   ],
+   "bytes": 11289600
+  }
+ ],
+ "mixed_quant_plan": {
+  "base_type": "Q4_K",
+  "promote_layers": [
+   0,
+   1,
+   26,
+   27
+  ],
+  "extra_mb": 52.44,
+  "note": "Q6_K untuk 2 layer awal & 2 layer akhir; sisanya Q4_K"
+ },
+ "metadata": {
+  "GGUF.version": 3,
+  "GGUF.tensor_count": 339,
+  "GGUF.kv_count": 30,
+  "general.architecture": "qwen2",
+  "general.type": "model",
+  "general.name": "DeepSeek R1 Distill Qwen 1.5B",
+  "general.basename": "DeepSeek-R1-Distill-Qwen",
+  "general.size_label": "1.5B",
+  "qwen2.block_count": 28,
+  "qwen2.context_length": 131072,
+  "qwen2.embedding_length": 1536,
+  "qwen2.feed_forward_length": 8960,
+  "qwen2.attention.head_count": 12,
+  "qwen2.attention.head_count_kv": 2,
+  "qwen2.rope.freq_base": 10000.0,
+  "qwen2.attention.layer_norm_rms_epsilon": 9.999999974752427e-07,
+  "tokenizer.ggml.model": "gpt2",
+  "tokenizer.ggml.pre": "deepseek-r1-qwen",
+  "tokenizer.ggml.tokens": {
+   "count": 151936,
+   "head": [
+    "!",
+    "\"",
+    "#",
+    "$",
+    "%",
+    "&"
+   ]
+  },
+  "tokenizer.ggml.token_type": {
+   "count": 151936,
+   "head": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "tokenizer.ggml.merges": {
+   "count": 151387,
+   "head": [
+    "Ġ Ġ",
+    "ĠĠ ĠĠ",
+    "i n",
+    "Ġ t",
+    "ĠĠĠĠ ĠĠĠĠ",
+    "e r"
+   ]
+  },
+  "tokenizer.ggml.bos_token_id": 151646,
+  "tokenizer.ggml.eos_token_id": 151643,
+  "tokenizer.ggml.padding_token_id": 151643,
+  "tokenizer.ggml.add_bos_token": true,
+  "tokenizer.ggml.add_eos_token": false,
+  "tokenizer.chat_template": "{% if not add_generation_prompt is defined %}{% set add_generation_prompt = false %}{% endif %}{% set ns = namespace(is_first=false, is_tool=false, is_output_first=true, system_prompt='') %}{%- for message in messages %}{%- if message['role'] == 'system' %}{% set ns.system_prompt = message['content'] %}{%- endif %}{%- endfor %}{{bos_token}}{{ns.system_prompt}}{%- for message in messages %}{%- if m... (2081 karakter)",
+  "general.quantization_version": 2,
+  "general.file_type": 15,
+  "quantize.imatrix.file": "/models_out/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/DeepSeek-R1-Distill-Qwen-1.5B.imatrix",
+  "quantize.imatrix.dataset": "/training_dir/calibration_datav3.txt",
+  "quantize.imatrix.entries_count": 196,
+  "quantize.imatrix.chunks_count": 128
+ }
+}
