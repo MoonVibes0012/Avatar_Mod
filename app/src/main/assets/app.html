@@ -197,6 +197,10 @@
     <script src="js/core/gpu_stability.js"></script>
 
     <!-- Camera & Controls -->
+    <!-- Diagnostik lebih dulu: kalau skrip lain gagal saat boot, jejaknya
+         harus sudah tercatat sebelum apa pun yang bisa menutupinya. -->
+    <script src="js/ui/crash_log.js"></script>
+
     <script src="js/camera/controls.js"></script>
 
     <!-- Engine core (vtf-engine/2) — dipakai UI, CLI, dan MCP yang sama -->
@@ -281,6 +285,7 @@
     <script src="js/ai/output_guard.js"></script>
     <script src="js/ai/loop_guard.js"></script>
     <script src="js/ai/escalation.js"></script>
+    <script src="js/ai/effort_engine.js"></script>
     <script src="js/ai/thinking_engine.js"></script>
     <script src="js/ai/tool_call_engine.js"></script>
     <script src="js/ai/llm_skills.js"></script>
