@@ -248,6 +248,203 @@ impl LoopDetector {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Keluarga kegagalan & tangga eskalasi yang dikendalikan tingkat upaya
+// ---------------------------------------------------------------------------
+// Pemanggil tidak boleh menghitung sendiri "ini harus retry atau fallback?".
+// Dua tempat yang menghitung sendiri akan menyimpang (dan sudah pernah:
+// BH-83, anggaran pikir dihitung dua kali dengan angka berbeda). Semua
+// keputusan retry/fallback lewat `EscalationLadder`.
+
+/// Kelompok kegagalan yang memerlukan tindakan BERBEDA.
+///
+/// `FailureKind` menjawab "apa yang gagal"; `ErrorFamily` menjawab "siapa yang
+/// harus memperbaiki". Perbedaannya penting: JSON rusak masih bisa diperbaiki
+/// di sisi mesin, sedangkan model yang mengulang terus harus diturunkan ke NLU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorFamily {
+    /// Tidak ada yang perlu diperbaiki.
+    None,
+    /// Bisa diperbaiki mesin: rapikan JSON, buang pagar kode, potong loop.
+    Repairable,
+    /// Butuh percobaan ulang dengan sampler berbeda (penalty naik / greedy).
+    Retryable,
+    /// Model tidak memadai untuk tugas ini → NLU.
+    Fallback,
+    /// Pengguna membatalkan; jangan retry.
+    Abort,
+}
+
+impl ErrorFamily {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorFamily::None => "none",
+            ErrorFamily::Repairable => "repairable",
+            ErrorFamily::Retryable => "retryable",
+            ErrorFamily::Fallback => "fallback",
+            ErrorFamily::Abort => "abort",
+        }
+    }
+
+    pub fn of(kind: FailureKind) -> Self {
+        match kind {
+            FailureKind::None => ErrorFamily::None,
+            FailureKind::JsonInvalid | FailureKind::GrammarDeadEnd => ErrorFamily::Repairable,
+            FailureKind::Empty | FailureKind::Loop | FailureKind::Decode => ErrorFamily::Retryable,
+            FailureKind::Load | FailureKind::Budget => ErrorFamily::Fallback,
+            FailureKind::Cancel => ErrorFamily::Abort,
+        }
+    }
+}
+
+/// Tindakan yang harus diambil setelah satu percobaan gagal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Terima keluaran apa adanya.
+    Accept,
+    /// Perbaiki di tempat, tanpa memanggil model lagi.
+    Repair,
+    /// Panggil ulang dengan parameter lebih ketat.
+    Retry,
+    /// Menyerah ke NLU (jawaban tetap keluar, tanpa LLM).
+    Fallback,
+    /// Berhenti karena pengguna membatalkan.
+    Stop,
+}
+
+impl Action {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Action::Accept => "accept",
+            Action::Repair => "repair",
+            Action::Retry => "retry",
+            Action::Fallback => "fallback",
+            Action::Stop => "stop",
+        }
+    }
+}
+
+/// Tangga eskalasi 0→3 yang dibatasi oleh tingkat upaya.
+///
+/// Tingkat Rendah sengaja TIDAK melakukan retry (0), tetapi tetap boleh
+/// fallback ke NLU. Itulah janji "NLU selalu jadi cadangan": hemat bukan
+/// berarti mati.
+#[derive(Debug, Clone, Copy)]
+pub struct EscalationLadder {
+    pub max_level: u8,
+    pub max_retry: u32,
+    pub attempt: u32,
+}
+
+impl EscalationLadder {
+    /// `max_retry` diambil dari `Effort::retries()` di sampling.rs.
+    pub fn new(max_retry: u32) -> Self {
+        Self {
+            max_level: if max_retry == 0 { 1 } else { 3 },
+            max_retry,
+            attempt: 0,
+        }
+    }
+
+    /// Level efektif untuk satu jenis kegagalan: level dasar jenis itu,
+    /// dijepit ke batas tingkat upaya.
+    pub fn level_for(&self, kind: FailureKind) -> u8 {
+        kind.level().min(self.max_level)
+    }
+
+    /// Keputusan berikutnya. `attempts_done` = jumlah percobaan yang sudah
+    /// gagal (bukan jumlah percobaan total).
+    pub fn decide(&self, kind: FailureKind, attempts_done: u32) -> Action {
+        let family = ErrorFamily::of(kind);
+        match family {
+            ErrorFamily::None => Action::Accept,
+            ErrorFamily::Abort => Action::Stop,
+            ErrorFamily::Repairable => Action::Repair,
+            ErrorFamily::Fallback => Action::Fallback,
+            ErrorFamily::Retryable => {
+                if attempts_done < self.max_retry {
+                    Action::Retry
+                } else {
+                    // Habis jatah retry: jangan biarkan chat kosong.
+                    Action::Fallback
+                }
+            }
+        }
+    }
+
+    /// Penalti pengulangan untuk percobaan berikutnya (naik bertahap, dibatasi
+    /// 2.0 supaya distribusi tidak menjadi datar).
+    pub fn repeat_penalty_for_retry(&self, base: f32, attempts_done: u32) -> f32 {
+        let bump = 0.06 * attempts_done as f32;
+        (base + bump).clamp(1.0, 2.0)
+    }
+}
+
+/// Keyakinan keluaran (0..1) dari sinyal yang sudah ada, tanpa model tambahan.
+///
+/// Dipakai untuk memutuskan apakah jawaban JSON layak dieksekusi otomatis atau
+/// harus dikonfirmasi ke pengguna. Skornya sengaja konservatif: lebih baik
+/// bertanya daripada mengeksekusi tool yang salah.
+pub fn confidence(json_ok: bool, repaired: bool, looped: bool, attempts: u32, grammar_on: bool) -> f32 {
+    let mut score: f32 = 0.5;
+    if json_ok { score += 0.30; } else { score -= 0.30; }
+    if repaired { score -= 0.12; }
+    if looped { score -= 0.35; }
+    if grammar_on { score += 0.10; }
+    // Setiap percobaan tambahan menurunkan keyakinan: model "dipaksa" benar.
+    score -= 0.07 * attempts.saturating_sub(1) as f32;
+    score.clamp(0.0, 1.0)
+}
+
+/// Penjaga stop sequence + token terlarang.
+///
+/// Stop bawaan yang selalu dipasang untuk chat: penanda giliran berikutnya.
+/// Tanpa ini, model kecil sering melanjutkan percakapan sendiri dan
+/// "memerankan" pengguna — jawaban jadi dua kali lebih panjang dan JSON-nya
+/// rusak.
+pub const DEFAULT_STOPS: [&str; 5] = ["</think>", "</json>", "</tool>", "\nUser:", "\n\nUser:"];
+
+pub fn default_stops() -> Vec<String> {
+    DEFAULT_STOPS.iter().map(|s| s.to_string()).collect()
+}
+
+/// Satukan stop dari pemanggil dengan stop bawaan, buang duplikat & kosong.
+pub fn merge_stops(user: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = default_stops();
+    for s in user {
+        let t = s.trim();
+        if t.is_empty() || t.len() > 64 {
+            continue;
+        }
+        // Bandingkan dalam bentuk terpangkas: stop bawaan `"\nUser:"` dan
+        // masukan `"User:"` adalah penanda yang sama. Tanpa ini setiap
+        // `validate()` menambah satu duplikat (terbukti: 6 → 7 → 8).
+        if !out.iter().any(|x| x.trim() == t) {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
+/// Batas panjang blok pikir agar tidak menghabiskan jendela konteks.
+///
+/// `reserve` = token yang harus tetap tersedia untuk jawaban. Bila anggaran
+/// pikir melebihi sisa jendela, ia dipotong — lebih baik pikir pendek tetapi
+/// jawaban jadi, daripada pikir panjang lalu terpotong di tengah JSON.
+pub fn clamp_think_budget(n_ctx: u32, want: u32, reserve: u32) -> u32 {
+    if n_ctx == 0 {
+        return 0;
+    }
+    let ceiling = n_ctx.saturating_sub(reserve.max(64));
+    want.min(ceiling)
+}
+
+/// Apakah blok pikir sudah cukup panjang untuk tingkat upaya tertentu?
+pub fn think_is_sufficient(thought_chars: usize, min_chars: usize) -> bool {
+    min_chars == 0 || thought_chars >= min_chars
+}
+
 /// Perbaiki JSON terpotong: tutup string & kurung yang menggantung, buang
 /// escape `\u` yang tidak lengkap. Kembalikan `None` bila hasilnya tetap tidak
 /// menyerupai objek JSON — itu `JsonInvalid`, bukan "berhasil dirapikan".
@@ -552,5 +749,73 @@ mod tests {
         assert!(j.contains("\"failed\":1"), "{}", j);
         assert!(j.contains("\"failure_rate\":0.500"), "{}", j);
         assert!(j.contains("\"loops\":1"), "{}", j);
+    }
+
+    #[test]
+    fn error_family_maps_every_kind() {
+        assert_eq!(ErrorFamily::of(FailureKind::JsonInvalid), ErrorFamily::Repairable);
+        assert_eq!(ErrorFamily::of(FailureKind::Loop), ErrorFamily::Retryable);
+        assert_eq!(ErrorFamily::of(FailureKind::Load), ErrorFamily::Fallback);
+        assert_eq!(ErrorFamily::of(FailureKind::Cancel), ErrorFamily::Abort);
+        assert_eq!(ErrorFamily::of(FailureKind::None), ErrorFamily::None);
+    }
+
+    #[test]
+    fn ladder_retries_then_falls_back() {
+        let l = EscalationLadder::new(2);
+        assert_eq!(l.decide(FailureKind::Loop, 0), Action::Retry);
+        assert_eq!(l.decide(FailureKind::Loop, 1), Action::Retry);
+        assert_eq!(l.decide(FailureKind::Loop, 2), Action::Fallback, "jatah habis → NLU");
+        assert_eq!(l.decide(FailureKind::JsonInvalid, 5), Action::Repair, "JSON tetap diperbaiki");
+        assert_eq!(l.decide(FailureKind::Cancel, 0), Action::Stop);
+        assert_eq!(l.decide(FailureKind::None, 0), Action::Accept);
+    }
+
+    #[test]
+    fn low_effort_never_retries_but_still_falls_back() {
+        let l = EscalationLadder::new(0);
+        assert_eq!(l.decide(FailureKind::Loop, 0), Action::Fallback);
+        assert_eq!(l.max_level, 1, "level tetap dibatasi walau tanpa retry");
+        assert!(l.level_for(FailureKind::Load) <= 1);
+    }
+
+    #[test]
+    fn retry_penalty_grows_but_is_clamped() {
+        let l = EscalationLadder::new(5);
+        let p0 = l.repeat_penalty_for_retry(1.12, 0);
+        let p1 = l.repeat_penalty_for_retry(1.12, 2);
+        let p9 = l.repeat_penalty_for_retry(1.98, 9);
+        assert!(p1 > p0);
+        assert!(p9 <= 2.0);
+    }
+
+    #[test]
+    fn confidence_is_conservative_and_bounded() {
+        let good = confidence(true, false, false, 1, true);
+        let repaired = confidence(true, true, false, 3, true);
+        let bad = confidence(false, false, true, 2, false);
+        assert!(good > 0.8, "JSON sah + grammar harus tinggi: {}", good);
+        assert!(repaired < good, "yang diperbaiki lebih rendah");
+        assert!(bad < 0.2, "loop + bukan JSON harus rendah: {}", bad);
+        assert!((0.0..=1.0).contains(&bad));
+    }
+
+    #[test]
+    fn stops_are_merged_without_duplicates() {
+        let s = merge_stops(&["</think>".to_string(), "###".to_string(), "  ".to_string()]);
+        assert!(s.contains(&"</think>".to_string()));
+        assert!(s.contains(&"###".to_string()));
+        assert_eq!(s.iter().filter(|x| *x == "</think>").count(), 1);
+        assert!(!s.iter().any(|x| x.is_empty()));
+    }
+
+    #[test]
+    fn think_budget_is_clamped_to_window() {
+        assert_eq!(clamp_think_budget(4096, 512, 256), 512);
+        assert_eq!(clamp_think_budget(512, 512, 256), 256);
+        assert_eq!(clamp_think_budget(0, 512, 256), 0);
+        assert!(think_is_sufficient(40, 24));
+        assert!(!think_is_sufficient(10, 24));
+        assert!(think_is_sufficient(0, 0), "tanpa minimum selalu cukup");
     }
 }

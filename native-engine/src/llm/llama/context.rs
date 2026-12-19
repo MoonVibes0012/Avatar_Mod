@@ -500,6 +500,42 @@ impl Drop for LlamaContext {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Deteksi template & validasi kuantisasi KV (pembungkus tipis)
+// ---------------------------------------------------------------------------
+// Logikanya ada di `llama/prompt.rs` yang murni, supaya bisa diuji tanpa
+// menautkan llama.cpp. Di sini hanya pemetaan tipe.
+
+pub use super::prompt::{detect_template, suggest_ctx, TemplateKind};
+
+/// Periksa apakah kombinasi kuantisasi KV sah untuk konfigurasi ini.
+///
+/// Pelanggaran aturan ini tidak selalu error di llama.cpp — hasilnya jawaban
+/// ngawur, yang jauh lebih sulit didiagnosis daripada penolakan di depan.
+pub fn validate_kv(cfg: &RuntimeConfig) -> Result<(), String> {
+    super::prompt::validate_params(
+        cfg.flash_attn,
+        cfg.kv_v == KvType::F16,
+        cfg.n_ctx,
+        cfg.n_batch,
+        cfg.n_ubatch,
+    )
+}
+
+/// Template yang dipakai model ini, dari info yang sudah dibaca.
+pub fn template_for(info: &ModelInfo) -> TemplateKind {
+    let name = std::path::Path::new(&info.path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if !info.has_chat_template {
+        return detect_template(None, &name);
+    }
+    // Nama berkas tetap dipakai sebagai sinyal kedua: GGUF hanya menyimpan
+    // template, bukan nama keluarga model.
+    detect_template(Some(""), &name)
+}
+
 /// Versi llama.cpp yang tertaut (dibaca dari shim).
 pub fn version() -> String {
     unsafe {
@@ -665,4 +701,8 @@ mod tests {
         let j = r#"{"desc":"a \"q\" b"}"#;
         assert_eq!(json_field_str(j, "desc").unwrap(), "a \"q\" b");
     }
+
+
+
+
 }

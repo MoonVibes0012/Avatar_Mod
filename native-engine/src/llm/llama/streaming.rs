@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::metrics::Metrics;
 use super::sampling::SamplerConfig;
@@ -62,6 +63,9 @@ pub struct GenOptions {
     pub reuse_kv: bool,
     /// Batas keras keluaran (byte) supaya UI tidak kebanjiran teks.
     pub max_output_bytes: usize,
+    /// Tingkat upaya yang dipakai (`Effort`); menentukan anggaran pikir,
+    /// jumlah retry, dan kekuatan guardrails.
+    pub effort: super::sampling::Effort,
 }
 
 impl Default for GenOptions {
@@ -73,6 +77,7 @@ impl Default for GenOptions {
             stops: Vec::new(),
             reuse_kv: true,
             max_output_bytes: 32 * 1024,
+            effort: super::sampling::Effort::Medium,
         }
     }
 }
@@ -82,6 +87,9 @@ impl GenOptions {
         self.max_tokens = self.max_tokens.clamp(1, 2048);
         self.max_output_bytes = if self.max_output_bytes == 0 { 8 * 1024 } else { self.max_output_bytes.min(256 * 1024) };
         self.sampler.validate();
+        // Stop bawaan (</think>, penanda giliran) selalu ikut: tanpa itu model
+        // kecil melanjutkan percakapan sendiri dan "memerankan" pengguna.
+        self.stops = super::hardening::merge_stops(&self.stops);
         if self.stops.len() > 16 {
             self.stops.truncate(16);
         }
@@ -349,6 +357,140 @@ fn floor_char_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
+/// Anggaran blok pikir, dihitung dalam karakter (≈ token × 3.5 untuk model
+/// kecil berbahasa campur ID/EN).
+///
+/// Kenapa karakter, bukan token: splitter menerima potongan teks, bukan id
+/// token, jadi menghitung ulang token di sini berarti memanggil tokenizer per
+/// potongan — mahal dan bisa gagal tepat saat kita butuh jawaban. Perkiraan
+/// karakter cukup untuk mengambil keputusan "pikir terlalu panjang".
+#[derive(Debug, Clone, Copy)]
+pub struct ThinkBudget {
+    pub max_chars: usize,
+    pub min_chars: usize,
+    pub used: usize,
+    exhausted: bool,
+}
+
+impl ThinkBudget {
+    pub fn new(max_chars: usize, min_chars: usize) -> Self {
+        Self {
+            max_chars,
+            // Minimum tidak boleh melebihi maksimum, kalau tidak model kecil
+            // akan selalu dianggap "belum berpikir cukup" (BH-88).
+            min_chars: min_chars.min(max_chars),
+            used: 0,
+            exhausted: false,
+        }
+    }
+
+    /// Tanpa anggaran (mode Rendah: thinking dimatikan).
+    pub fn off() -> Self {
+        Self::new(0, 0)
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.max_chars == 0
+    }
+
+    /// Catat teks pikir yang baru keluar. Kembalikan `true` bila anggaran baru
+    /// saja habis (pemanggil menutup blok & lanjut ke jawaban).
+    pub fn observe_thought(&mut self, text: &str) -> bool {
+        if self.is_off() || self.exhausted {
+            return false;
+        }
+        self.used += text.chars().count();
+        if self.used >= self.max_chars {
+            self.exhausted = true;
+            return true;
+        }
+        false
+    }
+
+    /// Apakah pikir sudah memenuhi panjang minimum tingkat upaya?
+    pub fn is_sufficient(&self) -> bool {
+        self.min_chars == 0 || self.used >= self.min_chars
+    }
+
+    /// Sisa anggaran; 0 bila habis.
+    pub fn remaining(&self) -> usize {
+        self.max_chars.saturating_sub(self.used)
+    }
+}
+
+/// Pengumpul event streaming agar WebView tidak dibanjiri satu pesan per token.
+///
+/// 60 ms dipilih karena di bawah ambang persepsi (~100 ms) tetapi cukup untuk
+/// menggabungkan 3–8 token dari model kecil. Waktu disuntikkan (`now`) supaya
+/// perilakunya bisa diuji tanpa tidur.
+#[derive(Debug)]
+pub struct StreamBatch {
+    interval: Duration,
+    last: Option<Instant>,
+    pending: Vec<Segment>,
+    max_chars: usize,
+}
+
+impl StreamBatch {
+    pub fn new(interval_ms: u64) -> Self {
+        Self {
+            interval: Duration::from_millis(interval_ms.clamp(16, 250)),
+            last: None,
+            pending: Vec::new(),
+            max_chars: 512,
+        }
+    }
+
+    /// Tambah potongan; kembalikan kumpulan yang siap dikirim bila jendela
+    /// waktu sudah lewat atau teks menumpuk terlalu banyak.
+    pub fn push(&mut self, seg: Segment, now: Instant) -> Option<Vec<Segment>> {
+        let chars = seg.text().chars().count();
+        self.pending.push(seg);
+        let due = match self.last {
+            None => true,
+            Some(t) => now.duration_since(t) >= self.interval,
+        };
+        let big = self.pending.iter().map(|s| s.text().chars().count()).sum::<usize>() >= self.max_chars;
+        if due || big {
+            self.last = Some(now);
+            if chars == 0 && self.pending.is_empty() {
+                return None;
+            }
+            return Some(std::mem::take(&mut self.pending));
+        }
+        None
+    }
+
+    /// Kirim sisa saat generasi selesai/dibatalkan.
+    pub fn drain(&mut self) -> Vec<Segment> {
+        std::mem::take(&mut self.pending)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Gabungkan potongan sejenis berurutan agar UI tidak membuat node baru
+    /// untuk setiap potongan.
+    pub fn coalesce(segs: Vec<Segment>) -> Vec<Segment> {
+        let mut out: Vec<Segment> = Vec::new();
+        for seg in segs {
+            match (out.last_mut(), &seg) {
+                (Some(Segment::Thought(prev)), Segment::Thought(t)) => prev.push_str(t),
+                (Some(Segment::Answer(prev)), Segment::Answer(a)) => prev.push_str(a),
+                _ => out.push(seg),
+            }
+        }
+        out
+    }
+}
+
+impl Default for StreamBatch {
+    fn default() -> Self {
+        Self::new(60)
+    }
+}
+
 /// Potong teks di stop sequence pertama (dipakai bila shim mengembalikan teks
 /// penuh — mis. pada jalur non-streaming).
 pub fn cut_at_stop(text: &str, stops: &[String]) -> (String, bool) {
@@ -469,14 +611,25 @@ mod tests {
     }
 
     #[test]
-    fn stops_are_packed_without_pipes() {
+    fn stops_are_packed_and_defaults_are_added_once() {
         let mut o = GenOptions {
             stops: vec!["</think>".into(), "a|b".into(), "".into()],
             ..Default::default()
         };
         o.validate().unwrap();
-        assert_eq!(o.stops.len(), 2, "stop kosong harus dibuang");
-        assert_eq!(o.stops_packed().unwrap(), "</think>|ab");
+        // Stop bawaan (penanda giliran) selalu ikut; "a|b" menjadi "ab";
+        // string kosong dibuang dan "</think>" tidak terduplikasi.
+        assert!(o.stops.len() > 2, "stop bawaan harus ikut: {:?}", o.stops);
+        assert!(!o.stops.iter().any(|s| s.is_empty()));
+        assert_eq!(o.stops.iter().filter(|s| *s == "</think>").count(), 1);
+        let packed = o.stops_packed().unwrap();
+        assert!(packed.contains("</think>"));
+        assert!(packed.contains("ab"));
+        assert!(!packed.contains("a|b"));
+        // validate() dua kali tidak boleh menumpuk stop bawaan.
+        let before = o.stops.len();
+        o.validate().unwrap();
+        assert_eq!(o.stops.len(), before, "validate harus idempoten");
     }
 
     #[test]
@@ -509,5 +662,63 @@ mod tests {
         assert_eq!(unsafe { *c.as_ptr() }, 1);
         c.reset();
         assert!(!c.is_cancelled());
+    }
+
+    #[test]
+    fn think_budget_stops_at_limit_and_respects_minimum() {
+        let mut b = ThinkBudget::new(20, 12);
+        assert!(!b.observe_thought("pendek"));
+        assert!(!b.is_sufficient());
+        let hit = b.observe_thought("ini sudah cukup panjang sekali");
+        assert!(hit, "anggaran harus habis");
+        assert!(b.is_sufficient());
+        assert_eq!(b.remaining(), 0);
+        assert!(!b.observe_thought("lagi"), "setelah habis tidak menghitung");
+    }
+
+    #[test]
+    fn think_budget_min_is_clamped_to_max() {
+        let b = ThinkBudget::new(10, 100);
+        assert_eq!(b.min_chars, 10, "minimum tidak boleh melebihi maksimum");
+        assert!(ThinkBudget::off().is_off());
+        assert!(!ThinkBudget::off().observe_thought("apa pun"));
+    }
+
+    #[test]
+    fn stream_batch_throttles_by_time() {
+        let mut b = StreamBatch::new(60);
+        let t0 = Instant::now();
+        assert!(b.push(Segment::Answer("a".into()), t0).is_some(), "pertama langsung");
+        assert!(b.push(Segment::Answer("b".into()), t0 + Duration::from_millis(10)).is_none());
+        let out = b.push(Segment::Answer("c".into()), t0 + Duration::from_millis(70)).unwrap();
+        assert_eq!(StreamBatch::coalesce(out), vec![Segment::Answer("bc".into())]);
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn stream_batch_flushes_on_volume() {
+        let mut b = StreamBatch::new(200);
+        let t0 = Instant::now();
+        b.push(Segment::Answer("awal".into()), t0);
+        assert!(b.push(Segment::Answer("x".repeat(300)), t0 + Duration::from_millis(1)).is_none());
+        let out = b.push(Segment::Answer("y".repeat(300)), t0 + Duration::from_millis(2));
+        assert!(out.is_some(), "600 karakter menumpuk harus langsung dikirim");
+        assert_eq!(b.drain().len(), 0, "drain setelah kirim kosong");
+    }
+
+    #[test]
+    fn coalesce_keeps_order_between_kinds() {
+        let segs = vec![
+            Segment::Thought("a".into()),
+            Segment::Thought("b".into()),
+            Segment::Answer("1".into()),
+            Segment::Answer("2".into()),
+            Segment::Thought("c".into()),
+        ];
+        let merged = StreamBatch::coalesce(segs);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].text(), "ab");
+        assert_eq!(merged[1].text(), "12");
+        assert_eq!(merged[2].text(), "c");
     }
 }

@@ -110,6 +110,152 @@ impl SamplerConfig {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Tingkat upaya (Effort) — cermin dari js/ai/effort_engine.js
+// ---------------------------------------------------------------------------
+// Kenapa di Rust juga? Karena angka yang dipakai sampler adalah angka yang
+// diputuskan di sini. Kalau UI mengirim "Ultra" tetapi backend memakai default
+// 0.7/40/0.9, label di layar berbohong. Satu tabel, dua bahasa, satu uji
+// paritas (lihat `effort_matches_js_table` di bawah).
+
+/// Lima tingkat usaha. Urutan `index()` dipakai untuk aturan "tidak boleh
+/// turun" di guardrail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Effort {
+    Low,
+    #[default]
+    Medium,
+    High,
+    VeryHigh,
+    Ultra,
+}
+
+impl Effort {
+    /// Nama yang toleran: Indonesia/Inggris, angka 1–5, tanda hubung/spasi.
+    /// Sengaja bukan `FromStr` karena menerima banyak alias longgar.
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        let norm: String = s
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        match norm.as_str() {
+            "low" | "rendah" | "fast" | "cepat" | "1" => Some(Effort::Low),
+            "medium" | "menengah" | "normal" | "2" => Some(Effort::Medium),
+            "high" | "tinggi" | "3" => Some(Effort::High),
+            "veryhigh" | "sangattinggi" | "4" => Some(Effort::VeryHigh),
+            "ultra" | "maksimal" | "max" | "5" => Some(Effort::Ultra),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::VeryHigh => "veryhigh",
+            Effort::Ultra => "ultra",
+        }
+    }
+
+    pub fn index(self) -> u8 {
+        match self {
+            Effort::Low => 0,
+            Effort::Medium => 1,
+            Effort::High => 2,
+            Effort::VeryHigh => 3,
+            Effort::Ultra => 4,
+        }
+    }
+
+    /// Berapa kali tool-call diulang setelah kegagalan terstruktur.
+    pub fn retries(self) -> u32 {
+        match self {
+            Effort::Low => 0,
+            Effort::Medium => 2,
+            Effort::High => 2,
+            Effort::VeryHigh => 3,
+            Effort::Ultra => 5,
+        }
+    }
+
+    /// Anggaran token jawaban (bukan termasuk blok pikir).
+    pub fn max_tokens(self) -> u32 {
+        match self {
+            Effort::Low => 192,
+            Effort::Medium => 256,
+            Effort::High => 320,
+            Effort::VeryHigh => 384,
+            Effort::Ultra => 512,
+        }
+    }
+
+    /// Panjang minimum blok pikir (karakter). 0 = tidak dipaksa.
+    /// Anggaran token untuk blok pikir. 0 = thinking dimatikan.
+    /// Angka ini masih dipotong ke `n_ctx` oleh `Session::think_budget`.
+    pub fn max_think_tokens(self) -> u32 {
+        match self {
+            Effort::Low => 0,
+            Effort::Medium => 320,
+            Effort::High => 512,
+            Effort::VeryHigh => 768,
+            Effort::Ultra => 1024,
+        }
+    }
+
+    pub fn min_think_chars(self) -> usize {
+        match self {
+            Effort::Low => 0,
+            Effort::Medium => 0,
+            Effort::High => 0,
+            Effort::VeryHigh => 24,
+            Effort::Ultra => 48,
+        }
+    }
+
+    /// Apakah grammar JSON dipaksa untuk semua tool call.
+    pub fn force_grammar(self) -> bool {
+        self.index() >= Effort::VeryHigh.index()
+    }
+}
+
+impl SamplerConfig {
+    /// Rantai sampler untuk satu tingkat usaha. Nilai ini WAJIB sama dengan
+    /// tabel `PRESETS` di js/ai/effort_engine.js.
+    pub fn for_effort(e: Effort) -> Self {
+        let (temperature, top_k, top_p, min_p, repeat_penalty, frequency_penalty) = match e {
+            Effort::Low => (0.7, 40u32, 0.9f32, 0.02f32, 1.08f32, 0.0f32),
+            Effort::Medium => (0.5, 40, 0.92, 0.03, 1.12, 0.0),
+            Effort::High => (0.35, 50, 0.95, 0.05, 1.15, 0.05),
+            Effort::VeryHigh => (0.2, 64, 0.95, 0.06, 1.18, 0.08),
+            Effort::Ultra => (0.1, 80, 0.97, 0.08, 1.2, 0.1),
+        };
+        let mut cfg = Self {
+            temperature,
+            top_k,
+            top_p,
+            min_p,
+            repeat_penalty,
+            frequency_penalty,
+            presence_penalty: 0.0,
+            seed: 0,
+        };
+        cfg.validate();
+        cfg
+    }
+
+    /// Ganti nilai sampler dengan preset tingkat lain, tanpa menyentuh seed.
+    pub fn apply_effort(&mut self, e: Effort) {
+        let seed = self.seed;
+        *self = Self::for_effort(e);
+        self.seed = seed;
+    }
+}
+
 fn clamp_finite(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
     if !v.is_finite() {
         return fallback;
@@ -198,5 +344,76 @@ mod tests {
         let j = SamplerConfig::default().json();
         assert!(j.starts_with('{') && j.ends_with('}'), "{}", j);
         assert!(j.contains("\"top_k\":40"));
+    }
+
+    #[test]
+    fn effort_table_is_monotonic() {
+        let levels = [Effort::Low, Effort::Medium, Effort::High, Effort::VeryHigh, Effort::Ultra];
+        let mut prev_temp = f32::INFINITY;
+        let mut prev_retry = 0u32;
+        let mut prev_tokens = 0u32;
+        for e in levels {
+            let c = SamplerConfig::for_effort(e);
+            assert!(c.temperature <= prev_temp, "temperature naik di {}", e.label());
+            assert!(e.retries() >= prev_retry, "retry turun di {}", e.label());
+            assert!(e.max_tokens() >= prev_tokens, "max_tokens turun di {}", e.label());
+            prev_temp = c.temperature;
+            prev_retry = e.retries();
+            prev_tokens = e.max_tokens();
+        }
+        assert_eq!(SamplerConfig::for_effort(Effort::Ultra).temperature, 0.1);
+    }
+
+    #[test]
+    fn effort_parsing_accepts_indonesian_and_numbers() {
+        assert_eq!(Effort::from_str("Sangat Tinggi"), Some(Effort::VeryHigh));
+        assert_eq!(Effort::from_str("very-high"), Some(Effort::VeryHigh));
+        assert_eq!(Effort::from_str("TINGGI"), Some(Effort::High));
+        assert_eq!(Effort::from_str("ultra"), Some(Effort::Ultra));
+        assert_eq!(Effort::from_str("5"), Some(Effort::Ultra));
+        assert_eq!(Effort::from_str("kacau"), None);
+        assert_eq!(Effort::default(), Effort::Medium);
+    }
+
+    #[test]
+    fn apply_effort_keeps_seed() {
+        let mut s = SamplerConfig { seed: 42, ..Default::default() };
+        s.apply_effort(Effort::Ultra);
+        assert_eq!(s.seed, 42, "seed tidak boleh ikut berubah");
+        assert_eq!(s.temperature, 0.1);
+    }
+
+    /// PARITAS UI ↔ MESIN.
+    ///
+    /// Membaca tabel PRESETS dari effort_engine.js dan membandingkannya
+    /// dengan tabel Rust. Tanpa uji ini, mengubah slider di UI (atau angka di
+    /// Rust) akan menghasilkan "Effort: Tinggi" yang sebenarnya memakai
+    /// temperature Menengah — bug yang mustahil terlihat dari layar.
+    #[test]
+    fn effort_matches_js_table() {
+        let js = include_str!("../../../../app/src/main/assets/js/ai/effort_engine.js");
+        for level in ["low", "medium", "high", "veryhigh", "ultra"] {
+            let block = js
+                .split(&format!("{}: {{", level))
+                .nth(1)
+                .unwrap_or_else(|| panic!("blok preset {} tidak ditemukan di JS", level));
+            let take = |key: &str| -> f32 {
+                let idx = block.find(key).unwrap_or_else(|| panic!("{} tidak ada di blok {}", key, level));
+                let rest = block[idx + key.len()..].trim_start();
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+                    .unwrap_or(rest.len());
+                rest[..end].parse::<f32>().unwrap_or_else(|_| panic!("{} bukan angka di {}: {:?}", key, level, &rest[..end]))
+            };
+            let e = Effort::from_str(level).unwrap();
+            let c = SamplerConfig::for_effort(e);
+            assert!((c.temperature - take("temp:")).abs() < 1e-6, "temp {} beda", level);
+            assert!((c.top_p - take("topP:")).abs() < 1e-6, "topP {} beda", level);
+            assert!((c.min_p - take("minP:")).abs() < 1e-6, "minP {} beda", level);
+            assert!((c.repeat_penalty - take("repeat:")).abs() < 1e-6, "repeat {} beda", level);
+            assert_eq!(c.top_k, take("topK:") as u32, "topK {} beda", level);
+            assert_eq!(e.max_tokens(), take("maxTokens:") as u32, "maxTokens {} beda", level);
+            assert_eq!(e.retries(), take("retry:") as u32, "retry {} beda", level);
+        }
     }
 }

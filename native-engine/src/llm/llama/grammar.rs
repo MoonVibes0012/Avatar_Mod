@@ -101,6 +101,165 @@ pub fn tool_call_grammar(tool_names: &[&str]) -> String {
     )
 }
 
+
+// ---------------------------------------------------------------------------
+// Cache grammar + ekstraksi JSON yang toleran
+// ---------------------------------------------------------------------------
+// Membangun ulang GBNF untuk setiap request adalah pemborosan yang terukur:
+// `tool_call_grammar` menyusun ~1,5 KB string dan menyalin tabel JSON resmi
+// setiap kali model dipanggil. Pada model kecil yang dipanggil 10× dalam satu
+// percakapan, itu 15 KB alokasi per percakapan hanya untuk teks yang isinya
+// sama persis. Cache di bawah menyimpan hasil per-kunci (daftar nama tool).
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+/// FNV-1a 64-bit: cukup untuk kunci cache, tidak untuk kriptografi.
+pub fn schema_key(tool_names: &[&str]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for name in tool_names {
+        for b in name.trim().as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        // pemisah supaya ["ab","c"] != ["a","bc"]
+        h ^= 0x1f;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Cache grammar per skema tool. Aman dipakai lintas thread (Mutex) dan
+/// dibatasi jumlah entri supaya aplikasi yang mengganti skema terus-menerus
+/// tidak tumbuh tanpa batas.
+pub struct GrammarCache {
+    map: Mutex<HashMap<u64, String>>,
+    limit: usize,
+}
+
+impl GrammarCache {
+    pub fn new(limit: usize) -> Self {
+        Self { map: Mutex::new(HashMap::new()), limit: limit.max(1) }
+    }
+
+    pub fn get_or_build<F>(&self, key: u64, build: F) -> String
+    where
+        F: FnOnce() -> String,
+    {
+        {
+            let guard = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(g) = guard.get(&key) {
+                return g.clone();
+            }
+        }
+        let built = build();
+        let mut guard = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= self.limit {
+            // Buang satu entri sembarang: skema tool jarang berubah, jadi
+            // kebijakan ini cukup dan tidak butuh clock/LRU.
+            if let Some(k) = guard.keys().next().copied() {
+                guard.remove(&k);
+            }
+        }
+        guard.insert(key, built.clone());
+        built
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn clear(&self) {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+fn tool_cache() -> &'static GrammarCache {
+    static CACHE: OnceLock<GrammarCache> = OnceLock::new();
+    CACHE.get_or_init(|| GrammarCache::new(32))
+}
+
+/// `tool_call_grammar` dengan cache global. Dipakai jalur produksi; versi
+/// tanpa cache tetap tersedia untuk uji dan untuk skema sekali pakai.
+pub fn tool_call_grammar_cached(tool_names: &[&str]) -> String {
+    let key = schema_key(tool_names);
+    tool_cache().get_or_build(key, || tool_call_grammar(tool_names))
+}
+
+pub fn cache_stats() -> (usize, usize) {
+    (tool_cache().len(), 32)
+}
+
+/// Ambil objek JSON pertama yang seimbang dari teks bebas.
+///
+/// Model kecil sering menulis "Ini hasilnya: ```json {…} ``` semoga membantu".
+/// `repair_json` bisa memperbaiki isi, tetapi ia butuh string yang dimulai dari
+/// `{`. Fungsi ini mencari awal objek dengan menghormati string & escape,
+/// sehingga `{"a":"}"}` tidak berakhir terlalu awal — kesalahan klasik yang
+/// membuat tool call sah ditolak.
+pub fn extract_json(text: &str) -> Option<String> {
+    let bytes: Vec<char> = text.chars().collect();
+    let mut start: Option<usize> = None;
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+
+    for (i, c) in bytes.iter().enumerate() {
+        let c = *c;
+        if start.is_none() {
+            if c == '{' {
+                start = Some(i);
+                depth = 1;
+                in_str = false;
+                esc = false;
+            }
+            continue;
+        }
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let s: String = bytes[start.unwrap()..=i].iter().collect();
+                    return Some(s);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Apakah teks mengandung tool call yang bisa dipulihkan? Dipakai hardening
+/// untuk memutuskan "coba repair" vs "fallback NLU" tanpa memanggil parser dua
+/// kali.
+pub fn looks_repairable(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if extract_json(t).is_some() {
+        return true;
+    }
+    // Objek terpotong: ada `{` dan `"name"` tetapi belum tertutup.
+    t.contains('{') && (t.contains("\"name\"") || t.contains("'name'")) && t.contains(':')
+}
+
 /// Periksa kelayakan grammar sebelum dikirim ke llama.cpp.
 ///
 /// Aturan yang diperiksa: ada `root`, setiap baris aturan memakai `::=`,
@@ -260,5 +419,76 @@ mod tests {
     #[test]
     fn sanitize_strips_nul() {
         assert_eq!(sanitize("root ::= \"a\"\0 "), "root ::= \"a\"");
+    }
+
+    // --------------------------------------------------------- cache & ekstraksi
+
+    #[test]
+    fn schema_key_separates_names() {
+        assert_ne!(schema_key(&["ab", "c"]), schema_key(&["a", "bc"]));
+        assert_eq!(schema_key(&["box", "sphere"]), schema_key(&["box", "sphere"]));
+        // urutan berpengaruh: skema adalah daftar, bukan himpunan
+        assert_ne!(schema_key(&["box", "sphere"]), schema_key(&["sphere", "box"]));
+    }
+
+    #[test]
+    fn cache_builds_once_and_returns_identical_grammar() {
+        let c = GrammarCache::new(4);
+        let mut built = 0;
+        let a = c.get_or_build(7, || { built += 1; "root ::= \"a\"".to_string() });
+        let b = c.get_or_build(7, || { built += 1; "root ::= \"b\"".to_string() });
+        assert_eq!(built, 1, "pembangun dipanggil lebih dari sekali");
+        assert_eq!(a, b, "entri cache harus identik");
+        assert_eq!(c.len(), 1);
+        let _ = c.get_or_build(8, || "root ::= \"c\"".to_string());
+        assert_eq!(c.len(), 2);
+        c.clear();
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn cache_is_bounded() {
+        let c = GrammarCache::new(2);
+        for k in 0..10 {
+            c.get_or_build(k, || format!("root ::= \"{}\"", k));
+        }
+        assert!(c.len() <= 2, "cache tumbuh tanpa batas: {}", c.len());
+    }
+
+    #[test]
+    fn cached_tool_grammar_is_valid_and_stable() {
+        let names = ["scene.create", "material.set"];
+        let g1 = tool_call_grammar_cached(&names);
+        let g2 = tool_call_grammar_cached(&names);
+        assert_eq!(g1, g2);
+        validate(&g1).expect("grammar cache harus tetap valid");
+        assert!(g1.contains("scene.create"));
+        let (used, limit) = cache_stats();
+        assert!(used <= limit);
+    }
+
+    #[test]
+    fn extract_json_ignores_braces_inside_strings() {
+        let text = "Ini hasilnya: {\"name\":\"a\",\"arguments\":{\"note\":\"pakai } dan {\"}} selesai.";
+        let got = extract_json(text).expect("objek harus ditemukan");
+        assert_eq!(got, "{\"name\":\"a\",\"arguments\":{\"note\":\"pakai } dan {\"}}");
+        assert!(extract_json("tak ada json di sini").is_none());
+        assert!(extract_json("{\"a\":1").is_none(), "objek terpotong tidak boleh dianggap utuh");
+    }
+
+    #[test]
+    fn extract_json_handles_escaped_quotes() {
+        let text = r#"prefix {"name":"x","arguments":{"s":"a\"b"}} suffix"#;
+        let got = extract_json(text).expect("harus menemukan objek");
+        assert!(got.ends_with("}}"));
+        assert!(got.contains("a\\\"b"));
+    }
+
+    #[test]
+    fn looks_repairable_separates_truncated_from_garbage() {
+        assert!(looks_repairable("{\"name\":\"scene.create\",\"arguments\":{"));
+        assert!(looks_repairable("```json\n{\"name\":\"a\"}\n```"));
+        assert!(!looks_repairable("maaf saya tidak bisa"));
+        assert!(!looks_repairable("   "));
     }
 }

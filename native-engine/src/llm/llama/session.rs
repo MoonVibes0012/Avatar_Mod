@@ -16,9 +16,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
 
 use super::context::{LlamaContext, ModelInfo, RuntimeConfig};
-use super::hardening::{repair_json, FailureKind, Ledger, LoopDetector};
+use super::hardening::{clamp_think_budget, repair_json, FailureKind, Ledger, LoopDetector};
 use super::metrics::Metrics;
-use super::streaming::{CancelToken, FinishReason, GenOptions, GenOutcome, Segment, ThinkSplitter};
+use super::sampling::Effort;
+use super::streaming::{
+    CancelToken, FinishReason, GenOptions, GenOutcome, Segment, StreamBatch, ThinkBudget,
+    ThinkSplitter,
+};
 use crate::llm::core::{sanitize_output, LlmError};
 
 const ERR_LEN: usize = 512;
@@ -63,6 +67,8 @@ pub struct Session {
     pub loops: u32,
     /// Klasifikasi hasil generasi terakhir (dipakai status & laporan).
     pub last_failure: FailureKind,
+    /// Perkiraan token yang sudah menempati KV (dipakai `should_reset_kv`).
+    pub turns_tokens: u32,
     /// `true` bila generasi terakhir memakai jalur pemulihan (grammar dilepas
     /// atau jawaban kosong diulang). Dipakai laporan audit.
     pub retried: bool,
@@ -79,6 +85,7 @@ impl Session {
             generations: 0,
             loops: 0,
             last_failure: FailureKind::None,
+            turns_tokens: 0,
             retried: false,
         })
     }
@@ -228,6 +235,61 @@ impl Session {
         self.generate_impl(prompt, Some(&mut sink))
     }
 
+    /// Generasi dengan potongan yang sudah dibundel (~60 ms).
+    ///
+    /// `generate_stream` mengirim satu panggilan sink per potongan token. Di
+    /// WebView, 40 token/detik berarti 40 kali lintas JNI + 40 kali update DOM —
+    /// cukup untuk membuat ponsel 3 GB tersendat walau modelnya kecil.
+    /// Pembundelan ini menyatukan potongan sejenis sebelum menyeberang.
+    pub fn generate_stream_batched<F>(&mut self, prompt: &str, mut sink: F) -> Result<GenOutcome, LlmError>
+    where
+        F: FnMut(Vec<Segment>),
+    {
+        let mut batch = StreamBatch::default();
+        let res = self.generate_stream(prompt, |seg| {
+            if let Some(segs) = batch.push(seg, Instant::now()) {
+                sink(StreamBatch::coalesce(segs));
+            }
+        });
+        // Sisa harus tetap keluar walau generasi gagal: teks yang sudah
+        // dihitung tidak boleh hilang dari layar.
+        let rest = batch.drain();
+        if !rest.is_empty() {
+            sink(StreamBatch::coalesce(rest));
+        }
+        res
+    }
+
+    /// Anggaran blok pikir untuk tingkat upaya saat ini.
+    ///
+    /// Dipotong ke `n_ctx` model supaya blok pikir tidak menghabiskan jendela
+    /// dan menyisakan nol token untuk jawaban (gejala: panel pikir penuh,
+    /// jawaban kosong).
+    pub fn think_budget(&self) -> ThinkBudget {
+        let effort = self.opts.effort;
+        if effort == Effort::Low && self.opts.sampler.temperature >= 0.7 {
+            return ThinkBudget::off();
+        }
+        let n_ctx = self.ctx.n_ctx();
+        let want_tokens = effort.max_think_tokens();
+        let tokens = clamp_think_budget(n_ctx, want_tokens, 256);
+        // Perkiraan 3.5 karakter per token untuk campuran Bahasa Indonesia +
+        // istilah Inggris; dibulatkan ke bawah agar tidak boros.
+        let max_chars = (tokens as f32 * 3.5) as usize;
+        let min_chars = effort.min_think_chars();
+        ThinkBudget::new(max_chars, min_chars)
+    }
+
+    /// Apakah percakapan perlu direset sebelum giliran berikutnya.
+    ///
+    /// KV cache hanya aman dipakai ulang bila prompt baru memperpanjang prompt
+    /// lama. Setelah model diganti, konteks di-reset, atau jendela penuh, cache
+    /// harus dibuang — kalau tidak, jawaban mewarisi token percakapan lain.
+    pub fn should_reset_kv(&self, prompt_tokens: u32) -> bool {
+        let used = self.turns_tokens.saturating_add(prompt_tokens);
+        used + 64 >= self.ctx.n_ctx()
+    }
+
     fn generate_impl(
         &mut self,
         prompt: &str,
@@ -373,6 +435,12 @@ impl Session {
 
         self.total_tokens += produced as u64;
         self.generations += 1;
+        // KV sekarang berisi prompt + keluaran; perkiraan ini dipakai
+        // `should_reset_kv` untuk memutuskan kapan jendela harus dibersihkan.
+        self.turns_tokens = metrics
+            .prompt_tokens
+            .saturating_add(metrics.gen_tokens)
+            .max(produced);
         // Penanda batal SELALU dibersihkan di akhir generasi. Sebelumnya hanya
         // dibersihkan bila `cancelled`, sehingga pembatalan dari detektor loop
         // (`looped`) meninggalkan token dalam keadaan batal dan semua generasi
