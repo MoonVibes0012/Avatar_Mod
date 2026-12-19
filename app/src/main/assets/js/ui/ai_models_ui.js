@@ -69,7 +69,24 @@
         return (window.VtfLocalLlm && typeof window.VtfLocalLlm.call === 'function') ? window.VtfLocalLlm : null;
     }
 
-    function request(op, payload) {
+    /**
+     * Batas waktu per operasi. Sebelumnya `request()` tidak punya timeout sama
+     * sekali: kalau proses native mati di tengah pemuatan (OOM killer) atau
+     * panggilan JNI menggantung, promise tidak pernah selesai dan panel tetap
+     * "memuat…" selamanya. Bagi pengguna itu terasa seperti aplikasi beku,
+     * dan tidak ada satu pun pesan yang bisa dilaporkan.
+     */
+    var TIMEOUTS = {
+        load: 300000,       // 5 menit: model 4B di HP lambat masih wajar
+        optimize: 600000,   // 10 menit: re-quant menulis ulang seluruh berkas
+        generate: 180000,
+        model_meta: 30000,
+        budget: 20000,
+        info: 15000,
+        unload: 20000
+    };
+
+    function request(op, payload, timeoutMs) {
         return new Promise(function (resolve) {
             var b = bridge();
             if (!b) {
@@ -81,12 +98,40 @@
                 return;
             }
             var id = 'llm' + (++seq);
-            pending[id] = resolve;
+            var ms = Number(timeoutMs) || TIMEOUTS[op] || 90000;
+            var settled = false;
+            var timer = setTimeout(function () {
+                if (!pending[id]) return;
+                delete pending[id];
+                settled = true;
+                if (window.VtfCrash) {
+                    window.VtfCrash.noteNative(op, { ok: false, error: 'timeout ' + Math.round(ms / 1000) + ' s' });
+                }
+                resolve({
+                    ok: false,
+                    timeout: true,
+                    error: 'mesin native tidak menjawab dalam ' + Math.round(ms / 1000) + ' detik (' + op + ')',
+                    hint: 'Model mungkin kehabisan RAM atau proses native berhenti. Lepas model, lalu muat ulang.'
+                });
+            }, ms);
+            pending[id] = function (obj) {
+                if (settled) return;
+                clearTimeout(timer);
+                resolve(obj);
+            };
             try {
                 var body = Object.assign({ op: op }, payload || {});
                 b.call(JSON.stringify(body), id);
             } catch (e) {
                 delete pending[id];
+                clearTimeout(timer);
+                settled = true;
+                // Jembatan native melempar (WebView dimatikan, JNI error, JSON
+                // paylaod terlalu besar). Catat supaya "model siap tapi panel
+                // diam" punya jejak, bukan hanya toast yang lewat.
+                if (window.VtfCrash) {
+                    window.VtfCrash.noteNative(op, { ok: false, error: String(e && e.message || e) });
+                }
                 resolve({ ok: false, error: String(e && e.message || e), hint: 'jembatan native gagal dipanggil' });
             }
         });
@@ -177,6 +222,7 @@
         // hanya punya satu label metadata, sehingga pengguna tidak tahu
         // mengapa RAM/kecepatannya berbeda dari label di nama berkas.
         if (currentQuant) base += ' · Quant: ' + currentQuant;
+        if (window.VtfEffort) base += ' · Upaya: ' + window.VtfEffort.preset().short;
         return base;
     }
 
@@ -306,6 +352,14 @@
             else if (act === 'test') doTest();
             else if (act === 'run') doRun();
             else if (act === 'probe') doProbe();
+            else if (act === 'effort-reset') {
+                if (window.VtfEffort) {
+                    window.VtfEffort.resetOverrides();
+                    applyEffortToGuard();
+                    refreshEffort();
+                    toast('Override effort direset ke preset ' + window.VtfEffort.preset().label);
+                }
+            }
             else if (act === 'reset-cb') doResetBreaker();
             else if (act === 'distill-patterns') openDistillPatterns();
             else if (act === 'distill-collect') collectDistillTraces();
@@ -402,7 +456,28 @@
     }
 
     function buildBody() {
+        var effBtns = (window.VtfEffort ? window.VtfEffort.ORDER : ['low', 'medium', 'high', 'veryhigh', 'ultra'])
+            .map(function (id) {
+                var tip = window.VtfEffort ? window.VtfEffort.tooltip(id) : id;
+                var label = window.VtfEffort ? window.VtfEffort.preset(id).short : id;
+                return '<button type="button" class="vtf-seg-b" data-effort-seg="' + id + '" role="radio" ' +
+                    'aria-checked="false" data-tip="' + esc(tip) + '">' + esc(label) + '</button>';
+            }).join('');
         bodyEl.innerHTML =
+            // ------------------------------------------------------ effort (⚡⚡)
+            '<section class="vtf-llm-sec" id="vtfEffortSec" data-role="effort-sec">' +
+            '  <div class="hd"><h4><span class="h-ico"></span>Pengaturan Upaya</h4>' +
+            '    <span class="tag" data-role="effort-tag">Menengah</span></div>' +
+            '  <div class="vtf-seg vtf-seg-effort" role="radiogroup" aria-label="Tingkat upaya AI" ' +
+            '       data-role="effort-seg" style="width:100%">' + effBtns + '</div>' +
+            '  <div class="vtf-readout" data-role="effort-readout">Effort: Menengah</div>' +
+            '  <div class="vtf-inline">' +
+            '    <button type="button" class="ghost" data-act="effort-reset">Reset override</button>' +
+            '  </div>' +
+            '  <p class="note" data-role="effort-note">Semakin tinggi, semakin banyak berpikir, retry, dan verifikasi — ' +
+            'tetapi semakin lambat. NLU tetap menjadi cadangan di semua tingkat.</p>' +
+            '</section>' +
+
             // ---------------------------------------------------------- model
             '<section class="vtf-llm-sec">' +
             '  <div class="hd"><h4>Model</h4>' +
@@ -639,6 +714,21 @@
             });
         });
 
+        // Pengaturan Upaya: klik tingkat → preset langsung dipakai mesin.
+        bodyEl.querySelectorAll('[data-effort-seg]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                var E = window.VtfEffort;
+                if (!E) { toast('Modul effort belum dimuat.'); return; }
+                var id = b.getAttribute('data-effort-seg');
+                var r = E.setLevel(id);
+                if (!r.ok) { toast('⚠ ' + r.error); return; }
+                applyEffortToGuard();
+                refreshEffort();
+                toast('Upaya: ' + E.preset().label + ' · ' + E.readout());
+                try { document.dispatchEvent(new CustomEvent('vtf:effort-level', { detail: { level: id } })); } catch (e) {}
+            });
+        });
+
         // Force Distill: segmented Off | Light | Full
         bodyEl.querySelectorAll('[data-distill-seg]').forEach(function (b) {
             b.addEventListener('click', function () {
@@ -800,28 +890,52 @@
     }
 
     async function doLoad(path) {
-        if (busy) return;
-        busy = true;
-        var m = models.filter(function (x) { return x.path === path; })[0];
-        currentModelName = m ? m.name : path.split('/').pop();
-        currentModelMb = m ? Number(m.bytes || 0) / 1048576 : 0;
-        // Metadata dibaca lebih dulu supaya label quant sudah benar saat model
-        // selesai dimuat (kegagalan baca tidak boleh menggagalkan pemuatan).
-        try {
-            var meta = await request('model_meta', { path: path });
-            currentQuant = (meta && meta.quant_scheme) ? String(meta.quant_scheme) : '';
-        } catch (e) { currentQuant = ''; }
-        refreshReadout();
-        toast('Memuat model… Flash attn ' + (perf.flash_attn ? 'aktif' : 'mati') + ' · KV ' + perf.kv.toUpperCase());
-        var res = await facade.load(path, opts);
-        busy = false;
-        if (!res || !res.ok) {
-            toast('⚠ ' + ((res && res.error) || 'gagal memuat'));
-            if (res && res.hint) setTimeout(function () { toast(res.hint); }, 900);
+        if (busy) {
+            toast('Pemuatan lain masih berjalan — tunggu sampai selesai.');
             return;
         }
-        toast('✓ Model siap' + (res.reduced ? ' (parameter diturunkan agar tidak OOM)' : ''));
-        await refresh();
+        busy = true;
+        try {
+            // Satu model aktif per proses. Dulu "Muat" pada model kedua
+            // menumpuk sesi native (bobot + KV cache dua kali) tanpa pernah
+            // melepas yang lama; di HP 3–4 GB itu berakhir dengan proses
+            // dibunuh OOM — terlihat oleh pengguna sebagai FC tepat setelah
+            // model dimuat. Lepas dulu, baru muat.
+            var pre = await request('info');
+            if (pre && pre.session && pre.session.loaded) {
+                var un = await request('unload');
+                if (un && un.ok === false) {
+                    toast('⚠ Model lama gagal dilepas: ' + (un.error || '?'));
+                }
+            }
+            var m = models.filter(function (x) { return x.path === path; })[0];
+            currentModelName = m ? m.name : path.split('/').pop();
+            currentModelMb = m ? Number(m.bytes || 0) / 1048576 : 0;
+            // Metadata dibaca lebih dulu supaya label quant sudah benar saat model
+            // selesai dimuat (kegagalan baca tidak boleh menggagalkan pemuatan).
+            try {
+                var meta = await request('model_meta', { path: path });
+                currentQuant = (meta && meta.quant_scheme) ? String(meta.quant_scheme) : '';
+            } catch (e) { currentQuant = ''; }
+            refreshReadout();
+            toast('Memuat model… Flash attn ' + (perf.flash_attn ? 'aktif' : 'mati') + ' · KV ' + perf.kv.toUpperCase());
+            var res = await facade.load(path, opts);
+            if (!res || !res.ok) {
+                if (window.VtfCrash) window.VtfCrash.noteNative('load', res || { ok: false });
+                toast('⚠ ' + ((res && res.error) || 'gagal memuat'));
+                if (res && res.hint) setTimeout(function () { toast(res.hint); }, 900);
+                return;
+            }
+            toast('✓ Model siap' + (res.reduced ? ' (parameter diturunkan agar tidak OOM)' : ''));
+            await refresh();
+        } catch (e) {
+            if (window.VtfCrash) window.VtfCrash.note('note', 'doLoad: ' + (e.message || e));
+            toast('⚠ Pemuatan gagal: ' + (e.message || e));
+        } finally {
+            // `finally` wajib: dulu satu exception membuat `busy` tertinggal
+            // true dan tombol Muat/Lepas tidak pernah bisa dipakai lagi.
+            busy = false;
+        }
     }
 
     /**
@@ -1164,8 +1278,79 @@
         if (VU) VU.paintBadge();
     }
 
-    /** Modal "Lihat pola": ringkasan DISTILL_PATTERNS.md, scrollable, bisa ditutup. */
-    function openDistillPatterns() {
+    /**
+     * Tuliskan pilihan tingkat effort ke state yang sudah dipakai mesin.
+     *
+     * Tingkat effort bukan lapisan kedua di atas preferensi: begitu pengguna
+     * memilih "Tinggi", nilai thinking/retry/repeat/strict di panel ini HARUS
+     * ikut berubah. Kalau tidak, label di UI berbohong — dulu "Auto" bisa
+     * berperilaku "Always" karena dua sumber angka yang berbeda.
+     */
+    function applyEffortToGuard() {
+        var E = window.VtfEffort;
+        if (!E) return null;
+        var p = E.params();
+        guardPrefs.thinking = p.think;
+        guardPrefs.maxRetry = p.retry;
+        guardPrefs.repeat = p.repeat;
+        guardPrefs.strict = (p.guard === 'strict' || p.guard === 'max');
+        opts.temperature = p.temp;
+        guardPrefs.temperature = p.temp;
+        savePrefs();
+        return p;
+    }
+
+    /** Segarkan bagian "Pengaturan Upaya" (tag, tombol aktif, readout). */
+    function refreshEffort() {
+        var E = window.VtfEffort;
+        if (!bodyEl) return;
+        var sec = bodyEl.querySelector('[data-role="effort-sec"]');
+        if (!sec) return;
+        if (!E) {
+            sec.querySelector('[data-role="effort-readout"]').textContent =
+                'Modul effort belum dimuat (js/ai/effort_engine.js).';
+            return;
+        }
+        var lvl = E.level();
+        sec.querySelectorAll('[data-effort-seg]').forEach(function (b) {
+            var on = b.getAttribute('data-effort-seg') === lvl;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-checked', on ? 'true' : 'false');
+        });
+        var tag = sec.querySelector('[data-role="effort-tag"]');
+        if (tag) tag.textContent = E.preset().short;
+        var ro = sec.querySelector('[data-role="effort-readout"]');
+        if (ro) ro.textContent = E.readout();
+        var note = sec.querySelector('[data-role="effort-note"]');
+        if (note) note.textContent = E.preset().summary + ' NLU tetap menjadi cadangan di semua tingkat.';
+
+        // Cermin ke kontrol lain yang ikut diatur tingkat ini.
+        bodyEl.querySelectorAll('[data-seg="thinking"]').forEach(function (b) {
+            var on = b.getAttribute('data-v') === guardPrefs.thinking;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-checked', on ? 'true' : 'false');
+        });
+        setVal('maxRetry', guardPrefs.maxRetry);
+        setVal('repeat', Number(guardPrefs.repeat).toFixed(2));
+        var mr = bodyEl.querySelector('input[data-opt="maxRetry"]');
+        if (mr) mr.value = guardPrefs.maxRetry;
+        var rp = bodyEl.querySelector('input[data-opt="repeat"]');
+        if (rp) rp.value = Math.round(Number(guardPrefs.repeat) * 100);
+        refreshReadout();
+        paintEffortBadge();
+    }
+
+    /** Badge ⚡ Effort di header chat (satu sumber: VtfEffort). */
+    function paintEffortBadge() {
+        var E = window.VtfEffort;
+        if (!E) return;
+        var el = document.getElementById('vtfEffortBadge');
+        if (!el) return;
+        el.textContent = E.badge();
+        el.setAttribute('data-tip', E.readout());
+    }
+
+    /** Modal "Lihat pola": ringkasan DISTILL_PATTERNS.md, scrollable, bisa ditutup. */    function openDistillPatterns() {
         var D = window.VtfDistill;
         if (!D) { toast('Modul distill belum dimuat.'); return; }
         var p = D.patterns();
@@ -1272,6 +1457,7 @@
         readPrefs();
         root.hidden = false;
         if (!bodyEl.childElementCount) buildBody();
+        refreshEffort();
         refreshDistill();
         refreshReasoning();
         refreshFiction();

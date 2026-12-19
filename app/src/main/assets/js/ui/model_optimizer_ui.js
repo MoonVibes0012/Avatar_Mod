@@ -477,6 +477,19 @@
         renderPreview();
     }
 
+    /**
+     * Periksa satu berkas varian lewat native (`optimize_validate`).
+     * Dipakai setelah optimize dan sebelum varian ditawarkan untuk dimuat.
+     */
+    async function verifyVariant(path) {
+        if (!path) return { ok: false, error: 'path kosong' };
+        var r = await request({ op: 'optimize_validate', path: path });
+        if (!r || r.ok === false) {
+            return { ok: false, error: (r && r.error) || 'validasi gagal', summary: (r && r.summary) || '' };
+        }
+        return r;
+    }
+
     async function runOptimize() {
         if (state.busy) return;
         var q = quantById(state.quant);
@@ -502,7 +515,22 @@
         state.busy = false;
         if (run) { run.disabled = false; run.textContent = 'Optimalkan Model'; }
         if (r && r.ok) {
-            notify('Varian dibuat: ' + (r.name || '') + ' (' + formatBytes(r.bytes) + ', ' + Math.round((Date.now() - t0) / 1000) + ' dtk)');
+            // Sebelum mengumumkan "berhasil", hasilnya diperiksa ulang oleh
+            // validator GGUF yang sama dengan yang dipakai mesin. Dulu panel
+            // langsung menampilkan sukses, lalu pengguna menemukan sendiri
+            // bahwa varian itu tidak bisa dimuat — kegagalan yang paling mahal
+            // karena terlihat seperti aplikasi rusak, bukan berkas rusak.
+            var check = r.valid === true ? r : await verifyVariant(r.path);
+            if (!check || check.ok !== true) {
+                notify('⚠ Varian dibuat tetapi TIDAK valid: ' +
+                    ((check && (check.summary || check.error)) || 'pemeriksaan gagal') +
+                    ' — berkas tidak ditawarkan untuk dimuat.');
+                refreshVariants();
+                return r;
+            }
+            notify('Varian dibuat & lolos validasi: ' + (r.name || '') +
+                ' (' + formatBytes(r.bytes) + ', ' + (check.tensors || '?') + ' tensor, ' +
+                Math.round((Date.now() - t0) / 1000) + ' dtk)');
             refreshVariants();
         } else {
             notify('Optimasi gagal: ' + ((r && r.error) || 'tidak diketahui') + ((r && r.hint) ? ' — ' + r.hint : ''));
@@ -518,6 +546,7 @@
         close: close,
         refresh: refreshVariants,
         run: runOptimize,
+        verify: verifyVariant,
         /** Jalur native generik, dipakai MCP (llm.*) tanpa menduplikasi map pending. */
         call: request,
         get state() { return state; },
