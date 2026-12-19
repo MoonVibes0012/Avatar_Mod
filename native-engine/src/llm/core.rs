@@ -89,6 +89,9 @@ pub struct GenerationConfig {
     pub stops: Vec<String>,
     /// Batas aman keluaran (byte) agar UI tidak kebanjiran teks.
     pub max_output_bytes: usize,
+    /// Tingkat upaya (Rendah…Ultra). Menentukan anggaran pikir, retry, dan
+    /// kekuatan guardrails; nilainya dipetakan di `llama::sampling::Effort`.
+    pub effort: super::llama::sampling::Effort,
 }
 
 impl Default for GenerationConfig {
@@ -111,6 +114,7 @@ impl Default for GenerationConfig {
             grammar: None,
             stops: Vec::new(),
             max_output_bytes: 32 * 1024,
+            effort: super::llama::sampling::Effort::Medium,
         }
     }
 }

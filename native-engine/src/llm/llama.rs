@@ -33,6 +33,7 @@
 pub mod grammar;
 pub mod hardening;
 pub mod metrics;
+pub mod prompt;
 pub mod sampling;
 pub mod streaming;
 
@@ -45,6 +46,7 @@ pub mod session;
 
 pub use hardening::{FailureKind, Ledger, LoopDetector, ModelStats};
 pub use metrics::{Metrics, ThroughputMeter};
+pub use prompt::{detect_template, TemplateKind};
 pub use sampling::SamplerConfig;
 pub use streaming::{CancelToken, FinishReason, GenOptions, GenOutcome, Segment, ThinkSplitter};
 

@@ -49,6 +49,7 @@ pub fn plan(cfg: &GenerationConfig) -> (RuntimeConfig, GenOptions) {
         // dan menghemat evaluasi 200–800 token per giliran di HP.
         reuse_kv: true,
         max_output_bytes: cfg.max_output_bytes,
+        effort: cfg.effort,
     };
     let _ = opts.validate();
     (runtime, opts)

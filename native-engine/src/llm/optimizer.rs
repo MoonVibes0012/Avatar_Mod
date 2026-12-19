@@ -244,6 +244,173 @@ fn read_range(path: &Path, off: u64, len: u64) -> Result<Vec<u8>, String> {
 }
 
 /// Jalankan rencana: tulis berkas varian. `progress(done, total)` dipanggil per tensor.
+/// Hasil pemeriksaan satu berkas GGUF hasil optimasi.
+///
+/// Ini yang membedakan "optimize selesai" dari "optimize menghasilkan model
+/// yang bisa dimuat". Sebelumnya `execute()` hanya memastikan penulisan
+/// berhasil, lalu UI menampilkan sukses — padahal berkas yang offsetnya tidak
+/// selaras atau metadata `block_count`-nya tidak cocok akan ditolak llama.cpp
+/// saat dimuat, dan bagi pengguna itu terlihat seperti "setelah optimize model
+/// tidak bisa dipakai".
+#[derive(Debug, Clone)]
+pub struct OutputCheck {
+    pub ok: bool,
+    pub file_bytes: u64,
+    pub tensor_count: usize,
+    pub layers: u32,
+    pub quant: String,
+    pub problems: Vec<String>,
+}
+
+impl OutputCheck {
+    pub fn summary(&self) -> String {
+        if self.ok {
+            format!(
+                "{} tensor · {} layer · {} · {:.1} MB",
+                self.tensor_count,
+                self.layers,
+                self.quant,
+                self.file_bytes as f64 / 1048576.0
+            )
+        } else {
+            self.problems.join("; ")
+        }
+    }
+}
+
+/// Periksa berkas GGUF hasil tulis ulang: header, alignment, rentang data,
+/// dan konsistensi `block_count` dengan tensor yang benar-benar ada.
+///
+/// Read-only. Tidak pernah panic; semua kegagalan menjadi `problems`.
+pub fn validate_output(path: &Path) -> OutputCheck {
+    let mut problems: Vec<String> = Vec::new();
+    let file_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if file_bytes == 0 {
+        return OutputCheck {
+            ok: false,
+            file_bytes: 0,
+            tensor_count: 0,
+            layers: 0,
+            quant: "?".into(),
+            problems: vec!["berkas hasil tidak ada atau kosong".to_string()],
+        };
+    }
+
+    let model = match GgufModel::open(path) {
+        Ok(m) => m,
+        Err(e) => {
+            return OutputCheck {
+                ok: false,
+                file_bytes,
+                tensor_count: 0,
+                layers: 0,
+                quant: "?".into(),
+                problems: vec![format!("header GGUF tidak terbaca: {}", e)],
+            }
+        }
+    };
+
+    if model.version != 3 {
+        problems.push(format!("versi GGUF {} (diharapkan 3)", model.version));
+    }
+    if model.tensors.is_empty() {
+        problems.push("tidak ada tensor".to_string());
+    }
+
+    // 1) Setiap offset harus selaras dengan alignment dan berada di dalam data.
+    let alignment = model.alignment.max(1);
+    let data_len = file_bytes.saturating_sub(model.data_start);
+    let mut max_layer: Option<u32> = None;
+    for t in &model.tensors {
+        if t.offset % alignment != 0 {
+            problems.push(format!(
+                "offset tensor {} ({} B) tidak selaras {} B",
+                t.name, t.offset, alignment
+            ));
+        }
+        match t.byte_len() {
+            Some(len) => {
+                if t.offset + len > data_len {
+                    problems.push(format!(
+                        "tensor {} melewati akhir data ({} + {} > {})",
+                        t.name, t.offset, len, data_len
+                    ));
+                }
+            }
+            None => problems.push(format!("tipe tensor {} tak dikenal/ukuran tidak habis dibagi", t.name)),
+        }
+        if let Some(l) = layer_of(&t.name) {
+            max_layer = Some(match max_layer {
+                Some(m) => m.max(l),
+                None => l,
+            });
+        }
+        if problems.len() > 8 {
+            break;
+        }
+    }
+
+    // 2) block_count harus sama dengan jumlah layer yang benar-benar tersisa.
+    let arch = model.arch();
+    let declared = model
+        .kv
+        .get(&format!("{}.block_count", arch))
+        .and_then(|v| v.as_u64());
+    let actual = max_layer.map(|m| m as u64 + 1).unwrap_or(0);
+    if actual > 0 && declared != Some(actual) {
+        problems.push(format!(
+            "{}.block_count = {:?}, tetapi tensor layer tertinggi menyiratkan {}",
+            arch, declared, actual
+        ));
+    }
+
+    // 3) Berkas multipart yang sudah dipangkas tidak boleh tetap mengaku shard.
+    for key in ["split.no", "split.count", "split.tensors.count", "split.block_count"] {
+        if model.kv.contains_key(key) {
+            problems.push(format!(
+                "metadata {} masih ada — llama.cpp akan mencari shard lain",
+                key
+            ));
+        }
+    }
+
+    let quant = model.quant_label();
+    OutputCheck {
+        ok: problems.is_empty(),
+        file_bytes,
+        tensor_count: model.tensors.len(),
+        layers: actual as u32,
+        quant,
+        problems,
+    }
+}
+
+/// Daftar target kuantisasi yang bisa dijanjikan aplikasi.
+///
+/// `supported=false` bukan berarti "tidak ada" — ia berarti re-quant tidak
+/// dilakukan di perangkat (butuh tabel kode K/I-quant dari llama.cpp), dan
+/// UI harus menampilkan jalur desktop-nya, bukan tombol yang gagal di tengah
+/// proses. Memalsukan tabel itu menghasilkan berkas yang "terlihat valid"
+/// tetapi keluarannya sampah, jadi pilihan itu tidak diambil.
+pub fn quant_targets() -> Vec<(&'static str, bool, &'static str)> {
+    vec![
+        ("KEEP", true, "pertahankan kuantisasi sumber (hanya prune)"),
+        ("F16", true, "cocok untuk sumber F32; berkas membesar"),
+        ("Q8_0", true, "hampir lossless, ~1 byte/bobot"),
+        ("Q4_0", true, "paling kecil yang bisa ditulis di perangkat"),
+        ("Q5_K_S", false, "butuh llama-quantize (desktop)"),
+        ("Q5_K_M", false, "butuh llama-quantize (desktop)"),
+        ("Q6_K", false, "butuh llama-quantize (desktop)"),
+        ("Q4_K_S", false, "butuh llama-quantize (desktop)"),
+        ("Q4_K_M", false, "butuh llama-quantize (desktop)"),
+        ("Q3_K_M", false, "butuh llama-quantize (desktop)"),
+        ("Q2_K", false, "butuh llama-quantize (desktop)"),
+        ("IQ4_XS", false, "butuh imatrix + llama-quantize (desktop)"),
+        ("IQ2_XXS", false, "butuh imatrix + llama-quantize (desktop)"),
+        ("IQ1_S", false, "butuh imatrix + llama-quantize (desktop)"),
+    ]
+}
+
 pub fn execute<F>(model: &GgufModel, req: &OptimizeRequest, plan: &OptimizePlan, mut progress: F) -> Result<PathBuf, String>
 where
     F: FnMut(usize, usize),
@@ -273,8 +440,32 @@ where
     // Metadata: sesuaikan block_count + nama, tambahkan penanda.
     let mut kv: BTreeMap<String, MetaValue> = model.kv.clone();
     let arch = plan.arch.clone();
-    if plan.layers_keep != plan.layers_total {
-        kv.insert(format!("{}.block_count", arch), MetaValue::U32(plan.layers_keep));
+    // block_count dihitung dari tensor yang BENAR-BENAR dipertahankan, bukan
+    // dari `layers_keep` yang direncanakan. Kalau satu layer tidak punya tensor
+    // (mis. arsitektur dengan blok opsional), angka rencana akan lebih besar
+    // dari kenyataan dan llama.cpp menolak model saat dimuat.
+    let kept_layers = keep
+        .iter()
+        .filter_map(|t| layer_of(&t.name))
+        .max()
+        .map(|m| m + 1)
+        .unwrap_or(plan.layers_keep);
+    if kept_layers != plan.layers_total {
+        kv.insert(format!("{}.block_count", arch), MetaValue::U32(kept_layers));
+    }
+    // Berkas hasil adalah satu berkas utuh. Metadata `split.*` yang diwarisi
+    // dari sumber multipart akan membuat llama.cpp mencari shard tambahan —
+    // salah satu sebab paling membingungkan dari "model hasil optimize tidak
+    // bisa dimuat" (berkasnya ada, tapi dianggap tidak lengkap).
+    for key in ["split.no", "split.count", "split.tensors.count", "split.block_count"] {
+        kv.remove(key);
+    }
+    if plan.requant {
+        // Label ukuran/kuantisasi harus mengikuti isi, bukan sumber.
+        kv.insert(
+            "general.size_label".to_string(),
+            MetaValue::String(req.quant.label().to_string()),
+        );
     }
     let base_name = model
         .kv
@@ -352,6 +543,20 @@ where
         }
     }
     result?;
+
+    // Gerbang terakhir: berkas yang tidak lolos pemeriksaan TIDAK boleh
+    // dilaporkan sebagai hasil. Menyimpan berkas rusak lebih buruk daripada
+    // gagal, karena pengguna akan mencoba memuatnya berulang kali dan
+    // menyimpulkan aplikasinya yang rusak.
+    let check = validate_output(&plan.out_path);
+    if !check.ok {
+        std::fs::remove_file(&plan.out_path).ok();
+        return Err(format!(
+            "hasil optimasi tidak lolos validasi ({} masalah): {}",
+            check.problems.len(),
+            check.problems.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+        ));
+    }
     Ok(plan.out_path.clone())
 }
 
@@ -496,6 +701,68 @@ mod tests {
         // tensor non-layer tetap ada
         assert!(out_model.tensors.iter().any(|t| t.name == "output_norm.weight"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn validate_output_accepts_fresh_output() {
+        let dir = tmp_dir("val-ok");
+        let src = dir.join("m.gguf");
+        build_model(&src, 6);
+        let m = GgufModel::open(&src).unwrap();
+        let mut req = OptimizeRequest::new(&src, &dir);
+        req.target_params = 300;
+        let plan = OptimizePlan::build(&m, &req).unwrap();
+        let out = execute(&m, &req, &plan, |_, _| {}).unwrap();
+        let check = validate_output(&out);
+        assert!(check.ok, "hasil execute harus lolos validasi: {:?}", check.problems);
+        assert_eq!(check.tensor_count, GgufModel::open(&out).unwrap().tensors.len());
+        assert!(check.layers > 0);
+        assert!(check.summary().contains("tensor"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn validate_output_rejects_missing_and_truncated_file() {
+        let dir = tmp_dir("val-bad");
+        let missing = dir.join("tidak-ada.gguf");
+        let c = validate_output(&missing);
+        assert!(!c.ok);
+        assert!(c.summary().contains("tidak ada"));
+
+        // Berkas valid, lalu dipotong di tengah data: tensor melewati EOF.
+        let src = dir.join("m.gguf");
+        build_model(&src, 4);
+        let m = GgufModel::open(&src).unwrap();
+        let req = OptimizeRequest::new(&src, &dir);
+        let plan = OptimizePlan::build(&m, &req).unwrap();
+        let out = execute(&m, &req, &plan, |_, _| {}).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        let cut = bytes.len() - 64;
+        std::fs::write(&out, &bytes[..cut]).unwrap();
+        let bad = validate_output(&out);
+        assert!(!bad.ok, "berkas terpotong harus ditolak");
+        assert!(
+            bad.problems.iter().any(|p| p.contains("melewati akhir data")),
+            "pesan harus menyebut data terpotong: {:?}",
+            bad.problems
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn quant_targets_are_honest_about_k_and_i_quants() {
+        let list = quant_targets();
+        let by = |name: &str| list.iter().find(|t| t.0 == name).copied();
+        for ok_target in ["KEEP", "F16", "Q8_0", "Q4_0"] {
+            let t = by(ok_target).unwrap_or_else(|| panic!("{} hilang dari daftar", ok_target));
+            assert!(t.1, "{} harus ditandai bisa dilakukan di perangkat", ok_target);
+            assert!(QuantTarget::from_label(ok_target).is_some(), "{} harus bisa di-parse", ok_target);
+        }
+        for desktop in ["Q4_K_M", "Q6_K", "IQ1_S"] {
+            let t = by(desktop).unwrap_or_else(|| panic!("{} tidak disebut sama sekali", desktop));
+            assert!(!t.1, "{} tidak boleh dijanjikan di perangkat", desktop);
+            assert!(t.2.contains("desktop"), "{} harus menjelaskan jalur desktop", desktop);
+        }
     }
 
     #[test]

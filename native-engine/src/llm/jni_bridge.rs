@@ -160,6 +160,11 @@ fn cfg_from(req: &str) -> GenerationConfig {
     if let Some(v) = json_num(req, "repeat_penalty") {
         cfg.repeat_penalty = v as f32;
     }
+    if let Some(v) = json_str(req, "effort") {
+        if let Some(e) = super::llama::sampling::Effort::from_str(&v) {
+            cfg.effort = e;
+        }
+    }
     if let Some(v) = json_str(req, "grammar") {
         if !v.trim().is_empty() {
             cfg.grammar = Some(v);
@@ -443,6 +448,47 @@ pub fn handle_request(req: &str) -> String {
             }
             plan_report(&r, true)
         }
+        "optimize_validate" => {
+            // Dipakai UI tepat setelah optimize: berkas hasil diperiksa ulang
+            // sebelum ditawarkan untuk dimuat. Kalau tidak valid, UI tidak
+            // boleh menampilkan "berhasil".
+            let path = json_str(req, "path").unwrap_or_default();
+            if path.trim().is_empty() {
+                return err_json("path kosong", "kirim path berkas hasil optimasi");
+            }
+            let check = optimizer::validate_output(Path::new(&path));
+            let problems = check
+                .problems
+                .iter()
+                .map(|p| format!("\"{}\"", escape_json(p)))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "{{\"ok\":{},\"valid\":{},\"bytes\":{},\"mb\":{:.1},\"tensors\":{},\"layers\":{},\"quant\":\"{}\",\"summary\":\"{}\",\"problems\":[{}]}}",
+                check.ok,
+                check.ok,
+                check.file_bytes,
+                check.file_bytes as f64 / 1048576.0,
+                check.tensor_count,
+                check.layers,
+                escape_json(&check.quant),
+                escape_json(&check.summary()),
+                problems
+            )
+        }
+        "quant_targets" => {
+            let items = optimizer::quant_targets()
+                .iter()
+                .map(|(name, ok, note)| {
+                    format!(
+                        "{{\"name\":\"{}\",\"device\":{},\"note\":\"{}\"}}",
+                        name, ok, escape_json(note)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{{\"ok\":true,\"count\":{},\"targets\":[{}]}}", optimizer::quant_targets().len(), items)
+        }
         "list_variants" => {
             let dir = json_str(req, "dir").unwrap_or_default();
             if dir.trim().is_empty() {
@@ -477,7 +523,7 @@ pub fn handle_request(req: &str) -> String {
         }
         other => err_json(
             &format!("op tidak dikenal: {}", other),
-            "op: load|generate|unload|cancel|stats|info|budget|model_meta|optimize_plan|optimize_model|list_variants|delete_variant",
+            "op: load|generate|unload|cancel|stats|info|budget|model_meta|optimize_plan|optimize_model|optimize_validate|quant_targets|list_variants|delete_variant",
         ),
     }
 }
@@ -572,8 +618,14 @@ pub fn plan_report(req: &OptimizeRequest, apply: bool) -> String {
     match optimizer::execute(&model, req, &plan, |_, _| {}) {
         Ok(out) => {
             let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            // execute() sudah memvalidasi; laporkan hasilnya supaya UI punya
+            // bukti yang sama dengan yang dipakai mesin.
+            let check = optimizer::validate_output(&out);
             format!(
-                "{{\"ok\":true,\"applied\":true,\"path\":\"{}\",\"name\":\"{}\",\"bytes\":{},\"mb\":{:.1},\"layers_keep\":{},\"params_estimate\":{},\"warnings\":[{}]}}",
+                "{{\"ok\":true,\"applied\":true,\"valid\":{},\"valid_tensors\":{},\"valid_layers\":{},\"path\":\"{}\",\"name\":\"{}\",\"bytes\":{},\"mb\":{:.1},\"layers_keep\":{},\"params_estimate\":{},\"warnings\":[{}]}}",
+                check.ok,
+                check.tensor_count,
+                check.layers,
                 escape_json(&out.display().to_string()),
                 escape_json(out.file_name().and_then(|s| s.to_str()).unwrap_or("")),
                 bytes,
