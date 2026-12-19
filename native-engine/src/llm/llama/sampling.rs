@@ -223,6 +223,74 @@ impl Effort {
     }
 }
 
+/// Sinyal untuk penyesuaian sampler di luar tabel effort.
+#[derive(Debug, Clone, Copy)]
+pub struct AdaptSignals {
+    /// 0..1 — seberapa penuh jendela konteks saat permintaan masuk.
+    pub ctx_fill: f32,
+    /// Ukuran model (miliar parameter); 0.0 = tidak diketahui.
+    pub params_b: f32,
+    /// Tingkat usaha; dipakai untuk menahan penyesuaian pada mode cepat.
+    pub effort: Effort,
+}
+
+impl Default for AdaptSignals {
+    fn default() -> Self {
+        Self { ctx_fill: 0.0, params_b: 0.0, effort: Effort::Medium }
+    }
+}
+
+/// Sesuaikan sampler dari tabel effort berdasarkan dua sinyal runtime.
+///
+/// Kebijakan ini sengaja tinggal di `sampling.rs`, bukan di router, karena ia
+/// murni numerik: batas bawah/atas setiap parameter adalah milik sampler.
+/// Router hanya memutuskan *kapan* memanggil dan bagaimana menjelaskannya.
+///
+/// Mengembalikan `(sampler, alasan)`; alasan dipakai UI untuk menjawab
+/// "kenapa setelan saya berubah?".
+pub fn adapt(base: SamplerConfig, sig: AdaptSignals) -> (SamplerConfig, Vec<String>) {
+    let mut s = base;
+    let mut why: Vec<String> = Vec::new();
+
+    // Konteks hampir penuh: distribusi disempitkan supaya model tidak
+    // "menebak" ketika instruksi awal sudah jauh di belakang jendela.
+    if sig.ctx_fill > 0.85 {
+        s.top_p = (s.top_p - 0.10).max(0.50);
+        s.min_p = (s.min_p + 0.02).min(0.25);
+        s.temperature = (s.temperature - 0.05).max(0.10);
+        why.push(format!(
+            "konteks {:.0}% → top_p {:.2}, min_p {:.2}, temp {:.2}",
+            sig.ctx_fill * 100.0,
+            s.top_p,
+            s.min_p,
+            s.temperature
+        ));
+    }
+
+    // Model sangat kecil mengulang lebih mudah; penalti dinaikkan sedikit.
+    // Batas 1.45 penting: di atas itu model 1B mulai menghindari kata umum
+    // ("yang", "dan") dan kalimatnya jadi canggung.
+    if sig.params_b > 0.0 && sig.params_b < 0.6 {
+        s.repeat_penalty = (s.repeat_penalty + 0.05).min(1.45);
+        s.temperature = (s.temperature - 0.05).max(0.10);
+        why.push("model <0.6B → suhu turun, penalti repetisi naik".into());
+    } else if sig.params_b > 0.0 && sig.params_b < 3.0 {
+        s.repeat_penalty = (s.repeat_penalty + 0.02).min(1.45);
+    }
+
+    // Mode cepat tidak boleh ikut menyempit: pengguna memilih "fast" untuk
+    // kecepatan, dan top_p rendah menambah panjang jawaban.
+    if matches!(sig.effort, Effort::Low) && sig.ctx_fill <= 0.85 {
+        s.top_p = s.top_p.max(0.80);
+    }
+
+    s.repeat_penalty = s.repeat_penalty.clamp(1.0, 1.9);
+    s.temperature = s.temperature.clamp(0.05, 1.5);
+    s.top_p = s.top_p.clamp(0.30, 1.0);
+    s.min_p = s.min_p.clamp(0.0, 0.5);
+    (s, why)
+}
+
 impl SamplerConfig {
     /// Rantai sampler untuk satu tingkat usaha. Nilai ini WAJIB sama dengan
     /// tabel `PRESETS` di js/ai/effort_engine.js.

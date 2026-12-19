@@ -94,6 +94,27 @@ impl FailureKind {
     }
 }
 
+/// Lapis mana yang memicu deteksi.
+///
+/// `LoopDetector::push` sejak awal mengembalikan `(pola, ulangan)` saja, sehingga
+/// pemanggil tidak bisa membedakan "pengulangan persis 6 karakter" dari
+/// "kepadatan shingel rendah" — padahal keduanya punya tingkat keyakinan yang
+/// sangat berbeda. `push_classified` membuka informasi itu tanpa memutus API
+/// lama.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopLayer {
+    /// Prefiks kata berulang (loop morfologis).
+    Word,
+    /// Substring persis berulang (`p` >= 3).
+    Exact,
+    /// Satu karakter berulang sangat banyak (`aaaa…`).
+    SingleChar,
+    /// Kepadatan shingel 6-gram rendah.
+    Shingle,
+    /// Jendela kabur 12 karakter muncul berkali-kali.
+    Fuzzy,
+}
+
 /// Deteksi pengulangan n-gram pada teks yang sedang mengalir.
 ///
 /// Algoritma: simpan ekor teks (maksimal `cap` karakter). Setiap potongan baru
@@ -129,9 +150,16 @@ impl LoopDetector {
     }
 
     /// Tambahkan potongan teks; `Some((pola, ulangan))` bila loop terdeteksi.
+    /// Pertahankan API lama: banyak pemanggil hanya butuh "ya/tidak".
     pub fn push(&mut self, text: &str) -> Option<(usize, usize)> {
-        if self.hit.is_some() {
-            return self.hit;
+        self.push_classified(text).map(|(_, p, r)| (p, r))
+    }
+
+    /// Seperti `push`, tetapi menyebut lapis yang memicu.
+    pub fn push_classified(&mut self, text: &str) -> Option<(LoopLayer, usize, usize)> {
+        if let Some(h) = self.hit {
+            // Sudah pernah memicu: lapis tidak disimpan, laporkan Exact netral.
+            return Some((LoopLayer::Exact, h.0, h.1));
         }
         for c in text.chars() {
             self.tail.push(c);
@@ -166,7 +194,7 @@ impl LoopDetector {
             let ratio = count as f64 / window.len() as f64;
             if count >= 5 && ratio >= 0.55 {
                 self.hit = Some((3, count));
-                return self.hit;
+                return Some((LoopLayer::Word, 3, count));
             }
         }
         let n = self.tail.len();
@@ -190,7 +218,11 @@ impl LoopDetector {
                     continue;
                 }
                 self.hit = Some((p, repeats));
-                return self.hit;
+                return Some((
+                    if p == 1 { LoopLayer::SingleChar } else { LoopLayer::Exact },
+                    p,
+                    repeats,
+                ));
             }
         }
         // Pemeriksaan kepadatan ulangan: model 4-bit juga mengulang secara
@@ -215,7 +247,7 @@ impl LoopDetector {
             }
             if total > 0 && (uniq as f64 / total as f64) < 0.40 {
                 self.hit = Some((6, total - uniq));
-                return self.hit;
+                return Some((LoopLayer::Shingle, 6, total - uniq));
             }
         }
         // Pemeriksaan kabur: model 4-bit sering mengulang frasa yang sama
@@ -231,7 +263,7 @@ impl LoopDetector {
             let hits = tail_s.match_indices(&probe).count();
             if hits >= 5 {
                 self.hit = Some((w, hits));
-                return self.hit;
+                return Some((LoopLayer::Fuzzy, w, hits));
             }
         }
         None
@@ -395,6 +427,293 @@ pub fn confidence(json_ok: bool, repaired: bool, looped: bool, attempts: u32, gr
     // Setiap percobaan tambahan menurunkan keyakinan: model "dipaksa" benar.
     score -= 0.07 * attempts.saturating_sub(1) as f32;
     score.clamp(0.0, 1.0)
+}
+
+// ===========================================================================
+// ENSEMBLE LOOP DETECTION — fusi sinyal + penjaga daftar bernomor
+// ===========================================================================
+// `LoopDetector` sudah punya empat lapis (n-gram persis, prefiks kata, kepadatan
+// shingel, jendela kabur). Yang belum ada adalah cara memutuskan **kapan
+// sinyal lemah boleh dipercaya**, dan cara menahan tuduhan palsu pada teks yang
+// memang berulang secara sah.
+//
+// Kasus nyata yang membuat detector lama salah tuduh:
+//   "kotak_1 merah, kotak_2 biru, kotak_3 hijau, ... kotak_10 ungu"
+//   Shingel-nya sangat mirip, prefiks katanya sama ("kot"…), tetapi itu daftar
+//   yang benar. Kalau guardrail memotongnya, pengguna kehilangan separuh
+//   jawaban.
+//
+// Ensemble di bawah menyelesaikan dua hal itu:
+//   1. sinyal lemah butuh DUA konfirmasi berurutan (histeresis), sinyal kuat
+//      (n-gram persis panjang >= 3) langsung memicu;
+//   2. penjaga daftar: bila token yang berulang didominasi angka yang naik
+//      berurutan, sinyal ditahan.
+
+/// Jenis loop yang dikenali.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopKind {
+    /// Pengulangan substring persis, panjang >= 3.
+    Exact,
+    /// Pengulangan bersebelahan pendek (1–2 karakter) yang berulang banyak.
+    CharRun,
+    /// Kepadatan shingel rendah / jendela kabur berulang.
+    Fuzzy,
+    /// Kosakata berhenti bertambah meski teks terus bertambah.
+    Lexical,
+}
+
+impl LoopKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoopKind::Exact => "exact",
+            LoopKind::CharRun => "char_run",
+            LoopKind::Fuzzy => "fuzzy",
+            LoopKind::Lexical => "lexical",
+        }
+    }
+}
+
+/// Putusan ensemble: jenis + kekuatan 0..1.
+#[derive(Debug, Clone, Copy)]
+pub struct LoopVerdict {
+    pub kind: LoopKind,
+    pub strength: f32,
+}
+
+/// Detektor gabungan. Satu instance per generasi.
+#[derive(Debug, Clone)]
+pub struct LoopEnsemble {
+    inner: LoopDetector,
+    /// 20 kata terakhir untuk ukuran kebaruan leksikal.
+    words: Vec<String>,
+    /// Angka apa pun (panjang berapa pun) untuk penjaga daftar bernomor.
+    /// Dipisah dari `words` karena `words` sengaja hanya menyimpan kata >= 3
+    /// karakter; angka daftar justru sering 1–2 digit.
+    nums: Vec<i64>,
+    /// Konfirmasi berturut-turut untuk sinyal lemah.
+    strikes: u8,
+    last_kind: Option<LoopKind>,
+    /// Berapa kali loop sudah dilaporkan (untuk statistik sesi).
+    fired: u32,
+}
+
+impl Default for LoopEnsemble {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LoopEnsemble {
+    pub fn new() -> Self {
+        Self {
+            inner: LoopDetector::default(),
+            words: Vec::with_capacity(32),
+            nums: Vec::with_capacity(16),
+            strikes: 0,
+            last_kind: None,
+            fired: 0,
+        }
+    }
+
+    pub fn fired(&self) -> u32 {
+        self.fired
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+        self.words.clear();
+        self.nums.clear();
+        self.strikes = 0;
+        self.last_kind = None;
+    }
+
+    /// Tambah potongan teks. `Some` hanya untuk putusan yang sudah dikonfirmasi.
+    pub fn push(&mut self, text: &str) -> Option<LoopVerdict> {
+        // ---- sinyal dalam (persis / shingel / kabur)
+        let hit = self.inner.push_classified(text);
+
+        // ---- sinyal leksikal baru
+        for w in text.split(|c: char| !c.is_alphanumeric()) {
+            if w.is_empty() {
+                continue;
+            }
+            if let Ok(n) = w.parse::<i64>() {
+                self.nums.push(n);
+            }
+            if w.chars().count() >= 3 {
+                self.words.push(w.to_lowercase());
+            }
+        }
+        if self.nums.len() > 32 {
+            let drop = self.nums.len() - 32;
+            self.nums.drain(0..drop);
+        }
+        if self.words.len() > 20 {
+            let drop = self.words.len() - 20;
+            self.words.drain(0..drop);
+        }
+        let lexical = if self.words.len() >= 16 {
+            let uniq: std::collections::HashSet<&String> = self.words.iter().collect();
+            let ratio = uniq.len() as f32 / self.words.len() as f32;
+            if ratio < 0.35 && !self.words_increment() {
+                Some(ratio)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // ---- penjaga daftar bernomor (dihitung sekali, dipakai semua sinyal lemah)
+        let enumerated = self.words_increment();
+
+        // ---- klasifikasi kekuatan
+        // Panjang pola 6 dan 12 adalah tanda tangan sinyal shingel/kabur di
+        // `LoopDetector`; pengulangan persis bisa juga 6 karakter, jadi
+        // dibedakan lewat jumlah ulangan: persis butuh 6+ kali berturut-turut.
+        let (kind, strength) = match hit {
+            // Persis: makin panjang polanya, makin pasti.
+            Some((LoopLayer::Exact, p, reps)) if reps >= 6 || p >= 8 => (LoopKind::Exact, 0.95),
+            Some((LoopLayer::Exact, _, _)) => (LoopKind::Exact, 0.90),
+            Some((LoopLayer::SingleChar, _, _)) => (LoopKind::CharRun, 0.85),
+            Some((LoopLayer::Word, _, n)) => (LoopKind::Lexical, 0.70 + (n as f32).min(8.0) * 0.02),
+            Some((LoopLayer::Shingle, _, _)) | Some((LoopLayer::Fuzzy, _, _)) => {
+                (LoopKind::Fuzzy, 0.60)
+            }
+            None => match lexical {
+                Some(r) => (LoopKind::Lexical, 0.85 - r * 0.5),
+                None => (LoopKind::Fuzzy, 0.0),
+            },
+        };
+
+        // Daftar bernomor menekan sinyal lemah, tidak pernah sinyal persis.
+        let (kind, strength) = if enumerated
+            && matches!(kind, LoopKind::Fuzzy | LoopKind::Lexical)
+        {
+            (kind, 0.0)
+        } else {
+            (kind, strength)
+        };
+
+        if strength <= 0.0 {
+            self.strikes = 0;
+            self.last_kind = None;
+            return None;
+        }
+
+        if strength >= 0.85 {
+            self.fired += 1;
+            self.strikes = 0;
+            return Some(LoopVerdict { kind, strength });
+        }
+
+        // Sinyal lemah: butuh dua konfirmasi berturut-turut.
+        if self.last_kind == Some(kind) {
+            self.strikes = self.strikes.saturating_add(1);
+        } else {
+            self.strikes = 1;
+            self.last_kind = Some(kind);
+        }
+        if self.strikes >= 2 {
+            self.fired += 1;
+            self.strikes = 0;
+            return Some(LoopVerdict { kind, strength });
+        }
+        None
+    }
+
+    /// Penjaga daftar bernomor.
+    ///
+    /// Sinyal yang dipakai: **banyak angka BERBEDA** dalam jendela. Daftar
+    /// sah (`kotak_1 … kotak_12`, plus koordinat `x3 y6`) menghasilkan minimal
+    /// empat nilai berbeda; teks loop mengulang satu-dua nilai yang sama.
+    ///
+    /// Pemeriksaan "naik berurutan" saja tidak cukup: pada daftar seperti
+    /// `kotak_3 posisi x3 y6` angka bercampur (3, 3, 6, 4, 4, 8, …) sehingga
+    /// urutan +1 hampir tidak pernah muncul walau teksnya jelas bukan loop.
+    fn words_increment(&self) -> bool {
+        let mut distinct = std::collections::HashSet::new();
+        for n in &self.nums {
+            distinct.insert(*n);
+            if distinct.len() >= 4 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Keyakinan keluaran versi 2 — memakai lebih banyak sinyal daripada
+/// `confidence()` lama, tanpa memanggil model tambahan.
+///
+/// Alasan versi baru: skor lama hanya tahu "JSON sah / tidak". Model kecil
+/// sering menghasilkan JSON yang **sah tetapi isinya kosong** (`{"name":"x",
+/// "arguments":{}}`) — dulu itu mendapat skor tinggi. Sekarang kelengkapan
+/// schema dan terpenuhinya blok pikir ikut menimbang.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConfidenceSignals {
+    pub json_ok: bool,
+    pub repaired: bool,
+    pub looped: bool,
+    pub attempts: u32,
+    pub grammar_on: bool,
+    /// 0..1 — proporsi properti wajib yang terisi.
+    pub schema_fill: f32,
+    /// Stop sequence tercapai (bukan kehabisan token).
+    pub stopped_cleanly: bool,
+    /// Blok pikir memenuhi panjang minimum.
+    pub think_ok: bool,
+    /// Jawaban kosong / hanya spasi.
+    pub empty: bool,
+}
+
+pub fn confidence_v2(s: &ConfidenceSignals) -> f32 {
+    if s.empty {
+        return 0.0;
+    }
+    let mut score: f32 = 0.45;
+    score += if s.json_ok { 0.22 } else { -0.30 };
+    score += (s.schema_fill.clamp(0.0, 1.0) - 0.5) * 0.30;
+    if s.repaired {
+        score -= 0.10;
+    }
+    if s.looped {
+        score -= 0.30;
+    }
+    if s.grammar_on {
+        score += 0.08;
+    }
+    if s.stopped_cleanly {
+        score += 0.05;
+    } else {
+        score -= 0.05;
+    }
+    if s.think_ok {
+        score += 0.04;
+    }
+    score -= 0.07 * s.attempts.saturating_sub(1) as f32;
+    score.clamp(0.0, 1.0)
+}
+
+/// Ambang untuk tiga keputusan UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfidenceBand {
+    /// < 0.45 — jangan eksekusi; tanya pengguna.
+    Ask,
+    /// 0.45–0.75 — eksekusi dengan penanda "perlu diperiksa".
+    Review,
+    /// > 0.75 — eksekusi langsung.
+    Auto,
+}
+
+pub fn confidence_band(score: f32) -> ConfidenceBand {
+    if score < 0.45 {
+        ConfidenceBand::Ask
+    } else if score <= 0.75 {
+        ConfidenceBand::Review
+    } else {
+        ConfidenceBand::Auto
+    }
 }
 
 /// Penjaga stop sequence + token terlarang.
@@ -817,5 +1136,81 @@ mod tests {
         assert!(think_is_sufficient(40, 24));
         assert!(!think_is_sufficient(10, 24));
         assert!(think_is_sufficient(0, 0), "tanpa minimum selalu cukup");
+    }
+
+    // ---------------------------------------------------- ensemble & confidence
+
+    #[test]
+    fn ensemble_catches_obvious_loop() {
+        let mut e = LoopEnsemble::new();
+        let mut hit = None;
+        for _ in 0..12 {
+            if let Some(v) = e.push("saya tidak bisa melakukan itu. ") {
+                hit = Some(v);
+                break;
+            }
+        }
+        let v = hit.expect("pengulangan identik harus tertangkap");
+        assert!(v.strength >= 0.85, "{:?}", v);
+    }
+
+    #[test]
+    fn ensemble_does_not_break_numbered_lists() {
+        let mut e = LoopEnsemble::new();
+        let mut fired = false;
+        for i in 1..=14 {
+            let piece = format!("kotak_{i} posisi x{} y{} warna {}\n", i, i * 2, i);
+            if e.push(&piece).is_some() {
+                fired = true;
+            }
+        }
+        assert!(!fired, "daftar bernomor sah tidak boleh dianggap loop");
+    }
+
+    #[test]
+    fn ensemble_ignores_normal_prose() {
+        let mut e = LoopEnsemble::new();
+        let text = "Buka menu utama, lalu pilih Inspector. Geser slider tinggi sampai \
+                    proporsi terasa pas. Setelah itu simpan dokumen dan periksa hasilnya \
+                    di viewport sebelum mengekspor ke GLB.";
+        assert!(e.push(text).is_none());
+    }
+
+    #[test]
+    fn ensemble_reports_fired_count() {
+        let mut e = LoopEnsemble::new();
+        for _ in 0..10 {
+            e.push("ulang ulang ulang ulang ulang ulang ");
+        }
+        let before = e.fired();
+        assert!(before >= 1);
+        e.reset();
+        assert_eq!(e.fired(), before, "reset tidak boleh mengubah statistik kumulatif");
+        assert!(e.inner.hit.is_none(), "reset harus membersihkan status deteksi");
+    }
+
+    #[test]
+    fn confidence_v2_rewards_filled_schema_and_penalises_empty() {
+        let good = ConfidenceSignals {
+            json_ok: true, schema_fill: 1.0, grammar_on: true,
+            stopped_cleanly: true, ..Default::default()
+        };
+        let weak = ConfidenceSignals {
+            json_ok: true, schema_fill: 0.1, ..Default::default()
+        };
+        assert!(confidence_v2(&good) > confidence_v2(&weak));
+        let empty = ConfidenceSignals { empty: true, json_ok: true, ..Default::default() };
+        assert_eq!(confidence_v2(&empty), 0.0);
+        let looped = ConfidenceSignals { json_ok: true, looped: true, schema_fill: 1.0, ..Default::default() };
+        assert!(confidence_v2(&looped) < confidence_v2(&good));
+    }
+
+    #[test]
+    fn confidence_band_thresholds() {
+        assert_eq!(confidence_band(0.20), ConfidenceBand::Ask);
+        assert_eq!(confidence_band(0.60), ConfidenceBand::Review);
+        assert_eq!(confidence_band(0.90), ConfidenceBand::Auto);
+        assert_eq!(confidence_band(0.45), ConfidenceBand::Review);
+        assert_eq!(confidence_band(0.44), ConfidenceBand::Ask);
     }
 }

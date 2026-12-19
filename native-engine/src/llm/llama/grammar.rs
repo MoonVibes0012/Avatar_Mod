@@ -356,6 +356,355 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+
+// ===========================================================================
+// GBNF BUILDER GENERIK DARI JSON SCHEMA
+// ===========================================================================
+// Versi sebelumnya hanya mengenal satu bentuk tool call (`name` + `arguments`
+// bebas). Itu cukup untuk `scene.create`, tetapi gagal untuk tool yang punya
+// argumen berskema — model 0.1B lalu mengisi `"segments": "tiga"` padahal yang
+// diminta bilangan, dan harness harus memperbaikinya setelah fakta.
+//
+// Di bawah ini pembangun yang menurunkan aturan GBNF langsung dari JSON Schema:
+// required/enum/const/array/objek bersarang/anyOf/oneOf/additionalProperties.
+// Semua keputusan bentuk keluarannya dibuat di sini, bukan di prompt, sehingga
+// model **tidak bisa** menghasilkan bentuk yang salah.
+//
+// Batas yang disengaja (didokumentasikan, bukan disembunyikan):
+//   * `pattern` (regex) tidak diterjemahkan ke GBNF — nilainya diterima sebagai
+//     string bebas. GBNF tidak punya konstruksi regex, dan meniru subset regex
+//     akan menghasilkan aturan yang bisa cocok dengan string kosong (jebakan
+//     `GGML_ASSERT(!stacks.empty())` di llama.cpp).
+//   * `allOf` diperlakukan sebagai anggota pertama (gabungan schema penuh butuh
+//     resolver `$ref`, yang tidak ada di sini).
+//   * Properti required diwajibkan **berurutan sesuai deklarasi**; properti
+//     opsional boleh muncul dalam urutan apa pun. Urutan tetap dipilih karena
+//     model kecil jauh lebih patuh pada bentuk yang deterministik.
+//   * Kedalaman dibatasi 8 dan ukuran 64 KB; melewati itu → `Err`, pemanggil
+//     memakai grammar objek bebas.
+
+use serde_json::Value;
+
+const SCHEMA_MAX_DEPTH: usize = 8;
+const SCHEMA_MAX_BYTES: usize = 62 * 1024;
+
+/// Pembangun state: satu aturan per node, nama unik supaya bersarang aman.
+struct SchemaBuilder {
+    rules: Vec<(String, String)>,
+    next: usize,
+    /// true bila salah satu node butuh `additionalProperties` terbuka.
+    open_object: bool,
+}
+
+impl SchemaBuilder {
+    fn new() -> Self {
+        Self { rules: Vec::new(), next: 0, open_object: false }
+    }
+
+    fn fresh(&mut self, hint: &str) -> String {
+        self.next += 1;
+        let clean: String = hint
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let name = format!("r{}_{}", self.next, clean.trim_matches('_'));
+        name.trim_end_matches('_').to_string()
+    }
+
+    fn push(&mut self, name: &str, rhs: String) {
+        self.rules.push((name.to_string(), rhs));
+    }
+
+    /// Nama aturan untuk satu nilai schema. Mengembalikan nama aturan yang
+    /// sudah didaftarkan (atau `s_str` untuk kasus yang tidak perlu aturan baru).
+    fn value(&mut self, v: &Value, depth: usize, hint: &str) -> Result<String, String> {
+        if depth > SCHEMA_MAX_DEPTH {
+            return Err(format!("schema terlalu dalam (>{} tingkat)", SCHEMA_MAX_DEPTH));
+        }
+        // `anyOf` / `oneOf` — alternasi. Ini yang membuat tool dengan dua
+        // bentuk argumen (mis. `{"box":{...}}` atau `{"sphere":{...}}`) tetap
+        // valid tanpa dua grammar berbeda.
+        for key in ["anyOf", "oneOf"] {
+            if let Some(Value::Array(items)) = v.get(key) {
+                if !items.is_empty() {
+                    let mut alts = Vec::new();
+                    for (i, item) in items.iter().enumerate() {
+                        alts.push(self.value(item, depth + 1, &format!("{}_alt{}", hint, i))?);
+                    }
+                    let name = self.fresh(&format!("{}_any", hint));
+                    self.push(&name, alts.join(" | "));
+                    return Ok(name);
+                }
+            }
+        }
+        if let Some(Value::Array(items)) = v.get("allOf") {
+            if let Some(first) = items.first() {
+                return self.value(first, depth + 1, hint);
+            }
+        }
+        // `enum` dan `const` mengunci nilai secara literal.
+        if let Some(Value::Array(vals)) = v.get("enum") {
+            let mut lits: Vec<String> = Vec::new();
+            for val in vals {
+                match val {
+                    Value::String(s) => lits.push(q(s)),
+                    Value::Number(n) => lits.push(gbnf_literal(&n.to_string())),
+                    Value::Bool(b) => lits.push(gbnf_literal(if *b { "true" } else { "false" })),
+                    Value::Null => lits.push("null".to_string()),
+                    _ => {}
+                }
+            }
+            lits.dedup();
+            if lits.is_empty() {
+                return Ok("s_value".to_string());
+            }
+            let name = self.fresh(&format!("{}_enum", hint));
+            self.push(&name, lits.join(" | "));
+            return Ok(name);
+        }
+        if let Some(c) = v.get("const") {
+            let lit = match c {
+                Value::String(s) => q(s),
+                Value::Number(n) => gbnf_literal(&n.to_string()),
+                Value::Bool(b) => gbnf_literal(if *b { "true" } else { "false" }),
+                _ => "null".to_string(),
+            };
+            let name = self.fresh(&format!("{}_const", hint));
+            self.push(&name, lit);
+            return Ok(name);
+        }
+
+        let ty = schema_type(v);
+        match ty.as_str() {
+            "object" => self.object(v, depth, hint),
+            "array" => self.array(v, depth, hint),
+            "integer" => Ok("s_int".to_string()),
+            "number" => Ok("s_num".to_string()),
+            "boolean" => Ok("s_bool".to_string()),
+            "null" => Ok("s_null".to_string()),
+            "string" => {
+                // Batas panjang diterjemahkan menjadi repetisi tetap: ini satu-
+                // satunya kendala string yang bisa dijamin GBNF.
+                if let Some(max) = v.get("maxLength").and_then(|x| x.as_u64()) {
+                    let cap = max.min(64) as usize;
+                    let name = self.fresh(&format!("{}_strmax{}", hint, cap));
+                    self.push(
+                        &name,
+                        format!("s_strchar{{0,{}}}", cap.min(48)),
+                    );
+                    return Ok(name);
+                }
+                Ok("s_str".to_string())
+            }
+            // Tipe tak dikenal / tidak ditulis: nilai JSON apa pun boleh.
+            _ => Ok("s_value".to_string()),
+        }
+    }
+
+    fn object(&mut self, v: &Value, depth: usize, hint: &str) -> Result<String, String> {
+        let props = v.get("properties").and_then(|p| p.as_object());
+        let required: Vec<String> = v
+            .get("required")
+            .and_then(|r| r.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+
+        let name = self.fresh(&format!("{}_obj", hint));
+        let (props, _) = match props {
+            Some(p) if !p.is_empty() => (p.clone(), ()),
+            _ => {
+                // Objek tanpa properti: pakai bentuk bebas (argumen kosong sah).
+                self.push(&name, "\"{}\" s_ws".to_string());
+                return Ok(name);
+            }
+        };
+
+        // Aturan per properti: `"key" ws ":" ws <nilai>`.
+        let mut req_parts: Vec<String> = Vec::new();
+        let mut opt_parts: Vec<String> = Vec::new();
+        for (key, sub) in props.iter() {
+            let val_rule = self.value(sub, depth + 1, key)?;
+            let key_rule = self.fresh(&format!("{}_k", key));
+            self.push(&key_rule, format!("{} s_ws \":\" s_ws {}", q(key), val_rule));
+            if required.iter().any(|r| r == key) {
+                req_parts.push(key_rule);
+            } else {
+                opt_parts.push(key_rule);
+            }
+        }
+
+        // Urutan: required (berurutan) lalu opsional (bebas, boleh nol).
+        //
+        // Bentuk rantai opsional ditulis `rule ::= | "," ws (alts) rule` —
+        // alternatif kosong di KIRI, persis pola `ws ::= | " "` milik
+        // json.gbnf resmi. Itu penting: repetisi `*`/`+` pada aturan yang bisa
+        // cocok kosong membuat llama.cpp abort lewat GGML_ASSERT, bukan error.
+        let mut body = String::from("\"{\" s_ws");
+        if !req_parts.is_empty() {
+            body.push(' ');
+            body.push_str(&req_parts[0]);
+            for r in req_parts.iter().skip(1) {
+                body.push_str(&format!(" \",\" s_ws {}", r));
+            }
+        }
+        if !opt_parts.is_empty() {
+            let alts = opt_parts.join(" | ");
+            let opt_rule = self.fresh(&format!("{}_opt", hint));
+            self.push(&opt_rule, format!("| \",\" s_ws ( {} ) {}", alts, opt_rule));
+            if req_parts.is_empty() {
+                // Tanpa required, pasangan pertama tidak didahului koma.
+                let first = self.fresh(&format!("{}_optfirst", hint));
+                self.push(&first, format!("| ( {} ) {}", alts, opt_rule));
+                body.push_str(&format!(" {}", first));
+            } else {
+                body.push_str(&format!(" {}", opt_rule));
+            }
+        }
+        // additionalProperties: true → izinkan pasangan tak dikenal di akhir.
+        let extra_open = match v.get("additionalProperties") {
+            Some(Value::Bool(true)) => true,
+            Some(Value::Object(_)) => true,
+            None => false, // default JSON Schema = true, tapi tool call lebih baik tertutup
+            _ => false,
+        };
+        if extra_open {
+            self.open_object = true;
+            let extra = self.fresh(&format!("{}_extra", hint));
+            self.push(&extra, format!("\",\" s_ws s_str s_ws \":\" s_ws s_value {}", extra));
+            body.push_str(&format!("{} ", extra));
+        }
+        body.push_str(" \"}\" s_ws");
+        self.push(&name, body);
+        Ok(name)
+    }
+
+    fn array(&mut self, v: &Value, depth: usize, hint: &str) -> Result<String, String> {
+        let item = v.get("items").cloned().unwrap_or(Value::Null);
+        let item_rule = if item.is_null() {
+            "s_value".to_string()
+        } else {
+            self.value(&item, depth + 1, &format!("{}_item", hint))?
+        };
+        let name = self.fresh(&format!("{}_arr", hint));
+        // Bentuk rekursif menghindari `*` pada aturan yang bisa kosong.
+        let tail = self.fresh(&format!("{}_arrtail", hint));
+        self.push(&tail, format!("\",\" s_ws {} {}", item_rule, tail));
+        self.push(
+            &name,
+            format!("\"[\" s_ws ( {} {} )? \"]\" s_ws", item_rule, tail),
+        );
+        Ok(name)
+    }
+}
+
+/// `q("name")` → `"name"` sebagai literal GBNF (kutip sudah di-escape).
+fn q(s: &str) -> String {
+    format!("\"{}\"", gbnf_literal(s))
+}
+
+fn schema_type(v: &Value) -> String {
+    match v.get("type") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str())
+            .find(|s| *s != "null")
+            .unwrap_or("string")
+            .to_string(),
+        _ => {
+            // Tipe tidak ditulis: simpulkan dari kata kunci yang ada.
+            if v.get("properties").is_some() {
+                "object".into()
+            } else if v.get("items").is_some() {
+                "array".into()
+            } else {
+                "string".into()
+            }
+        }
+    }
+}
+
+/// Aturan dasar bersama. Sengaja memakai prefix `s_` supaya tidak bentrok
+/// dengan nama aturan dari `json_object_grammar()`.
+fn shared_rules() -> &'static str {
+    r#"# Nilai bebas (dipakai additionalProperties): skalar. Objek/array tak dikenal
+# sengaja tidak diizinkan — bentuknya tidak diketahui, dan aturan rekursif
+# tanpa batas membuat llama.cpp berhenti dengan asersi, bukan error.
+s_value ::= s_str | s_num | s_int | ("true" | "false" | "null") s_ws
+s_num ::= ("-"? ("0" | [1-9][0-9]{0,15})) ("." [0-9]{1,15})? ([eE] [-+]? [0-9][0-9]{0,3})? s_ws
+s_int ::= "-"? ("0" | [1-9][0-9]{0,15}) s_ws
+s_bool ::= ("true" | "false") s_ws
+s_null ::= "null" s_ws
+s_str ::= "\"" s_strchar* "\"" s_ws
+s_strchar ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+s_ws ::= | " " | "\n" [ \t]{0,20}"#
+}
+
+/// Bangun GBNF dari JSON Schema (string JSON). `Err` berisi alasan yang bisa
+/// ditampilkan ke UI — pemanggil lalu memakai `json_object_grammar()`.
+pub fn grammar_from_schema(schema_json: &str) -> Result<String, String> {
+    let v: Value = serde_json::from_str(schema_json)
+        .map_err(|e| format!("schema bukan JSON sah: {}", e))?;
+    let mut b = SchemaBuilder::new();
+    let root = b.value(&v, 0, "root")?;
+    let mut out = String::new();
+    out.push_str(&format!("root ::= {}\n", root));
+    for (name, rhs) in &b.rules {
+        out.push_str(&format!("{} ::= {}\n", name, rhs));
+    }
+    out.push_str(shared_rules());
+    out.push('\n');
+    if out.len() > SCHEMA_MAX_BYTES {
+        return Err(format!("grammar > {} KB", SCHEMA_MAX_BYTES / 1024));
+    }
+    validate(&out)?;
+    Ok(out)
+}
+
+/// Tool call dengan argumen berskema: `{"name": <enum>, "arguments": <schema>}`.
+///
+/// Berbeda dari `tool_call_grammar`, `arguments` tidak lagi bebas — ia mengikuti
+/// schema yang diberikan, sehingga `segments` tidak bisa diisi string.
+pub fn tool_call_grammar_for_schema(
+    tool_names: &[&str],
+    args_schema_json: &str,
+) -> Result<String, String> {
+    let base = grammar_from_schema(args_schema_json)?;
+    let names: Vec<String> = tool_names
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+        .map(q)
+        .collect();
+    let name_rule = if names.is_empty() { "s_str".to_string() } else { names.join(" | ") };
+    // Ganti `root ::= X` menjadi `root ::= {...}` dengan argumen = X.
+    let first_line = base.lines().next().unwrap_or("root ::= s_value");
+    let args_rule = first_line.trim_start_matches("root ::= ").to_string();
+    let rest: String = base
+        .lines()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let out = format!(
+        "root ::= \"{{\" s_ws \"\\\"name\\\"\" s_ws \":\" s_ws ( {} ) s_ws \",\" s_ws \"\\\"arguments\\\"\" s_ws \":\" s_ws {} s_ws \"}}\" s_ws\n{}",
+        name_rule, args_rule, rest
+    );
+    validate(&out)?;
+    Ok(out)
+}
+
+/// Kunci cache untuk pasangan (nama tool, schema) — dipakai agar grammar
+/// berskema ikut ter-cache seperti grammar tool biasa.
+pub fn schema_key_with_body(tool_names: &[&str], schema_json: &str) -> u64 {
+    let base = schema_key(tool_names);
+    let mut h = base;
+    for b in schema_json.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,6 +831,109 @@ mod tests {
         let got = extract_json(text).expect("harus menemukan objek");
         assert!(got.ends_with("}}"));
         assert!(got.contains("a\\\"b"));
+    }
+
+    // ------------------------------------------------- schema -> GBNF
+
+    #[test]
+    fn schema_object_with_required_and_optional() {
+        let schema = r#"{"type":"object","properties":{
+            "name":{"type":"string"},
+            "count":{"type":"integer"},
+            "color":{"enum":["red","green","blue"]}
+        },"required":["name"]}"#;
+        let g = grammar_from_schema(schema).expect("harus terbangun");
+        validate(&g).expect("grammar harus valid");
+        assert!(g.contains("root ::="));
+        assert!(g.contains("\"name\""), "nama properti wajib muncul sebagai literal");
+        assert!(g.contains("\"red\""), "enum harus jadi literal");
+        assert!(g.contains("s_int"), "integer memakai aturan s_int");
+    }
+
+    #[test]
+    fn schema_nested_object_and_array() {
+        let schema = r#"{"type":"object","properties":{
+            "scene":{"type":"object","properties":{
+                "boxes":{"type":"array","items":{"type":"object","properties":{
+                    "size":{"type":"number"}
+                },"required":["size"]}}
+            },"required":["boxes"]}
+        },"required":["scene"]}"#;
+        let g = grammar_from_schema(schema).expect("nested harus terbangun");
+        validate(&g).expect("grammar nested harus valid");
+        assert!(g.contains("\"scene\""), "kunci tingkat atas");
+        assert!(g.contains("\"boxes\""), "kunci bersarang");
+        assert!(g.contains("\"size\""), "kunci dua tingkat");
+        assert!(g.len() < 64 * 1024);
+    }
+
+    #[test]
+    fn schema_anyof_becomes_alternation() {
+        let schema = r#"{"anyOf":[{"type":"string"},{"type":"integer"}]}"#;
+        let g = grammar_from_schema(schema).expect("anyOf");
+        assert!(validate(&g).is_ok());
+        // Alternasi boleh berada di aturan turunan; yang penting ada `|`.
+        assert!(g.lines().any(|l| l.contains(" | ")), "anyOf harus jadi alternasi:\n{}", g);
+    }
+
+    #[test]
+    fn schema_additional_properties_open_object() {
+        let schema = r#"{"type":"object","properties":{"a":{"type":"string"}},
+                         "additionalProperties":true}"#;
+        let g = grammar_from_schema(schema).expect("open object");
+        validate(&g).expect("valid");
+        assert!(g.contains("s_str s_ws \":\" s_ws s_value"), "pasangan bebas harus diizinkan");
+    }
+
+    #[test]
+    fn schema_bool_null_const() {
+        let schema = r#"{"type":"object","properties":{
+            "on":{"type":"boolean"},"none":{"type":"null"},
+            "mode":{"const":"fast"}},"required":["on","none","mode"]}"#;
+        let g = grammar_from_schema(schema).expect("bool/null/const");
+        validate(&g).expect("valid");
+        assert!(g.contains("\"fast\""));
+    }
+
+    #[test]
+    fn schema_invalid_json_is_err_not_panic() {
+        let e = grammar_from_schema("{not json").unwrap_err();
+        assert!(e.contains("JSON"), "{}", e);
+        let e2 = grammar_from_schema("[").unwrap_err();
+        assert!(!e2.is_empty());
+    }
+
+    #[test]
+    fn schema_too_deep_is_bounded() {
+        // Objek bersarang 20 tingkat harus ditolak, bukan membuat stack meluap.
+        let mut s = String::from(r#"{"type":"object","properties":{"c":"#);
+        for _ in 0..20 { s.push_str(r#"{"type":"object","properties":{"c":"#); }
+        s.push_str(r#"{"type":"string"}"#);
+        for _ in 0..21 { s.push_str("}}"); }
+        let e = grammar_from_schema(&s).unwrap_err();
+        assert!(e.contains("dalam"), "{}", e);
+    }
+
+    #[test]
+    fn tool_call_with_schema_locks_arguments() {
+        let schema = r#"{"type":"object","properties":{"text":{"type":"string"}},
+                         "required":["text"]}"#;
+        let g = tool_call_grammar_for_schema(&["chat.say", "scene.create"], schema)
+            .expect("wrapper");
+        validate(&g).expect("valid");
+        assert!(g.contains("\"chat.say\""));
+        assert!(g.contains(r#"\"arguments\""#), "literal arguments harus ada");
+        assert!(g.contains("\"text\""), "argumen wajib ikut schema");
+        // args_rule tidak boleh menyisakan `root ::=` kedua
+        assert_eq!(g.matches("root ::=").count(), 1);
+    }
+
+    #[test]
+    fn schema_key_with_body_separates_schemas() {
+        let a = schema_key_with_body(&["x"], r#"{"type":"string"}"#);
+        let b = schema_key_with_body(&["x"], r#"{"type":"integer"}"#);
+        assert_ne!(a, b);
+        assert_eq!(a, schema_key_with_body(&["x"], r#"{"type":"string"}"#));
     }
 
     #[test]

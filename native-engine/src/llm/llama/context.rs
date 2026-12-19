@@ -203,6 +203,139 @@ impl ModelInfo {
     }
 }
 
+// ===========================================================================
+// CONTEXT PLAN — keputusan sebelum menyentuh llama.cpp
+// ===========================================================================
+// Memuat model adalah operasi yang tidak bisa dibatalkan: kalau n_ctx terlalu
+// besar untuk RAM, proses dibunuh Android sebelum ada kesempatan menampilkan
+// error. Karena itu semua koreksi dilakukan **sebelum** `load`, dari metadata
+// yang sudah dibaca (tanpa bobot), dan hasilnya bisa ditampilkan sebagai
+// ringkasan "apa yang akan dijalankan".
+
+/// Rencana konteks hasil koreksi.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextPlan {
+    pub n_ctx: u32,
+    pub n_batch: u32,
+    pub n_ubatch: u32,
+    pub threads: u32,
+    pub threads_batch: u32,
+    /// Perkiraan KV cache (byte) untuk konfigurasi yang dipilih.
+    pub kv_bytes: u64,
+    /// Konteks yang diminta melebihi jendela latih model.
+    pub beyond_train: bool,
+    /// Penyesuaian & peringatan, siap ditampilkan.
+    pub notes: Vec<String>,
+}
+
+impl ContextPlan {
+    pub fn json(&self) -> String {
+        format!(
+            "{{\"n_ctx\":{},\"n_batch\":{},\"n_ubatch\":{},\"threads\":{},\"threads_batch\":{},\"kv_mb\":{:.1},\"beyond_train\":{},\"notes\":{}}}",
+            self.n_ctx,
+            self.n_batch,
+            self.n_ubatch,
+            self.threads,
+            self.threads_batch,
+            self.kv_bytes as f64 / 1048576.0,
+            self.beyond_train,
+            serde_json::to_string(&self.notes).unwrap_or_else(|_| "[]".into())
+        )
+    }
+}
+
+/// Susun rencana konteks dari metadata model + preferensi UI.
+///
+/// Aturan yang dipakai (semua berasal dari pengukuran, bukan tebakan):
+///  * `n_ctx` tidak melebihi jendela latih kecuali pengguna memaksa; melewati
+///    itu tanpa RoPE scaling membuat model menghasilkan pengulangan.
+///  * `n_ubatch` diturunkan saat RAM sempit — puncak memori prefill datang dari
+///    ubatch, bukan dari n_ctx.
+///  * Thread mengikuti inti besar: pada big.LITTLE 8 inti, memakai 8 thread
+///    lebih lambat daripada 4 karena little core menahan barrier.
+pub fn plan_context(
+    info: &ModelInfo,
+    cfg: RuntimeConfig,
+    free_ram_mb: u32,
+    cores: u32,
+) -> ContextPlan {
+    let mut notes: Vec<String> = Vec::new();
+
+    let train = if info.n_ctx_train == 0 { 4096 } else { info.n_ctx_train };
+    let mut n_ctx = cfg.n_ctx.max(256);
+    let beyond_train = n_ctx > train;
+    if beyond_train {
+        notes.push(format!(
+            "n_ctx {} melebihi jendela latih {}; aktifkan RoPE/YaRN scaling atau turunkan konteks",
+            n_ctx, train
+        ));
+    }
+
+    // ---- batch: ubatch yang lebih kecil menurunkan puncak RAM prefill.
+    let n_batch = n_ctx.clamp(64, 512).min(cfg.n_batch.max(64));
+    let mut n_ubatch = cfg.n_ubatch.min(n_batch).max(32);
+    if free_ram_mb > 0 && free_ram_mb < 600 && n_ubatch > 64 {
+        n_ubatch = 64;
+        notes.push("RAM bebas <600 MB → n_ubatch 64 (puncak prefill turun)".into());
+    }
+
+    // ---- thread: inti besar saja.
+    let cores = if cores == 0 { 4 } else { cores };
+    let big = if cores >= 8 { cores / 2 } else { cores };
+    let threads = cfg.n_threads.clamp(1, 12).min(big).max(1);
+    if threads < cfg.n_threads {
+        notes.push(format!(
+            "thread {} → {} (inti besar saja; little core menambah sinkronisasi)",
+            cfg.n_threads, threads
+        ));
+    }
+
+    // ---- KV cache: perkiraan sebelum alokasi sungguhan.
+    let head_dim = 128u32;
+    let kv_heads = (info.n_embd / head_dim).clamp(1, 16);
+    let kv = crate::llm::llama::metrics::kv_cache_bytes(
+        n_ctx,
+        info.n_layer.max(1),
+        kv_heads,
+        head_dim,
+        cfg.kv_v.as_str(),
+    );
+
+    // ---- kombinasi tidak sah.
+    if let Err(e) = validate_kv(&RuntimeConfig { n_ctx, ..cfg }) {
+        // Kombinasi KV tidak sah (mis. V terkuantisasi tanpa flash attention).
+        // Konteks tidak diubah — yang dilaporkan adalah alasannya, dan
+        // pemanggil memutuskan sendiri (lihat `validate_kv` untuk aturannya).
+        notes.push(e);
+    }
+
+    // ---- RAM: tolak lebih awal, jangan biarkan Android membunuh proses.
+    if free_ram_mb > 0 {
+        let need_mb = kv / 1048576 + info.bytes / 1048576;
+        if need_mb > free_ram_mb as u64 {
+            let scaled = (free_ram_mb.saturating_sub(info.bytes as u32 / 1048576 + 64)).max(256);
+            notes.push(format!(
+                "perkiraan {} MB > RAM bebas {} MB → n_ctx diturunkan ke {}",
+                need_mb,
+                free_ram_mb,
+                (train.min(scaled) / 256) * 256
+            ));
+            n_ctx = ((train.min(scaled) / 256) * 256).max(256);
+        }
+    }
+
+    ContextPlan {
+        n_ctx,
+        n_batch: n_batch.min(n_ctx),
+        n_ubatch: n_ubatch.min(n_batch.min(n_ctx).max(32)),
+        threads,
+        threads_batch: threads,
+        kv_bytes: kv,
+        beyond_train,
+        notes,
+    }
+}
+
 /// Bagian-bagian GGUF multi-part.
 ///
 /// llama.cpp bisa memuat file `model-00001-of-00003.gguf` dan mencari sibling

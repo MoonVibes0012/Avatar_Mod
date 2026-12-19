@@ -148,6 +148,269 @@ pub fn kv_cache_bytes(
     (elems * per_elem) as u64
 }
 
+// ===========================================================================
+// BOTTLENECK DIAGNOSIS — mengubah angka menjadi tindakan
+// ===========================================================================
+// Profil yang hanya berisi angka tidak menolong siapa pun: "tg 17 tok/s, pp 68
+// tok/s" tidak memberi tahu apakah yang salah sampling, memori, atau thread.
+// Fungsi di bawah menerjemahkan pola angka menjadi temuan bernama + saran yang
+// bisa langsung dieksekusi, tanpa perlu membaca log.
+
+/// Tingkat keparahan temuan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Info,
+    Warn,
+    Critical,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Warn => "warn",
+            Severity::Critical => "critical",
+        }
+    }
+}
+
+/// Satu temuan diagnosa.
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub code: &'static str,
+    pub severity: Severity,
+    pub message: String,
+    /// Saran konkret; `None` berarti temuan informasi.
+    pub action: Option<String>,
+}
+
+impl Finding {
+    pub fn json(&self) -> String {
+        format!(
+            "{{\"code\":\"{}\",\"severity\":\"{}\",\"message\":{},\"action\":{}}}",
+            self.code,
+            self.severity.as_str(),
+            serde_json::to_string(&self.message).unwrap_or_else(|_| "\"\"".into()),
+            match &self.action {
+                Some(a) => serde_json::to_string(a).unwrap_or_else(|_| "null".into()),
+                None => "null".to_string(),
+            }
+        )
+    }
+}
+
+/// Masukan diagnosa. Semua opsional supaya bisa dipanggil bertahap dari UI.
+#[derive(Debug, Clone, Default)]
+pub struct DiagInput {
+    pub metrics: Option<Metrics>,
+    pub load_ms: u64,
+    pub rss_bytes: u64,
+    /// Anggaran RAM yang dijanjikan ke pengguna (MB); 0 = tidak diketahui.
+    pub budget_mb: u32,
+    pub flash_attn: bool,
+    pub kv_quant: String,
+    /// Jumlah thread yang dipakai vs inti fisik.
+    pub threads: u32,
+    pub cores: u32,
+    pub n_ctx: u32,
+}
+
+/// Rasio pp/tg di bawah ini menandakan waktu habis di jalur sampel, bukan di
+/// matmul. Di ponsel, model 1.5B Q4_K_M yang wajar berada di rasio ~4
+/// (pp 68 / tg 17); rasio mendekati 1 berarti decode hampir selama prefill —
+/// itu tanda sampler/grammar, bukan komputasi.
+const PP_TG_HEALTHY: f32 = 2.0;
+/// Di atas ini, decode dianggap lambat untuk perangkat apa pun.
+const TG_CRITICAL: f32 = 4.0;
+
+/// Hasilkan temuan terurut (paling parah dulu).
+pub fn diagnose(d: &DiagInput) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::new();
+
+    if let Some(m) = d.metrics {
+        let pp = m.prompt_tps();
+        let tg = m.gen_tps();
+
+        // 1. Decode jauh lebih lambat dari prefill → curigai jalur sampling /
+        //    grammar, bukan komputasi.
+        if pp > 1.0 && tg > 0.0 && pp / tg < PP_TG_HEALTHY {
+            out.push(Finding {
+                code: "TG_PP_GAP",
+                severity: Severity::Warn,
+                message: format!(
+                    "prefill {:.0} tok/s hanya {:.1}× decode {:.1} tok/s; waktu habis di jalur sampel",
+                    pp,
+                    pp / tg,
+                    tg
+                ),
+                action: Some(
+                    "matikan grammar yang tidak perlu, atau turunkan effort satu tingkat".into(),
+                ),
+            });
+        }
+
+        // 2. Decode sangat lambat → perangkat/thread/kuantisasi.
+        if tg > 0.0 && tg < TG_CRITICAL {
+            out.push(Finding {
+                code: "TG_SLOW",
+                severity: Severity::Critical,
+                message: format!("decode {:.1} tok/s terlalu lambat untuk chat", tg),
+                action: Some(if d.threads > 0 && d.threads < d.cores.min(4) {
+                    "naikkan jumlah thread mendekati jumlah inti besar".into()
+                } else if d.kv_quant.to_ascii_lowercase().contains("f16") {
+                    "aktifkan flash attention + KV Q8_0".into()
+                } else {
+                    "pakai model lebih kecil atau kuantisasi lebih rendah".into()
+                }),
+            });
+        }
+
+        // 3. Prefill lambat → n_batch/n_ubatch atau RAM.
+        if pp > 0.0 && pp < 10.0 {
+            out.push(Finding {
+                code: "PP_SLOW",
+                severity: Severity::Warn,
+                message: format!("prefill {:.1} tok/s; prompt panjang akan terasa macet", pp),
+                action: Some("naikkan n_batch ke 512 dan n_ubatch ke 128".into()),
+            });
+        }
+    }
+
+    // 4. Pemuatan lambat → berarti bobot tidak di mmap atau storage lambat.
+    if d.load_ms > 4000 {
+        out.push(Finding {
+            code: "LOAD_SLOW",
+            severity: Severity::Warn,
+            message: format!("muat model {} ms", d.load_ms),
+            action: Some("pastikan use_mmap aktif; model hangat akan dipakai ulang".into()),
+        });
+    }
+
+    // 5. RAM melewati janji anggaran → risiko OOM di latar belakang.
+    if d.budget_mb > 0 {
+        let budget = d.budget_mb as u64 * 1024 * 1024;
+        if d.rss_bytes > budget {
+            let over = (d.rss_bytes.saturating_sub(budget)) / (1024 * 1024);
+            out.push(Finding {
+                code: "RAM_OVER_BUDGET",
+                severity: if over > (budget / (1024 * 1024)) / 5 { Severity::Critical } else { Severity::Warn },
+                message: format!("RSS {} MB melewati anggaran {} MB (+{} MB)", d.rss_bytes / 1048576, d.budget_mb, over),
+                action: Some("turunkan n_ctx atau kuantisasi KV; jangan naikkan GPU layer".into()),
+            });
+        }
+    }
+
+    // 6. Konfigurasi yang saling bertentangan.
+    if !d.flash_attn && d.kv_quant.to_ascii_lowercase().contains('v') {
+        out.push(Finding {
+            code: "KV_FA_CONFLICT",
+            severity: Severity::Critical,
+            message: "KV V terkuantisasi tanpa flash attention".into(),
+            action: Some("aktifkan flash attention atau set KV V ke FP16".into()),
+        });
+    }
+
+    // 7. Thread berlebih di perangkat big.LITTLE.
+    if d.threads > 0 && d.cores > 0 && d.threads > d.cores {
+        out.push(Finding {
+            code: "THREAD_OVERSUBSCRIBED",
+            severity: Severity::Warn,
+            message: format!("{} thread untuk {} inti", d.threads, d.cores),
+            action: Some("pakai jumlah inti besar saja; little core menambah sinkronisasi".into()),
+        });
+    }
+
+    // 8. Konteks sangat besar untuk model kecil.
+    if d.n_ctx >= 8192 {
+        out.push(Finding {
+            code: "CTX_LARGE",
+            severity: Severity::Info,
+            message: format!("n_ctx {} menambah KV cache linear", d.n_ctx),
+            action: Some("turunkan ke 4096 kecuali percakapan memang panjang".into()),
+        });
+    }
+
+    // Urutkan: Critical → Warn → Info, stabil.
+    out.sort_by_key(|f| match f.severity {
+        Severity::Critical => 0,
+        Severity::Warn => 1,
+        Severity::Info => 2,
+    });
+    out
+}
+
+/// JSON siap konsumsi `ai_models_ui.js`.
+pub fn diagnose_json(d: &DiagInput) -> String {
+    let findings: Vec<String> = diagnose(d).iter().map(|f| f.json()).collect();
+    format!("{{\"findings\":[{}]}}", findings.join(","))
+}
+
+/// Histogram latensi per token dengan bucket tetap (tanpa alokasi per sampel).
+#[derive(Debug, Clone)]
+pub struct LatencyHistogram {
+    /// Batas atas tiap bucket dalam milidetik.
+    bounds: [f32; 8],
+    counts: [u32; 9],
+    total: u32,
+}
+
+impl Default for LatencyHistogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LatencyHistogram {
+    pub fn new() -> Self {
+        Self {
+            bounds: [8.0, 16.0, 24.0, 32.0, 50.0, 80.0, 120.0, 200.0],
+            counts: [0; 9],
+            total: 0,
+        }
+    }
+
+    pub fn push(&mut self, ms: f32) {
+        self.total = self.total.saturating_add(1);
+        for (i, b) in self.bounds.iter().enumerate() {
+            if ms <= *b {
+                self.counts[i] = self.counts[i].saturating_add(1);
+                return;
+            }
+        }
+        self.counts[8] = self.counts[8].saturating_add(1);
+    }
+
+    pub fn total(&self) -> u32 {
+        self.total
+    }
+
+    /// Perkiraan kuantil dari distribusi bucket (batas atas bucket terpilih).
+    pub fn quantile(&self, q: f32) -> f32 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        let target = ((q.clamp(0.0, 1.0) * self.total as f32).ceil() as u32).max(1);
+        let mut acc = 0u32;
+        for i in 0..self.counts.len() {
+            acc += self.counts[i];
+            if acc >= target {
+                return if i < self.bounds.len() { self.bounds[i] } else { 400.0 };
+            }
+        }
+        *self.bounds.last().unwrap_or(&200.0)
+    }
+
+    pub fn json(&self) -> String {
+        format!(
+            "{{\"total\":{},\"p50\":{:.2},\"p95\":{:.2},\"p99\":{:.2}}}",
+            self.total,
+            self.quantile(0.50),
+            self.quantile(0.95),
+            self.quantile(0.99)
+        )
+    }
+}
+
 /// Satu baris profil untuk `docs/llama_perf_profile.json`.
 #[derive(Debug, Clone, Default)]
 pub struct Profile {
@@ -353,5 +616,96 @@ mod tests {
         assert!(j.contains("\"gen_tps\":0.7"), "{}", j);
         assert!(j.contains("\"load_ms\":2200"));
         assert!(!j.contains("NaN"));
+    }
+
+    // ------------------------------------------------- diagnose & histogram
+
+    #[test]
+    fn diagnose_flags_slow_decode_and_gives_action() {
+        let m = Metrics::new(512, 64, 7_500_000, 3_700_000); // pp ~68, tg ~17
+        let d = DiagInput {
+            metrics: Some(m),
+            threads: 4,
+            cores: 8,
+            kv_quant: "q8_0".into(),
+            ..Default::default()
+        };
+        let f = diagnose(&d);
+        assert!(f.iter().all(|x| !x.message.is_empty()));
+        // 17 tok/s masih di atas ambang kritis, jadi tidak boleh Critical.
+        assert!(!f.iter().any(|x| x.code == "TG_SLOW"), "{:?}", f.iter().map(|x| x.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn diagnose_detects_sampling_bound_decode() {
+        // pp 68 vs tg 71: decode hampir selama prefill → jalur sampel.
+        let m = Metrics::new(512, 64, 7_500_000, 900_000);
+        let d = DiagInput { metrics: Some(m), ..Default::default() };
+        let f = diagnose(&d);
+        assert!(f.iter().any(|x| x.code == "TG_PP_GAP"), "{:?}", f.iter().map(|x| x.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn diagnose_ram_over_budget_is_reported() {
+        let d = DiagInput {
+            rss_bytes: 900 * 1024 * 1024,
+            budget_mb: 600,
+            ..Default::default()
+        };
+        let f = diagnose(&d);
+        let hit = f.iter().find(|x| x.code == "RAM_OVER_BUDGET").expect("harus terdeteksi");
+        assert!(hit.action.is_some());
+    }
+
+    #[test]
+    fn diagnose_kv_conflict_is_critical_and_first() {
+        let d = DiagInput {
+            flash_attn: false,
+            kv_quant: "v=q4_0".into(),
+            ..Default::default()
+        };
+        let f = diagnose(&d);
+        assert_eq!(f[0].code, "KV_FA_CONFLICT");
+        assert_eq!(f[0].severity, Severity::Critical);
+    }
+
+    #[test]
+    fn diagnose_is_quiet_on_a_healthy_profile() {
+        // Angka realistis ponsel: pp 102 tok/s, tg 20 tok/s (rasio ~5).
+        let m = Metrics::new(512, 64, 5_000_000, 3_200_000);
+        let d = DiagInput {
+            metrics: Some(m),
+            load_ms: 900,
+            rss_bytes: 400 * 1024 * 1024,
+            budget_mb: 1200,
+            flash_attn: true,
+            kv_quant: "q8_0".into(),
+            threads: 4,
+            cores: 8,
+            n_ctx: 4096,
+        };
+        let f = diagnose(&d);
+        assert!(f.is_empty(), "profil sehat tidak boleh berisik: {:?}", f.iter().map(|x| x.code).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn diagnose_json_is_valid() {
+        let d = DiagInput { load_ms: 9000, ..Default::default() };
+        let j = diagnose_json(&d);
+        let v: serde_json::Value = serde_json::from_str(&j).expect("json sah");
+        assert!(!v["findings"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn histogram_quantiles_are_monotonic() {
+        let mut h = LatencyHistogram::new();
+        for _ in 0..50 { h.push(10.0); }
+        for _ in 0..45 { h.push(30.0); }
+        for _ in 0..5 { h.push(150.0); }
+        assert_eq!(h.total(), 100);
+        let (p50, p95, p99) = (h.quantile(0.50), h.quantile(0.95), h.quantile(0.99));
+        assert!(p50 <= p95 && p95 <= p99, "{} {} {}", p50, p95, p99);
+        assert_eq!(h.quantile(0.5), 16.0, "median di bucket <=16 ms");
+        let _: serde_json::Value = serde_json::from_str(&h.json()).unwrap();
     }
 }

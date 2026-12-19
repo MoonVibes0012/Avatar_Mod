@@ -167,6 +167,249 @@ pub fn suggest_ctx(n_ctx_train: u32, free_ram_mb: u32, kv_quant: &str) -> u32 {
     train.min(by_ram.max(512)).min(8192)
 }
 
+
+// ===========================================================================
+// PROMPT COMPOSER
+// ===========================================================================
+// Versi lama memilih satu template statis per fitur: mode distill dapat teks
+// distill, mode reasoning dapat teks reasoning. Kombinasi ("distill + toolcall
+// + strict, effort high, bahasa ID") tidak punya rumah, jadi pemanggil
+// menempel-nempel string sendiri di JS — hasilnya instruksi yang saling
+// bertabrakan (mis. "jelaskan langkahmu" bersama "keluarkan JSON saja").
+//
+// Composer di bawah menyusun system prompt dari BLOK yang punya prioritas dan
+// aturan konflik. Semua keputusan ada di satu tempat, bisa diuji tanpa model.
+
+use crate::llm::llama::sampling::Effort;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    Id,
+    En,
+}
+
+impl Lang {
+    pub fn parse(s: &str) -> Lang {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "en" | "english" | "eng" => Lang::En,
+            _ => Lang::Id,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Lang::Id => "id",
+            Lang::En => "en",
+        }
+    }
+}
+
+/// Fitur yang aktif untuk satu permintaan. `Default` = semua mati.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FeatureSet {
+    /// Tiru pola penalaran DeepSeek-distill.
+    pub distill: bool,
+    /// R1-style: pecah → verifikasi → jawab.
+    pub reasoning: bool,
+    /// Paksa keluaran berupa tool call JSON.
+    pub toolcall: bool,
+    /// Minta blok `<think>` sebelum jawaban.
+    pub thinking: bool,
+    /// Prompt menerima deskripsi gambar.
+    pub vision: bool,
+    /// Guardrails ketat: tanpa prosa di luar JSON.
+    pub strict: bool,
+}
+
+impl FeatureSet {
+    pub fn any(&self) -> bool {
+        self.distill || self.reasoning || self.toolcall || self.thinking || self.vision || self.strict
+    }
+    /// Jumlah fitur aktif — dipakai composer untuk memilih panjang instruksi.
+    pub fn count(&self) -> usize {
+        [self.distill, self.reasoning, self.toolcall, self.thinking, self.vision, self.strict]
+            .iter()
+            .filter(|x| **x)
+            .count()
+    }
+    pub fn from_names(names: &[&str]) -> FeatureSet {
+        let mut f = FeatureSet::default();
+        for n in names {
+            match n.trim().to_ascii_lowercase().as_str() {
+                "distill" | "force_distill" => f.distill = true,
+                "reasoning" | "force_reasoning" | "r1" => f.reasoning = true,
+                "toolcall" | "tool" | "force_toolcall" => f.toolcall = true,
+                "thinking" | "think" | "force_thinking" => f.thinking = true,
+                "vision" | "force_vision" => f.vision = true,
+                "strict" | "guardrails" | "guardrails_strict" => f.strict = true,
+                _ => {}
+            }
+        }
+        f
+    }
+    pub fn json(&self) -> String {
+        format!(
+            "{{\"distill\":{},\"reasoning\":{},\"toolcall\":{},\"thinking\":{},\"vision\":{},\"strict\":{}}}",
+            self.distill, self.reasoning, self.toolcall, self.thinking, self.vision, self.strict
+        )
+    }
+}
+
+/// Batas system prompt: 40% n_ctx, dengan asumsi konservatif 3,2 karakter/token
+/// untuk bahasa Indonesia (lebih padat daripada Inggris).
+pub fn max_system_chars(n_ctx: u32) -> usize {
+    ((n_ctx as f64 * 0.40) * 3.2) as usize
+}
+
+/// Susun system prompt dari fitur aktif.
+///
+/// Aturan yang dijaga (dan diuji):
+///  1. `strict` + `toolcall` → instruksi "tanpa prosa" SELALU menang; blok
+///     distill/reasoning yang meminta narasi dibuang, bukan dipertentangkan.
+///  2. `thinking` dimatikan bila `strict`+`toolcall`, karena model kecil
+///     menaruh `<think>` di dalam JSON dan merusaknya.
+///  3. Bahasa hanya muncul sekali, di akhir, supaya tidak terpotong saat
+///     dipangkas.
+///  4. Panjang menyesuaikan effort dan jumlah fitur: model 1.5B diberi
+///     instruksi lebih ringkas daripada 4B, karena instruksi panjang pada
+///     model kecil justru menurunkan kepatuhan.
+pub fn compose(
+    features: FeatureSet,
+    effort: Effort,
+    lang: Lang,
+    n_ctx: u32,
+    tools: &[&str],
+) -> String {
+    let terse = matches!(effort, Effort::Low);
+    let mut blocks: Vec<String> = Vec::new();
+
+    // ---- identitas (selalu, sangat pendek)
+    blocks.push(match lang {
+        Lang::Id => "Kamu asisten editor avatar VTuber yang bekerja offline.".into(),
+        Lang::En => "You are an offline VTuber avatar editor assistant.".into(),
+    });
+
+    let strict_json = features.strict && features.toolcall;
+    let thinking_on = features.thinking && !strict_json;
+
+    // ---- penalaran
+    if features.reasoning && !strict_json {
+        blocks.push(if lang == Lang::Id {
+            "+ Pecah masalah jadi langkah bernomor.\n+ Periksa tiap langkah terhadap permintaan.\n+ Jika ada celah, ulangi langkah itu, lalu beri jawaban akhir.".into()
+        } else {
+            "+ Break the task into numbered steps.\n+ Check each step against the request.\n+ If a step is wrong, redo it, then give the final answer.".into()
+        });
+    }
+    if features.distill && !strict_json {
+        blocks.push(if lang == Lang::Id {
+            "+ Tiru pola penalaran ringkas: alasan singkat → hasil → cek ulang satu kali.".into()
+        } else {
+            "+ Follow a terse reasoning pattern: short reason -> result -> one re-check.".into()
+        });
+    }
+
+    // ---- thinking
+    if thinking_on {
+        blocks.push(if lang == Lang::Id {
+            "+ Tulis proses berpikir di dalam <think>...</think>, lalu jawaban final di luar blok itu.".into()
+        } else {
+            "+ Put your reasoning inside <think>...</think>, then the final answer outside it.".into()
+        });
+    }
+
+    // ---- tool call
+    if features.toolcall {
+        let list = if tools.is_empty() {
+            String::new()
+        } else {
+            format!(" Alat yang boleh dipakai: {}.", tools.join(", "))
+        };
+        blocks.push(if strict_json {
+            format!(
+                "+ Balas HANYA satu objek JSON {{\"name\":...,\"arguments\":{{...}}}}. Tanpa prosa, tanpa pagar kode.{}",
+                list
+            )
+        } else if lang == Lang::Id {
+            format!("+ Jika perlu alat, balas dengan JSON {{\"name\":...,\"arguments\":{{...}}}}.{}", list)
+        } else {
+            format!("+ If a tool is needed, reply with JSON {{\"name\":...,\"arguments\":{{...}}}}.{}", list)
+        });
+    }
+
+    // ---- vision
+    if features.vision {
+        blocks.push(if lang == Lang::Id {
+            "+ Kamu menerima deskripsi gambar hasil analisis kanvas; jangan mengarang detail yang tidak ada di deskripsi.".into()
+        } else {
+            "+ You receive a description of an analysed canvas image; do not invent details absent from it.".into()
+        });
+    }
+
+    // ---- strict tanpa toolcall: tetap tegas soal bentuk
+    if features.strict && !features.toolcall {
+        blocks.push(if lang == Lang::Id {
+            "+ Jawab langsung. Tanpa pembuka, tanpa penutup, tanpa basa-basi.".into()
+        } else {
+            "+ Answer directly. No preamble, no closing filler.".into()
+        });
+    }
+
+    // ---- effort menambah satu baris saja
+    blocks.push(match (effort, lang) {
+        (Effort::Low, Lang::Id) => "+ Jawab sesingkat mungkin.",
+        (Effort::Low, Lang::En) => "+ Answer as briefly as possible.",
+        (Effort::Ultra, Lang::Id) => "+ Periksa ulang seluruh jawaban sekali sebelum dikirim.",
+        (Effort::Ultra, Lang::En) => "+ Re-check the whole answer once before sending.",
+        (_, Lang::Id) => "+ Utamakan ketepatan daripada panjang.",
+        (_, Lang::En) => "+ Prefer accuracy over length.",
+    }.to_string());
+
+    // ---- bahasa, selalu terakhir
+    blocks.push(match lang {
+        Lang::Id => "Bahasa jawaban: Indonesia.".to_string(),
+        Lang::En => "Answer language: English.".to_string(),
+    });
+
+    let mut out = blocks.join("\n");
+    // Model kecil: buang baris dekoratif kalau instruksinya sudah panjang.
+    if terse && features.count() >= 4 && out.len() > 700 {
+        out = blocks
+            .iter()
+            .filter(|b| !b.contains("Tiru pola") && !b.contains("terse reasoning pattern"))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    cap_chars(&out, max_system_chars(n_ctx))
+}
+
+/// Pangkas pada batas baris agar instruksi tidak terputus di tengah kalimat.
+/// Baris bahasa (selalu baris terakhir) dipertahankan.
+pub fn cap_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let lines: Vec<&str> = s.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let last = lines[lines.len() - 1];
+    let mut kept: Vec<&str> = Vec::new();
+    let mut used = last.chars().count() + 1;
+    for line in &lines[..lines.len() - 1] {
+        let n = line.chars().count() + 1;
+        if used + n > max_chars {
+            break;
+        }
+        kept.push(line);
+        used += n;
+    }
+    if kept.is_empty() {
+        return last.chars().take(max_chars).collect();
+    }
+    kept.push(last);
+    kept.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

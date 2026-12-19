@@ -178,6 +178,177 @@ impl Segment {
     }
 }
 
+// ===========================================================================
+// SMART STREAMING — pisahkan tujuan tiap potongan
+// ===========================================================================
+// `ThinkSplitter` hanya tahu "pikir" vs "jawaban". Itu belum cukup untuk UI:
+// jawaban bisa berupa JSON tool call, dan JSON mentah yang dikirim ke panel
+// "Proses Berpikir" akan tampil sebagai sampah; sebaliknya blok pikir yang
+// dikirim ke panel jawaban membuat pengguna membaca penalaran sebagai hasil.
+//
+// `FormatRouter` menambahkan dimensi ketiga tanpa mengubah `ThinkSplitter`:
+// setiap potongan diberi kanal tujuan.
+
+/// Kanal tujuan untuk satu potongan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// Panel "Proses Berpikir".
+    Thought,
+    /// Panel jawaban biasa.
+    Output,
+    /// Buffer JSON tool call — ditampilkan sebagai kartu, bukan teks.
+    JsonDraft,
+}
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Thought => "thought",
+            Channel::Output => "output",
+            Channel::JsonDraft => "json",
+        }
+    }
+}
+
+/// Potongan yang sudah diberi kanal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Routed {
+    pub channel: Channel,
+    pub text: String,
+}
+
+/// Router format: menentukan kanal tiap potongan, konsisten lintas chunk.
+#[derive(Debug, Default)]
+pub struct FormatRouter {
+    /// `true` bila sedang mengumpulkan JSON (belum seimbang kurungnya).
+    in_json: bool,
+    depth: i32,
+    /// Sudah melihat karakter non-spasi pertama? Dipakai sekali saja untuk
+    /// menentukan mode awal — setelah itu mode hanya berubah saat JSON tutup.
+    decided: bool,
+    /// Sedang di dalam pagar kode ``` … ```
+    in_fence: bool,
+    /// Statistik ringkas untuk UI.
+    pub thought_bytes: usize,
+    pub output_bytes: usize,
+    pub json_bytes: usize,
+}
+
+impl FormatRouter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_json_mode(&self) -> bool {
+        self.in_json
+    }
+
+    /// Umpan satu `Segment` dan terima potongan berkanal.
+    pub fn route(&mut self, seg: &Segment) -> Routed {
+        // Blok pikir TIDAK PERNAH masuk output, dan JSON tidak pernah masuk pikir.
+        if seg.is_thought() {
+            self.thought_bytes += seg.text().len();
+            return Routed { channel: Channel::Thought, text: seg.text().to_string() };
+        }
+        self.route_text(seg.text())
+    }
+
+    /// Umpan teks jawaban mentah.
+    pub fn route_text(&mut self, text: &str) -> Routed {
+        if text.is_empty() {
+            return Routed { channel: Channel::Output, text: String::new() };
+        }
+
+        // Keputusan mode awal: hanya sekali, dari karakter non-spasi pertama.
+        if !self.decided {
+            if let Some(first) = text.chars().find(|c| !c.is_whitespace()) {
+                self.decided = true;
+                if first == '`' {
+                    // Pagar kode dibuang; isinya bisa JSON.
+                    let stripped = strip_fence(text);
+                    if stripped.is_empty() {
+                        return Routed { channel: Channel::Output, text: String::new() };
+                    }
+                    self.in_fence = true;
+                    return self.absorb(&stripped);
+                }
+                if first == '{' || first == '[' {
+                    self.in_json = true;
+                }
+            } else {
+                // Masih spasi saja: teruskan (UI akan memangkas).
+                return Routed { channel: Channel::Output, text: text.to_string() };
+            }
+        }
+
+        if self.in_json {
+            return self.absorb(text);
+        }
+        self.output_bytes += text.len();
+        Routed { channel: Channel::Output, text: text.to_string() }
+    }
+
+    /// Akumulasi JSON dan perbarui kedalaman kurung (menghormati string).
+    fn absorb(&mut self, text: &str) -> Routed {
+        self.in_json = true;
+        self.json_bytes += text.len();
+        let acc = self.depth_acc(text);
+        self.depth = acc;
+        if self.depth <= 0 && !text.trim().is_empty() {
+            self.in_json = false;
+            self.in_fence = false;
+            self.decided = true;
+        }
+        Routed { channel: Channel::JsonDraft, text: text.to_string() }
+    }
+
+    /// Hitung kedalaman kurung setelah menambahkan teks, menghormati string
+    /// dan escape. Memakai state sebelumnya supaya potongan yang terbelah di
+    /// tengah string tetap benar.
+    fn depth_acc(&self, text: &str) -> i32 {
+        let mut depth = if self.in_json { self.depth.max(0) } else { 0 };
+        let mut in_str = false;
+        let mut esc = false;
+        for c in text.chars() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        depth
+    }
+
+    /// Tutup paksa (akhir generasi): kembalikan sisa status untuk laporan.
+    pub fn finish(&mut self) -> (bool, usize, usize) {
+        let open = self.in_json && self.depth > 0;
+        (open, self.json_bytes, self.thought_bytes)
+    }
+}
+
+/// Buang pembuka ```` ``` ```` dan ```` ```json ```` dari awal teks.
+fn strip_fence(text: &str) -> String {
+    let t = text.trim_start();
+    if !t.starts_with("```") {
+        return text.to_string();
+    }
+    let rest = &t[3..];
+    let rest = rest.strip_prefix("json").unwrap_or(rest);
+    let rest = rest.strip_prefix("JSON").unwrap_or(rest);
+    rest.trim_start_matches(['\r', '\n', ' ']).to_string()
+}
+
 /// Pemisah `<think>…</think>` yang tahan potongan token.
 ///
 /// Model "reasoning" (dan instruksi Forced Thinking) menulis blok pikir di
@@ -720,5 +891,74 @@ mod tests {
         assert_eq!(merged[0].text(), "ab");
         assert_eq!(merged[1].text(), "12");
         assert_eq!(merged[2].text(), "c");
+    }
+
+    // ------------------------------------------------------ format router
+
+    #[test]
+    fn thought_never_enters_output_channel() {
+        let mut r = FormatRouter::new();
+        let out = r.route(&Segment::Thought("saya pikir dulu".into()));
+        assert_eq!(out.channel, Channel::Thought);
+        let ans = r.route(&Segment::Answer("hasilnya kotak".into()));
+        assert_eq!(ans.channel, Channel::Output);
+    }
+
+    #[test]
+    fn json_tool_call_goes_to_draft_not_output() {
+        let mut r = FormatRouter::new();
+        let a = r.route_text("{\"name\":\"scene.create\",");
+        assert_eq!(a.channel, Channel::JsonDraft);
+        let b = r.route_text("\"arguments\":{\"type\":\"box\"}}");
+        assert_eq!(b.channel, Channel::JsonDraft);
+        // Setelah seimbang, teks berikutnya kembali ke output.
+        let c = r.route_text(" Selesai.");
+        assert_eq!(c.channel, Channel::Output);
+        assert!(!r.is_json_mode());
+    }
+
+    #[test]
+    fn fenced_json_is_stripped_and_routed_as_draft() {
+        let mut r = FormatRouter::new();
+        let a = r.route_text("```json\n{\"a\":1}");
+        assert_eq!(a.channel, Channel::JsonDraft);
+        assert!(!a.text.contains("```"), "pagar kode harus dibuang: {}", a.text);
+        assert!(a.text.starts_with('{'));
+    }
+
+    #[test]
+    fn braces_inside_strings_do_not_close_the_object() {
+        let mut r = FormatRouter::new();
+        r.route_text("{\"note\":\"pakai } dan {\"");
+        assert!(r.is_json_mode(), "kurung di dalam string tidak boleh menutup JSON");
+        r.route_text(",\"b\":1}");
+        assert!(!r.is_json_mode());
+    }
+
+    #[test]
+    fn prose_is_never_mistaken_for_json() {
+        let mut r = FormatRouter::new();
+        let a = r.route_text("Buatkan tiga kotak merah di depan kamera.");
+        assert_eq!(a.channel, Channel::Output);
+        assert!(!r.is_json_mode());
+    }
+
+    #[test]
+    fn whitespace_prefix_still_decides_correctly() {
+        let mut r = FormatRouter::new();
+        let a = r.route_text("  \n{\"name\":\"x\"");
+        assert_eq!(a.channel, Channel::JsonDraft);
+        let b = r.route_text("}");
+        assert_eq!(b.channel, Channel::JsonDraft);
+        assert!(!r.is_json_mode());
+    }
+
+    #[test]
+    fn finish_reports_unterminated_json() {
+        let mut r = FormatRouter::new();
+        r.route_text("{\"name\":\"a\",\"arguments\":{");
+        let (open, json_bytes, _) = r.finish();
+        assert!(open, "JSON yang belum tertutup harus dilaporkan");
+        assert!(json_bytes > 0);
     }
 }

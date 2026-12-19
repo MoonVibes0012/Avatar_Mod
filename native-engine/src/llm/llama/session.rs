@@ -74,6 +74,96 @@ pub struct Session {
     pub retried: bool,
 }
 
+// ===========================================================================
+// TURN PLANNING — kapan KV cache boleh dipakai ulang
+// ===========================================================================
+// Penghematan terbesar pada chat multi-giliran bukan dari sampling, melainkan
+// dari tidak mengevaluasi ulang prompt lama. `should_reset_kv` sudah menjawab
+// "apakah jendela penuh", tetapi tidak menjawab "berapa token yang bisa
+// dilewati". Tanpa itu, `jni_bridge` selalu mengirim prompt penuh dan prefill
+// membayar ulang seluruh riwayat setiap giliran.
+
+/// Keputusan untuk satu giliran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnAction {
+    /// Kirim prompt penuh; KV kosong.
+    Fresh,
+    /// Hanya kirim bagian baru; KV lama dipakai ulang.
+    Append,
+    /// Buang KV lalu kirim prompt penuh (jendela penuh / riwayat berubah).
+    ResetAndFull,
+}
+
+impl TurnAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnAction::Fresh => "fresh",
+            TurnAction::Append => "append",
+            TurnAction::ResetAndFull => "reset_full",
+        }
+    }
+}
+
+/// Hasil perencanaan satu giliran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnPlan {
+    pub action: TurnAction,
+    /// Token yang tidak perlu dievaluasi ulang.
+    pub skip_tokens: u32,
+    /// Sisa ruang setelah giliran ini (0 = penuh).
+    pub headroom: u32,
+}
+
+/// Hitung rencana giliran.
+///
+/// `prefix_tokens` = panjang bersama antara prompt lama dan prompt baru (diukur
+/// pemanggil dengan membandingkan teks, bukan ditebak). `prev_tokens` = token
+/// yang sudah ada di KV.
+pub fn plan_turn(prev_tokens: u32, prompt_tokens: u32, prefix_tokens: u32, n_ctx: u32) -> TurnPlan {
+    let n_ctx = n_ctx.max(256);
+    let reserve = 64u32;
+    // Prompt baru tidak akan muat sama sekali.
+    if prompt_tokens + reserve >= n_ctx {
+        return TurnPlan {
+            action: TurnAction::ResetAndFull,
+            skip_tokens: 0,
+            headroom: 0,
+        };
+    }
+    // Tidak ada riwayat → tidak ada yang bisa dipakai ulang.
+    if prev_tokens == 0 || prefix_tokens == 0 {
+        return TurnPlan {
+            action: TurnAction::Fresh,
+            skip_tokens: 0,
+            headroom: n_ctx.saturating_sub(prompt_tokens + reserve),
+        };
+    }
+    // Prefix tidak mungkin lebih panjang dari prompt baru maupun riwayat.
+    // Bila terjadi, masukan tidak konsisten (atau riwayat berubah karena
+    // system prompt diedit) → reset, jangan menebak.
+    if prefix_tokens > prev_tokens || prefix_tokens > prompt_tokens {
+        return TurnPlan {
+            action: TurnAction::ResetAndFull,
+            skip_tokens: 0,
+            headroom: n_ctx.saturating_sub(prompt_tokens + reserve),
+        };
+    }
+    let reuse = prefix_tokens.min(prev_tokens);
+    let new_total = prev_tokens.saturating_add(prompt_tokens.saturating_sub(reuse));
+    if new_total + reserve >= n_ctx {
+        return TurnPlan {
+            action: TurnAction::ResetAndFull,
+            skip_tokens: 0,
+            headroom: 0,
+        };
+    }
+    TurnPlan {
+        action: TurnAction::Append,
+        skip_tokens: reuse,
+        headroom: n_ctx.saturating_sub(new_total + reserve),
+    }
+}
+
 impl Session {
     pub fn open(path: &str, cfg: RuntimeConfig, opts: GenOptions) -> Result<Self, LlmError> {
         let ctx = LlamaContext::load(path, cfg)?;
@@ -632,5 +722,57 @@ mod tests {
         // saat dipanggil dengan konfigurasi default.
         let opts = GenOptions::default();
         assert!(opts.reuse_kv);
+    }
+
+    // ------------------------------------------------------ turn planning
+
+    #[test]
+    fn first_turn_is_fresh() {
+        let p = plan_turn(0, 300, 0, 2048);
+        assert_eq!(p.action, TurnAction::Fresh);
+        assert_eq!(p.skip_tokens, 0);
+        assert!(p.headroom > 1000);
+    }
+
+    #[test]
+    fn extending_prompt_reuses_prefix() {
+        let p = plan_turn(400, 480, 400, 2048);
+        assert_eq!(p.action, TurnAction::Append);
+        assert_eq!(p.skip_tokens, 400, "prefill 400 token bisa dilewati");
+        assert_eq!(p.headroom, 2048 - (400 + 80) - 64);
+    }
+
+    #[test]
+    fn changed_history_forces_reset() {
+        // prefix lebih panjang dari riwayat → system prompt berubah
+        let p = plan_turn(200, 300, 260, 2048);
+        assert_eq!(p.action, TurnAction::ResetAndFull);
+    }
+
+    #[test]
+    fn full_window_forces_reset() {
+        // Prompt baru sendiri sudah hampir memenuhi jendela.
+        let p = plan_turn(1900, 1995, 1900, 2048);
+        assert_eq!(p.action, TurnAction::ResetAndFull);
+        assert_eq!(p.headroom, 0);
+    }
+
+    #[test]
+    fn prompt_larger_than_window_is_reset_not_overflow() {
+        let p = plan_turn(0, 3000, 0, 2048);
+        assert_eq!(p.action, TurnAction::ResetAndFull);
+    }
+
+    #[test]
+    fn inconsistent_prefix_is_not_reused() {
+        // prefix lebih panjang daripada prompt baru → tidak masuk akal, reset.
+        let p = plan_turn(1800, 300, 1800, 2048);
+        assert_eq!(p.action, TurnAction::ResetAndFull);
+    }
+
+    #[test]
+    fn no_prefix_means_no_reuse() {
+        let p = plan_turn(500, 500, 0, 4096);
+        assert_eq!(p.action, TurnAction::Fresh);
     }
 }
