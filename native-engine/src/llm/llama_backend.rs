@@ -194,12 +194,19 @@ mod tests {
             stops: vec!["</s>".into()],
             ..Default::default()
         };
-        let (rt, opts) = plan(&cfg);
+        let (rt, mut opts) = plan(&cfg);
         assert_eq!(rt.n_ctx, 2048);
         assert_eq!(opts.max_tokens, 64);
         assert!((opts.sampler.temperature - 0.3).abs() < 1e-6);
         assert_eq!(opts.sampler.top_k, 12);
-        assert_eq!(opts.stops, vec!["</s>".to_string()]);
+        // Stop dari pemanggil selalu dipertahankan, tetapi `GenOptions::validate`
+        // menambahkan stop pengaman (</think>, penanda giliran) — perilaku yang
+        // diinginkan: tanpa itu model kecil memerankan pengguna sendiri.
+        assert!(opts.stops.contains(&"</s>".to_string()), "stop pemanggil harus ada");
+        assert!(opts.stops.len() > 1, "stop pengaman harus ditambahkan");
+        let before = opts.stops.clone();
+        let _ = opts.validate();
+        assert_eq!(opts.stops, before, "validate harus idempoten (BH-98)");
         assert!(opts.reuse_kv);
     }
 
