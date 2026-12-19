@@ -145,3 +145,50 @@ Status:
   `loadSteps` di device-info.
 - **Test pengunci**: `tests/test_libcxx_audit.js` ("Kotlin memuat c++_shared
   lebih dulu, dengan catatan per langkah").
+
+## INC-11 — README menyebut dua dokumen yang tidak ada
+
+- **Gejala**: `test_inconsistency.js` → "README menyebut berkas yang tidak
+  ada: instruksi_untuk_pengguna.md, RELEASE_BUILD_NOTES.md".
+- **Akar**: dokumen dirujuk di README tetapi tidak pernah dibuat (INC-04 versi
+  lama hanya menutup satu berkas).
+- **Perbaikan**: `instruksi_untuk_pengguna.md` (panduan pasang/pakai, tanpa
+  rahasia) dan `RELEASE_BUILD_NOTES.md` (status build nyata + sidik jari
+  sertifikat; menyatakan APK **tidak** dibangun pada sesi ini) dibuat.
+- **Test pengunci**: `tests/test_inconsistency.js` → "dokumen yang disebut
+  README benar-benar ada" (10/10 lulus).
+
+## INC-12 — Kebijakan R8 menyebut sertifikat yang sudah dicabut sebagai "berlaku"
+
+- **Gejala**: tabel §7 `R8_RELEASE_POLICY.md` masih menampilkan
+  `F1:32:23:…` sebagai keystore berlaku, padahal brief v24.2 menyatakan
+  keystore itu dicabut dan diganti `EC:1B:48:3E:…:0D:B4`.
+- **Akar**: rotasi kunci tidak diikuti pembaruan dokumen kebijakan.
+- **Perbaikan**: baris SHA-256 diperbarui; ketiga sidik jari lama ditandai
+  dicabut; acuan tunggal `docs/security/release_cert.sha256`.
+- **Test pengunci**: `tests/test_inconsistency.js`, `tests/test_r8_safety.js`
+  (butir sertifikat membandingkan dengan berkas acuan, bukan string di kode).
+
+## INC-13 — "Toolchain sudah terpasang" di HANDOFF hanya berlaku untuk mesin sesi lama
+
+- **Gejala**: HANDOFF §0-A menyatakan JDK 17, SDK 35, NDK 27, dan Chromium
+  terpasang, sehingga sesi berikutnya mengira bisa langsung
+  `./gradlew assembleRelease`. Di mesin sesi ini `java` = JDK 11 (tanpa
+  `javac`), `sdkmanager`/`ndk` tidak ada, `apksigner` tidak ada.
+- **Akar**: catatan handoff tidak membedakan "terpasang di mesin sesi X" dari
+  "tersedia di repo".
+- **Perbaikan**: HANDOFF diberi bagian baru yang menyatakan apa yang ada di
+  mesin **sesi ini** dan apa yang tidak, plus konsekuensinya (APK tidak bisa
+  dibangun di sini).
+- **Test pengunci**: tidak ada uji otomatis yang bisa membuktikan toolchain
+  (itu properti mesin, bukan repo); dicatat agar tidak menjadi klaim palsu.
+
+## INC-14 — `test_libcxx_audit.js` merah karena tidak ada `jniLibs` (bukan bug kode)
+
+- **Gejala**: "jniLibs/APK benar-benar diaudit (tidak boleh 'lulus' tanpa
+  berkas)" gagal.
+- **Penilaian**: ini **perilaku yang benar** — uji menolak lulus tanpa berkas
+  nyata (pelajaran INC-08). Yang salah bukan ujinya, melainkan tidak adanya
+  NDK di mesin sesi ini untuk membangun `.so`.
+- **Tindakan**: tidak ada perubahan pada uji; dicatat di laporan sebagai
+  gerbang yang tidak dapat dijalankan di sini.

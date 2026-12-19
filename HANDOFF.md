@@ -4,12 +4,64 @@ Dokumen serah-terima untuk sesi berikutnya. Isinya: apa yang **selesai**,
 apa yang **belum**, keputusan arsitektur, bug nyata beserta cara mereproduksi,
 risiko, dan cara memverifikasi dalam < 5 menit.
 
-Terakhir diperbarui: sesi 17 Desember 2026 (rotasi kunci + APK rilis baru).
+Terakhir diperbarui: sesi 19 Desember 2026 (v24.2 — lihat §0-E; APK **belum** dibangun di sesi ini).
 
 > **Baca dulu §0.** Sesi 17 Desember menutup insiden keystore, menghidupkan
 > kembali APK rilis (BH-68 libc++), dan menambah UI Forced Vision + Force
 > Distill DeepSeek. Semua angka di §1 yang menyebut sertifikat lama
 > (`D7:C9…`) **sudah tidak berlaku**.
+
+---
+
+## 0-E. Sesi 19 Desember 2026 (v24.2) — FC, optimizer, 7 berkas inti, Effort, model <2B
+
+Mesin sesi ini **berbeda** dari sesi 18 Desember: Linux 2 vCPU / 3,9 GB RAM /
+9,7 GB disk, **tanpa** JDK 17, tanpa Android SDK/NDK, tanpa `adb`, tanpa
+`/dev/kvm`, tanpa docker. Rust dipasang (1.100.1) dan llama.cpp host dibangun
+dari source. Chromium Playwright berjalan.
+
+| Hal | Status | Bukti |
+|---|---|---|
+| Crash diagnostics + chat anti-lempar | SELESAI | `tests/test_crash_log.js` 13, `test_nlu_no_fc.js`, `test_user_hunter_fc.js` |
+| Model Optimizer: hasil divalidasi sebelum "sukses" | SELESAI | `tests/test_model_optimizer_load.js`, 11 uji Rust optimizer |
+| 7 berkas inti `llama/` dinaikkan | SELESAI | `docs/upgrade_llama_core_v24.md`, `cargo test --lib` 220 lulus |
+| Modul murni `llama/prompt.rs` | SELESAI | 4 uji (template, KV, saran n_ctx) |
+| Effort Settings (engine + UI + MCP) | SELESAI | `test_effort_engine.js`, `test_effort_ui.js`, badge header |
+| Model uji Qwen <2B distill DeepSeek | SELESAI | `docs/model_dissect_deepseek_r1_qwen_1_5b.{json,md}` |
+| Benchmark pp/tg, FA, KV Q8 | SELESAI (mesin ini) | `docs/llama_perf_profile.json` |
+| Effort bench 5 tingkat | SELESAI | `docs/effort_bench.json` |
+| Ikon adaptif di folder benar | SELESAI | `mipmap-anydpi-v26/`, `values/colors.xml`, INC-04 hijau |
+| Bit executable `gradlew`/`tools/*.sh` | SELESAI di indeks lokal | `git update-index --chmod=+x` (perlu push manual) |
+| `node tests/run_all.js` | 64/66 berkas lulus | gagal: `test_libcxx_audit.js`, `test_r8_safety.js` |
+| Redroid/KVM | **TIDAK MUNGKIN** | tidak ada `/dev/kvm`, tidak ada docker |
+| APK release ter-sign | **TIDAK ADA** | tanpa SDK/NDK **dan** tanpa `vtuber-forge-release.jks` |
+| Uji di perangkat | **TIDAK DILAKUKAN** | tidak ada `adb`/emulator |
+
+### Gerbang yang masih merah dan alasannya
+
+1. `tests/test_libcxx_audit.js` — butuh `jniLibs/` hasil NDK 27. Uji menolak
+   lulus tanpa berkas (perilaku benar, bukan bug).
+2. `tests/test_r8_safety.js` — butuh APK rilis. Tidak ada APK; gerbang R8
+   tidak boleh lulus tanpa artefak.
+
+### Langkah berikutnya (di mesin bertoolchain)
+
+1. `cargo ndk -t arm64-v8a -t armeabi-v7a build --release --features llm,jni-bridge`
+   (pastikan `VTF_LLAMA_CPP_DIR` menunjuk llama.cpp asli, bukan pustaka kosong).
+2. `./gradlew assembleRelease` dengan keystore dari `user_keystore_NEW.md`.
+3. `apksigner verify --print-certs` → harus `EC:1B:48:3E:…:0D:B4`
+   (`docs/security/release_cert.sha256`).
+4. Jalankan ulang `node tests/run_all.js`; dua gerbang di atas harus hijau.
+5. Uji di perangkat/redroid: chat, thinking panel, i3d, effort, optimizer.
+
+### Jebakan yang sudah menunggu
+
+- **Jangan** memakai `stub_backend` di build rilis: `--features llm,jni-bridge`
+  saja (tanpa `debug-stub`); verifikasi `llvm-nm` tidak memuat `vtf_stub_*`.
+- Keystore baru ≠ lama: pengguna wajib uninstall (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+- `merge_stops` sekarang selalu menambah stop bawaan; jangan "mengoptimalkan"
+  dengan menghapusnya — tanpa itu model kecil memerankan pengguna.
+- `GenOptions.effort` wajib diisi; `Default` = Medium (bukan Low).
 
 ---
 

@@ -1251,3 +1251,119 @@ R1-Reasoning, Mode Fiksi, Inconsistency Hunter).
   `AA:BB:…`, huruf besar) berisi SHA-256 sertifikat keystore 2.1.0. Uji kini
   membandingkan `apksigner --print-certs` dengan berkas itu (18 lulus, 0 gagal).
 - **Test pengunci**: `tests/test_r8_safety.js` butir 6.
+
+---
+
+## Sesi 19 Desember 2026 (v24.2) — FC setelah model dimuat, optimizer, 7 berkas inti
+
+Semua temuan di bawah **direproduksi atau ditemukan lewat uji yang dijalankan**
+di mesin sesi ini (2 vCPU / 3,9 GB RAM, tanpa perangkat Android, tanpa KVM).
+Yang tidak bisa diuji di sini disebut apa adanya.
+
+### BH-96 — FC setelah model dimuat: chat/NLU/LLM/i3d mati tanpa pesan
+
+- **Gejala**: setelah model lokal dimuat, mengirim chat menutup aplikasi
+  (NLU, LLM, upload foto, Bangun 3D). Tidak ada pesan; pengguna hanya melihat
+  layar kembali ke peluncur.
+- **Akar (tiga lapis, semuanya nyata)**:
+  1. Tidak ada penangkap global: `window.onerror`/`unhandledrejection` tidak
+     dipasang, sehingga kegagalan JS berakhir sebagai "tidak ada jawaban" atau
+     proses mati tanpa jejak.
+  2. `VtfLocalAi.chat()` memanggil `chatInner()` tanpa `try/catch`; handler
+     tombol kirim tidak siap menerima lemparan → rantai event berhenti.
+  3. `ai_models_ui.doLoad()` tidak memeriksa `busy` dan tidak melepas model
+     lama sebelum memuat yang baru → dua model residen → OOM pada 3 GB.
+- **Perbaikan**: `js/ui/crash_log.js` (ring buffer 40, panel Ctrl/⌘+Shift+E,
+  `guard()`/`wrap()`), `chat()` menjadi pintu anti-lempar, `doLoad()` melepas
+  model lama + `try/catch/finally`, `request()` punya timeout per operasi
+  (load 300 dtk, optimize 600 dtk) dan mencatat kegagalan JNI.
+- **Test pengunci**: `tests/test_crash_log.js` (13), `tests/test_user_hunter_fc.js`
+  (bridge melempar → chat tetap menjawab; OOM → NLU jalan; unload di tengah
+  chat; 10× Bangun 3D beruntun; atomisitas batch).
+
+### BH-97 — Jalur NLU juga bisa melempar (bukan hanya LLM)
+
+- **Gejala**: dengan JNI mati, chat tetap "diam" pada beberapa masukan.
+- **Akar**: `plan()`/`runPlan()` dipanggil tanpa penjaga; masukan aneh
+  (emoji saja, 10.000 karakter, hanya spasi) memicu jalur yang tidak
+  mengharapkan bentuk itu.
+- **Perbaikan**: pembungkus `chat()` + `cleanLabel()`; kegagalan menjadi pesan
+  `⚠ …` dengan saran pemulihan, dan tercatat di crash log.
+- **Test pengunci**: `tests/test_nlu_no_fc.js` (8 masukan ekstrem; JNI
+  dilempar; NLU tetap menjawab "Avatar dasar dibuat.").
+
+### BH-98 — `GenOptions::validate()` menambah stop sequence duplikat setiap panggilan
+
+- **Gejala**: ditemukan saat menambah stop bawaan (`</think>`, penanda
+  giliran). `validate()` dipanggil dua kali → jumlah stop 6 → 7 → 8.
+- **Akar**: `merge_stops` membandingkan string mentah, sedangkan stop bawaan
+  berisi `"\nUser:"` dan masukan `"User:"`; setelah di-`trim()` keduanya
+  berbeda dari yang tersimpan, jadi ditambahkan lagi.
+- **Perbaikan**: perbandingan memakai bentuk terpangkas di kedua sisi.
+- **Test pengunci**: `streaming::tests::stops_are_packed_and_defaults_are_added_once`
+  (idempoten).
+
+### BH-99 — Badge Upaya mendorong tombol tutup keluar layar di 320 px
+
+- **Gejala**: `test_thinking_ui.js` gagal pada "isi header chat tidak keluar
+  dari kotaknya". Diukur: tombol terakhir berakhir di x=355 pada header yang
+  berakhir di x=311 — luber 44 px.
+- **Akar**: badge teks "⚡ Effort: Menengah" (94 px) ditambahkan ke header yang
+  sudah berisi 5 tombol; tidak ada aturan penyempitan.
+- **Perbaikan**: CSS `@media (max-width:419px)` memendekkan badge menjadi ikon
+  26 px (teks tetap ada di `aria-label`/tooltip), tombol header 32 px, badge
+  `min-width:0; overflow:hidden`.
+- **Test pengunci**: `tests/test_thinking_ui.js` (320×640), `tests/test_effort_ui.js`
+  (3 viewport).
+
+### BH-100 — Model Optimizer menyatakan sukses untuk berkas yang tidak bisa dimuat
+
+- **Gejala**: setelah "optimize", model hasil tidak bisa di-load.
+- **Akar**: tidak ada validasi keluaran. `execute()` menulis berkas lalu
+  melaporkan sukses; `block_count` tidak dihitung ulang setelah tensor dibuang,
+  metadata `split.*` ikut tersalin, dan kuantisasi yang tidak didukung tetap
+  "berhasil" menghasilkan header rusak.
+- **Perbaikan**: `OutputCheck`/`validate_output()` (magic GGUF, versi 3,
+  tensor tidak kosong, offset selaras, rentang tensor di dalam data,
+  `block_count` = layer maksimum+1, tolak sisa `split.*`); bila gagal, berkas
+  **dihapus** dan `execute()` mengembalikan `Err`. Op JNI `optimize_validate`
+  + `quant_targets` (Q2_K…Q8_0, IQ…, F16/F32 dengan penanda "butuh
+  llama-quantize di desktop" untuk yang belum didukung di perangkat).
+- **Test pengunci**: `tests/test_model_optimizer_load.js` (memastikan
+  `optimize_validate` selalu dipanggil; tidak valid → "TIDAK valid"),
+  11 uji Rust optimizer.
+
+### BH-101 — `docs/security/release_cert.sha256` diklaim ada (BH-95), ternyata tidak
+
+- **Gejala**: `test_r8_safety.js` mencetak "sertifikat tidak diperiksa" lalu
+  tetap lulus. Artinya APK bisa ditandatangani sertifikat apa pun tanpa gerbang.
+- **Akar**: berkas tidak pernah ditulis pada sesi sebelumnya; uji tidak
+  membedakan "tidak ada APK" dari "tidak ada acuan".
+- **Perbaikan**: berkas dibuat dengan sidik jari baru
+  `EC:1B:48:3E:…:0D:B4`; `R8_RELEASE_POLICY.md` §7 diperbarui (sertifikat
+  `F1:32:…` kini tercatat **dicabut**, bukan "berlaku").
+- **Test pengunci**: `tests/test_r8_safety.js` butir sertifikat (butuh APK;
+  pada sesi ini tidak ada APK, jadi butir itu tetap merah — bukan lulus palsu).
+
+### BH-102 — Ikon adaptif diletakkan di `mipmap-hdpi` (aapt akan menolak)
+
+- **Gejala**: `test_inconsistency.js` INC-04 merah: `mipmap-anydpi-v26/ic_launcher.xml`
+  tidak ada, sementara `mipmap-hdpi/ic_launcher.xml` berisi `<adaptive-icon>`.
+- **Akar**: berkas adaptif disalin ke folder densitas. `aapt2` menolak
+  `adaptive-icon` di luar `-v26` → `assembleRelease` gagal.
+- **Perbaikan**: berkas dipindah ke `mipmap-anydpi-v26/` (+ varian `round`),
+  `values/colors.xml` berisi `ic_launcher_background` (#09090B, sama dengan
+  `windowBackground`), dan `ic_launcher_foreground.png` dibuat untuk 5 densitas
+  (artwork 60% → di dalam safe zone 72/108 dp).
+- **Test pengunci**: `tests/test_inconsistency.js` INC-04 (kini 10/10).
+
+### BH-103 — `tests/test_keystore.js` disebut masih menyimpan kata sandi literal
+
+- **Gejala yang dilaporkan brief**: berkas berisi kata sandi asli.
+- **Hasil pemeriksaan**: **tidak terbukti**. `git grep` untuk tiga pola sandi lama (sandi keystore, nama rilis, dan string Base64 44 karakter — sengaja tidak ditulis di sini) menghasilkan nol hasil
+  kosong; `tests/test_keystore.js` membaca `process.env.VTF_STOREPASS` /
+  `VTF_KEYSTORE` dan hanya mencatat sidik jari. `tools/test_keystore_rotation.sh`
+  juga memakai variabel lingkungan.
+- **Tindakan**: tidak ada perubahan kode; dicatat sebagai "sudah bersih" agar
+  tidak ada yang "memperbaiki" berkas yang benar.
+- **Test pengunci**: `tests/test_keystore.js` (berjalan tanpa sandi asli).

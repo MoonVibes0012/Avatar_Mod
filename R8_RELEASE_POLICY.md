@@ -173,8 +173,8 @@ dan `tests/test_keystore.js`, lalu dipurge dari seluruh sejarah git
 |---|---|---|
 | Alias | `vtuberforge` | `vtuberforge` |
 | Ukuran kunci | RSA 4096 | RSA 4096 |
-| SHA-256 | `D7:C9:F2:B5:…:66:14` / `C0:B1:90:4A:…:A3:2E` (keduanya dicabut) | `F1:32:23:F1:F0:31:76:B3:11:B8:BE:E8:1C:A9:B0:96:AF:DF:57:1E:D6:B7:F5:9B:5A:D2:99:07:90:1A:96:E3` |
-| Password | dicabut, jangan dipakai | disimpan di `user_keystore_NEW.md` (gitignored) |
+| SHA-256 | `D7:C9:F2:B5:…:66:14` / `C0:B1:90:4A:…:A3:2E` / `F1:32:23:F1:…:96:E3` (semua dicabut) | `EC:1B:48:3E:48:1A:A2:13:E5:FD:5A:97:AC:D9:40:F4:10:E9:ED:91:8C:7C:64:D8:CA:7F:8A:44:26:B5:0D:B4` (acuan: `docs/security/release_cert.sha256`) |
+| Password | dicabut, jangan dipakai | HANYA di `user_keystore_NEW.md` (gitignored, tidak pernah di repo) |
 | Berlaku sampai | — | 2054-05-04 |
 
 Aturan:
